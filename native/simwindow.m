@@ -147,6 +147,17 @@ static CanvasLaunch *canvasLaunch;
 static BOOL restoreCanvasWindow, canvasPreview, shareCanvasPreview;
 static void presentCanvasSheets(void);
 static BOOL hideWhenDeminiaturized, minimizeWhenUnhidden;
+// The Dock tile is created when the application becomes regular. Setting
+// the icon before that transition leaves a command-line launcher with exec.
+static void updateDockIcon(void) {
+  NSString *path = NSProcessInfo.processInfo.environment[@"APKSIM_WINDOW_ICON"];
+  if (!path.length) return;
+  NSImage *icon = [[NSImage alloc] initWithContentsOfFile:path];
+  if (icon) {
+    NSApp.applicationIconImage = icon;
+    [NSApp.dockTile display];
+  }
+}
 static void applyWindowMode(int mode) {
   hideWhenDeminiaturized = minimizeWhenUnhidden = NO;
   NSWindow *w = simWindow;
@@ -168,6 +179,7 @@ static void applyWindowMode(int mode) {
   if (mode != WIN_HIDDEN && mode != WIN_MINIMIZED && w.miniaturized) [w deminiaturize:nil];
   switch (mode) {
     case WIN_FRONT:
+      updateDockIcon();
       [w makeKeyAndOrderFront:nil];
       // Activation is a request that macOS 14+ may refuse while another app is active (Android Studio's Start of an AVD):
       // the window then comes up in front at least, not behind that app's.
@@ -246,7 +258,10 @@ static void setZoom(int how);
     if (restoreCanvasWindow) applyWindowMode(WIN_BACKGROUND);
     return;
   }
-  if (launchMode != WIN_FRONT) [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+  if (launchMode != WIN_FRONT) {
+    [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+    updateDockIcon();
+  }
   applyWindowMode(launchMode);
   if (launchMode != WIN_FRONT && NSApp.active && launchedOver && !launchedOver.terminated) {
     if (@available(macOS 14.0, *)) [NSApp yieldActivationToApplication:launchedOver];
@@ -736,11 +751,6 @@ static void openWindow(int w, int h, float scale, NSString *title, int xOffset, 
   windowLabel = env[@"APKSIM_WINDOW_LABEL"];
   if (windowLabel.length) NSProcessInfo.processInfo.processName = windowLabel;
   [NSApplication sharedApplication];
-  NSString *iconPath = env[@"APKSIM_WINDOW_ICON"];
-  if (iconPath.length) {
-    NSImage *icon = [[NSImage alloc] initWithContentsOfFile:iconPath];
-    if (icon) NSApp.applicationIconImage = icon;
-  }
   launchMode = mode;
   launchedOver = NSWorkspace.sharedWorkspace.frontmostApplication;
   [NSApp setActivationPolicy:mode == WIN_FRONT ? NSApplicationActivationPolicyRegular : NSApplicationActivationPolicyAccessory];
