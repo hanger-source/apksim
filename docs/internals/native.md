@@ -702,6 +702,10 @@ On macOS, setting `APKSIM_ZSTD_PREFIX` to a zstd installation when running
 bound, error check and level limits from libzstd.so. Older Android compressors can clobber
 Darwin's reserved x18. Stateful contexts stay with the app's library.
 
+For JNI GetFieldID on java.io.FileDescriptor, Android’s `descriptor:I` maps to the
+Unix JDK’s `fd:I`. The macOS CPU set shims support allocation and release.
+Thread affinity remains under host control.
+
 ## Libraries that make their own system calls
 
 Go's runtime (WireGuard's `libwg-go.so`, gomobile's `libgojni.so`) does without the C library: it makes Linux system calls

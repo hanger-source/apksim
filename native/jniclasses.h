@@ -10,7 +10,8 @@
 static __thread jobject onload_loader;
 
 static struct {
-  jclass elf_loader, array;
+  jclass elf_loader, array, file_descriptor;
+  jfieldID(JNICALL *hotspot_field)(JNIEnv *, jclass, const char *, const char *);
   jmethodID find, new_array;  // ElfLoader.findFromNative, which picks the loader, and java.lang.reflect.Array.newInstance
   jclass(JNICALL *hotspot_find)(JNIEnv *, const char *);
 } jni_classes;
@@ -33,13 +34,25 @@ static jobjectArray JNICALL s_new_object_array(JNIEnv *env, jsize length, jclass
   return a;
 }
 
-// Puts both into table, a copy of HotSpot's. False, and the table is as it was, if anything is missing.
+// Android's FileDescriptor.descriptor and the Unix JDK's FileDescriptor.fd hold the same OS descriptor.
+// Resolve before calling HotSpot: a failed lookup leaves NoSuchFieldError pending in the decoder's JNI_OnLoad.
+static jfieldID JNICALL s_get_field_id(JNIEnv *env, jclass cls, const char *name, const char *sig) {
+  if (!strcmp(name, "descriptor") && !strcmp(sig, "I") && (*env)->IsSameObject(env, cls, jni_classes.file_descriptor))
+    name = "fd";
+  return jni_classes.hotspot_field(env, cls, name, sig);
+}
+
+// Install into a copy of HotSpot's table. Leave the table unchanged if anything is missing.
 static int jni_classes_install(JNIEnv *env, jclass elf_loader, struct JNINativeInterface_ *table) {
   jclass array = (*env)->FindClass(env, "java/lang/reflect/Array");
-  if (!array ||
+  jclass fd = array ? (*env)->FindClass(env, "java/io/FileDescriptor") : NULL;
+  if (!fd ||
       !(jni_classes.find = (*env)->GetStaticMethodID(env, elf_loader, "findFromNative", "(Ljava/lang/ClassLoader;Ljava/lang/String;)Ljava/lang/Class;")) ||
       !(jni_classes.new_array = (*env)->GetStaticMethodID(env, array, "newInstance", "(Ljava/lang/Class;I)Ljava/lang/Object;")) ||
+      !(jni_classes.file_descriptor = (*env)->NewGlobalRef(env, fd)) ||
       !(jni_classes.elf_loader = (*env)->NewGlobalRef(env, elf_loader)) || !(jni_classes.array = (*env)->NewGlobalRef(env, array))) return 0;
+  jni_classes.hotspot_field = table->GetFieldID;
+  table->GetFieldID = s_get_field_id;
   jni_classes.hotspot_find = table->FindClass;
   table->FindClass = s_find_class;
   table->NewObjectArray = s_new_object_array;

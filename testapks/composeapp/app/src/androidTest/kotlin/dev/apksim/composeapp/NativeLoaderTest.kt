@@ -878,6 +878,8 @@ class NativeLoaderTest {
   // false, as on a device (issue 812 read the arguments the other way round).
   @Test fun isAssignableFromFollowsTheJniSpec() = assertEquals("ok", LoaderFixture.check("assignable"))
 
+  @Test fun androidDescriptorFieldReadsStdout() = assertEquals("ok", LoaderFixture.check("descriptor"))
+
   // The APK's assets through AAssetManager_*/AAsset_*/AAssetDir_* (Flutter's engine reads flutter_assets so), on the
   // test's thread and on a native thread: lengths, buffer, read, seek, a folder's files, a stored asset's descriptor.
   @Test fun assetsReadThroughLibandroid() =

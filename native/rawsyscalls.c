@@ -277,9 +277,26 @@ static uint32_t dart_fields(uint32_t op) {
   }
 }
 
-static uint32_t dart_x18(uint32_t op) {
+// Extra forms in the checked HEVC decoder. Vector register 18 is unrelated to GPR x18.
+static uint32_t heif_fields(uint32_t op) {
+  const uint32_t d = 1, n = 1 << 5, a = 1 << 10, m = 1 << 16;
+  switch (op >> 24) {
+    case 0x90: case 0xb0: case 0xd0: case 0xf0: return d; // ADRP
+    case 0x28: case 0x29: return d|n|a;
+    case 0x5a: return d|n|m;
+    case 0x3c: case 0x3d: return n | ((op & 0x01200c00) == 0x00200800 ? m : 0);
+    case 0x0e: return (op & 0xffe0fc00) == 0x0e003c00 ? d : 0; // UMOV
+    case 0x4e: return (op & 0xffe0ec00) == 0x4e000c00 ? n : 0; // DUP, INS
+    case 0x1e: case 0x9e:
+      if ((op & 0x7fbefc00) == 0x1e260000) return op & (1<<16) ? n : d; // FMOV
+      return 0;
+    default: return dart_fields(op);
+  }
+}
+
+static uint32_t x18_mask(uint32_t op, uint32_t fields) {
   uint32_t mask = 0;
-  for (uint32_t bits = dart_fields(op); bits; bits &= bits-1) {
+  for (uint32_t bits = fields; bits; bits &= bits-1) {
     unsigned shift = __builtin_ctz(bits);
     if (((op >> shift) & 31) == 18) mask |= 1u << shift;
   }
@@ -287,12 +304,12 @@ static uint32_t dart_x18(uint32_t op) {
 }
 
 // Darwin reserves x18 and can clear it while the thread is preempted.
-// Keep its value in this thread's Block.dart_x18, not in another live Dart
-// register. Only used with the checked AOT image in elfloader.c.
-int dart_redirect(uint32_t *code, size_t words, uint32_t **thunks) {
+// Only used with the checked images in elfloader.c.
+int redirect_x18(uint32_t *code, size_t words, uint32_t **thunks, int dart) {
   int count = 0;
   for (size_t i = 0; i < words; i++) {
-    uint32_t op = code[i], mask = dart_x18(op);
+    uint32_t op = code[i], fields = dart ? dart_fields(op) : heif_fields(op);
+    uint32_t mask = x18_mask(op, fields);
     if (!mask) continue;
     count++;
     if (!thunks) continue;
@@ -301,14 +318,14 @@ int dart_redirect(uint32_t *code, size_t words, uint32_t **thunks) {
     *thunks = end;
     // Pick two temporaries outside every operand (including pair loads).
     unsigned avail = 255;
-    for (uint32_t bits = dart_fields(op); bits; bits &= bits-1)
+    for (uint32_t bits = fields; bits; bits &= bits-1)
       avail &= ~(1u << ((op >> __builtin_ctz(bits)) & 31));
     unsigned r = __builtin_ctz(avail), b = __builtin_ctz(avail & (avail-1));
     uint32_t pair = r | (b << 10);
     *pc = branch(pc,t);
     // The interpreter's Dart stack (x15) can extend below the current
     // hardware SP. Never put our spills into a live Dart frame.
-    *t++ = 0xd14043ff; // sub sp,sp,#16,lsl #12
+    if (dart) *t++ = 0xd14043ff; // sub sp,sp,#16,lsl #12
     *t++ = 0xa9bf03e0 | pair;
     uint32_t *retry = t;
     t = emit_block(t,b);
@@ -318,12 +335,14 @@ int dart_redirect(uint32_t *code, size_t words, uint32_t **thunks) {
     if ((op & 0x7c000000) == 0x34000000) { // CBZ/CBNZ or TBZ/TBNZ
       int width = op & (1<<25) ? 14 : 19;
       int32_t delta = (int32_t)(op << (27-width)) >> (32-width);
-      *t++ = (translated & ~(((1u<<width)-1)<<5)) | (4<<5);
+      uint32_t *condition = t++;
       *t++ = 0xa8c103e0 | pair;
-      *t++ = 0x914043ff;
+      if (dart) *t++ = 0x914043ff;
       *t = branch(t,pc+1); t++;
+      // Taken branches must also pop the saved pair. Dart has one extra SP adjustment.
+      *condition = (translated & ~(((1u<<width)-1)<<5)) | ((uint32_t)(t-condition)<<5);
       *t++ = 0xa8c103e0 | pair;
-      *t++ = 0x914043ff;
+      if (dart) *t++ = 0x914043ff;
       *t = branch(t,pc+delta); t++;
     } else if ((op>>24) == 0xd6) {
       // IP0 is scratch at these indirect transfers. A call must leave
@@ -331,19 +350,27 @@ int dart_redirect(uint32_t *code, size_t words, uint32_t **thunks) {
       if (op & (1<<21)) *pc |= 0x80000000;
       *t++ = 0xaa0003f0 | r<<16;
       *t++ = 0xa8c103e0 | pair;
-      *t++ = 0x914043ff;
+      if (dart) *t++ = 0x914043ff;
       *t++ = 0xd61f0200;
     } else {
-      if ((op & 0x9f000000) == 0x10000000) { // ADR
+      // The C decoder addresses its stack with positive offsets. Account for
+      // our saved pair in the immediate, scaled by the access size.
+      if (!dart && (op & 0x3e0) == 0x3e0) {
+        if ((op >> 24) == 0x91) translated += 16 << 10;
+        if ((op & 0x3f000000) == 0x39000000) translated += (16 >> (op >> 30)) << 10;
+        if ((op & 0x7f000000) == 0x29000000) translated += (op >> 31 ? 2 : 4) << 15;
+      }
+      if ((op & 0x1f000000) == 0x10000000) { // ADR or ADRP
         int32_t delta = ((int32_t)(op<<8)>>13)*4 + (int32_t)((op>>29)&3);
         uint64_t address = (uintptr_t)pc + delta;
+        if (op >> 31) address = ((uintptr_t)pc & ~(uintptr_t)4095) + (int64_t)delta * 4096;
         memcpy(end-4, &address, 8);
         translated = load_literal(r, (int)(end-4-t));
       }
       *t++ = translated;
       *t++ = 0xf9000000 | (440/8)<<10 | b<<5 | r;
       *t++ = 0xa8c103e0 | pair;
-      *t++ = 0x914043ff;
+      if (dart) *t++ = 0x914043ff;
       *t = branch(t,pc+1); t++;
     }
     *slow = cbz(b,(int)(t-slow));

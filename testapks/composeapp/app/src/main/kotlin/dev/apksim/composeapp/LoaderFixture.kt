@@ -13,7 +13,7 @@ object LoaderFixture {
 
   external fun glVersion(): String?
 
-  /** One of stackGuard, tls, mutex, cond, threadAttr, barrier, setjmp, zlib, ioctl, rtldNext, assignable, looperThread, looperJava*. */
+  /** One of stackGuard, tls, mutex, cond, threadAttr, barrier, setjmp, zlib, ioctl, rtldNext, assignable, descriptor, looperThread, looperJava*. */
   external fun check(name: String): String
 
   /**

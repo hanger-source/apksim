@@ -1722,6 +1722,19 @@ static const char *check_bionic_extras(const char *dir) {
   return "ok";
 }
 
+// Image decoders cache the Android field ID and use it to read a Java stream's actual OS descriptor.
+static const char *check_descriptor(JNIEnv *env) {
+  jclass cls = (*env)->FindClass(env, "java/io/FileDescriptor");
+  if (!cls) FAIL("no FileDescriptor");
+  jfieldID field = (*env)->GetFieldID(env, cls, "descriptor", "I");
+  if (!field) FAIL("no FileDescriptor.descriptor");
+  jfieldID out = (*env)->GetStaticFieldID(env, cls, "out", "Ljava/io/FileDescriptor;");
+  if (!out) FAIL("no FileDescriptor.out");
+  jobject value = (*env)->GetStaticObjectField(env, cls, out);
+  if (!value || (*env)->GetIntField(env, value, field) != STDOUT_FILENO) FAIL("wrong stdout descriptor");
+  return "ok";
+}
+
 // JNI's IsAssignableFrom(clazz1, clazz2): whether an object of clazz1 can be cast to clazz2 (the JNI spec; ART returns
 // c2->IsAssignableFrom(c1)). Issue 812 read the arguments the other way round; apksim is right, and this pins it.
 static const char *check_assignable(JNIEnv *env) {
@@ -1980,6 +1993,7 @@ JNIEXPORT jstring JNICALL Java_dev_apksim_composeapp_LoaderFixture_check(JNIEnv 
                   : !strcmp(name, "ioctl")    ? check_ioctl()
                   : !strcmp(name, "rtldNext") ? check_rtld_next()
                   : !strcmp(name, "assignable") ? check_assignable(env)
+                  : !strcmp(name, "descriptor") ? check_descriptor(env)
                   : !strcmp(name, "looperThread") ? check_looper_thread()
                   : !strcmp(name, "looperLatencyStart") ? looper_latency_start()
                   : !strcmp(name, "looperLatency") ? looper_latency()
