@@ -729,9 +729,18 @@ JNIEXPORT void JNICALL Java_dev_apksim_SimWindow_nativeCursor(JNIEnv *env, jclas
 // Where the window's content opens (screen points, from the bottom left), when a launch says: a restarted app's.
 static BOOL haveOpenOrigin;
 static NSPoint openOrigin;
+static NSString *windowLabel;
 
 static void openWindow(int w, int h, float scale, NSString *title, int xOffset, int mode) {
+  NSDictionary *env = NSProcessInfo.processInfo.environment;
+  windowLabel = env[@"APKSIM_WINDOW_LABEL"];
+  if (windowLabel.length) NSProcessInfo.processInfo.processName = windowLabel;
   [NSApplication sharedApplication];
+  NSString *iconPath = env[@"APKSIM_WINDOW_ICON"];
+  if (iconPath.length) {
+    NSImage *icon = [[NSImage alloc] initWithContentsOfFile:iconPath];
+    if (icon) NSApp.applicationIconImage = icon;
+  }
   launchMode = mode;
   launchedOver = NSWorkspace.sharedWorkspace.frontmostApplication;
   [NSApp setActivationPolicy:mode == WIN_FRONT ? NSApplicationActivationPolicyRegular : NSApplicationActivationPolicyAccessory];
@@ -744,7 +753,8 @@ static void openWindow(int w, int h, float scale, NSString *title, int xOffset, 
   NSMenuItem *appItem = [[NSMenuItem alloc] init];
   [menu addItem:appItem];
   NSMenu *appMenu = [[NSMenu alloc] init];
-  [appMenu addItemWithTitle:@"Hide apksim" action:@selector(hide:) keyEquivalent:@"h"];
+  NSString *label = windowLabel.length ? windowLabel : @"apksim";
+  [appMenu addItemWithTitle:[@"Hide " stringByAppendingString:label] action:@selector(hide:) keyEquivalent:@"h"];
   NSMenuItem *others = [appMenu addItemWithTitle:@"Hide Others" action:@selector(hideOtherApplications:) keyEquivalent:@"h"];
   others.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagOption;
   [appMenu addItemWithTitle:@"Show All" action:@selector(unhideAllApplications:) keyEquivalent:@""];
@@ -764,7 +774,7 @@ static void openWindow(int w, int h, float scale, NSString *title, int xOffset, 
                                                            (openFixed ? 0 : NSWindowStyleMaskResizable)
                                                    backing:NSBackingStoreBuffered
                                                      defer:NO];
-  window.title = title;
+  window.title = windowLabel.length ? windowLabel : title;
   if (canvasLaunch) window.subtitle = canvasLaunch.owner;
   window.releasedWhenClosed = NO;
   window.contentMinSize = NSMakeSize(160, 160);
@@ -1298,7 +1308,7 @@ JNIEXPORT void JNICALL Java_dev_apksim_SimWindow_nativeSetTitle(JNIEnv *env, jcl
   const char *t = (*env)->GetStringUTFChars(env, title, NULL);
   NSString *ns = [NSString stringWithUTF8String:t];
   (*env)->ReleaseStringUTFChars(env, title, t);
-  onMain(^{ simWindow.title = ns; canvasChanged(); });
+  onMain(^{ simWindow.title = windowLabel.length ? windowLabel : ns; canvasChanged(); });
 }
 
 // The status bar clock shows this zone (an IANA name), as the device's own clock would.
