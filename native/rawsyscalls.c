@@ -41,10 +41,11 @@ typedef struct {
   uint64_t slot[32];   // tp: TLS_SLOT_APP is 2, TLS_SLOT_STACK_GUARD 5
   uint64_t x[16];      // 256: x0 to x15 at the system call
   uint64_t x19, x30, nzcv, sp, stack, back;  // 384; stack: where linux_syscall's begins, back: the thunk's end
-  uint64_t in_call, pad;  // in raw_syscall: `back` says where the call was made
+  uint64_t in_call, dart_x18;  // 432, 440. The Dart register is private to this thread.
   __uint128_t q[32];   // 448
 } Block;
 #define TP_OFFSET 128
+_Static_assert(offsetof(Block, dart_x18) - TP_OFFSET == 440, "Dart register slot");
 _Static_assert(offsetof(Block, slot) == TP_OFFSET && offsetof(Block, x) - TP_OFFSET == 256 && offsetof(Block, x19) - TP_OFFSET == 384
                && offsetof(Block, stack) - TP_OFFSET == 416 && offsetof(Block, back) - TP_OFFSET == 424
                && offsetof(Block, in_call) - TP_OFFSET == 432 && offsetof(Block, q) - TP_OFFSET == 448 && sizeof(Block) == 1088, "raw_enter's offsets");
@@ -116,6 +117,7 @@ __attribute__((visibility("hidden"))) uintptr_t raw_thread_pointer(void) {
 #ifndef __APPLE__
   ((void **)host_tp())[tp_slot] = tp;
 #endif
+  b->slot[1] = (uintptr_t)pthread_self();  // Bionic TLS_SLOT_THREAD_ID
   b->slot[5] = elf_stack_guard();
   b->stack = (uint64_t)b & ~15ull;
   errno = saved;
@@ -190,7 +192,7 @@ __asm__(".text\n.globl raw_dup3\n.hidden raw_dup3\n.type raw_dup3, %function\n.p
 #endif
 
 // ---------------------------------------------------------------- rewriting a library
-enum { THUNK = 20 };  // instructions, the two addresses at the end included
+enum { THUNK = 22 };  // instructions, the two addresses at the end included
 static int is_svc(uint32_t i) { return i == 0xd4000001; }
 static int is_mrs(uint32_t i) { return (i & 0xffffffe0) == 0xd53bd040; }
 static int is_ctr(uint32_t i) { return (i & 0xffffffe0) == 0xd53b0020; }
@@ -244,6 +246,115 @@ static uint32_t *emit_first_use(uint32_t *t, const uint32_t *retry, const uint32
   *t = branch(t, retry), t++;
   return t;
 }
+
+#ifdef __APPLE__
+// GPR fields used by the Android Dart AOT instructions below. A set bit
+// marks the low bit of a five-bit register field, never an immediate.
+static uint32_t dart_fields(uint32_t op) {
+  const uint32_t d = 1, n = 1 << 5, a = 1 << 10, m = 1 << 16;
+  switch (op >> 24) {
+    case 0x10: case 0x30: case 0x50: case 0x70:
+    case 0x34: case 0x35: case 0x36: case 0x37:
+    case 0xb4: case 0xb5: case 0xb6: case 0xb7: return d;
+    case 0x12: case 0x32: case 0x52: case 0x72:
+    case 0x92: case 0xb2: case 0xd2: case 0xf2: return op & (1<<23) ? d : d|n;
+    case 0x11: case 0x31: case 0x51: case 0x71:
+    case 0x91: case 0xb1: case 0xd1: case 0xf1:
+      return op & (1<<23) ? 0 : d|n;
+    case 0x13: case 0x33: case 0x53: case 0x93: case 0xb3: case 0xd3: return d|n;
+    case 0x0a: case 0x2a: case 0x4a: case 0x6a: case 0x8a: case 0xaa: case 0xca: case 0xea:
+    case 0x0b: case 0x2b: case 0x4b: case 0x6b: case 0x8b: case 0xab: case 0xcb: case 0xeb:
+    case 0x1a: case 0x9a: case 0xda: return d|n|m;
+    case 0x1b: case 0x9b: return d|n|a|m;
+    case 0xa8: case 0xa9: return d|n|a;
+    case 0xad: return n;
+    case 0x38: case 0x39: case 0x78: case 0x79: case 0xb8: case 0xb9:
+    case 0xf8: case 0xf9: case 0xfc: case 0xfd:
+      if ((op & 0xff800000) == 0xfd800000) return 0;
+      return n | ((op & (1 << 26)) ? 0 : d) | ((op & 0x01200c00) == 0x00200800 ? m : 0);
+    case 0xd6: return (op == 0xd63f0240 || op == 0xd61f0240) ? n : 0;
+    default: return 0;
+  }
+}
+
+static uint32_t dart_x18(uint32_t op) {
+  uint32_t mask = 0;
+  for (uint32_t bits = dart_fields(op); bits; bits &= bits-1) {
+    unsigned shift = __builtin_ctz(bits);
+    if (((op >> shift) & 31) == 18) mask |= 1u << shift;
+  }
+  return mask;
+}
+
+// Darwin reserves x18 and can clear it while the thread is preempted.
+// Keep its value in this thread's Block.dart_x18, not in another live Dart
+// register. Only used with the checked AOT image in elfloader.c.
+int dart_redirect(uint32_t *code, size_t words, uint32_t **thunks) {
+  int count = 0;
+  for (size_t i = 0; i < words; i++) {
+    uint32_t op = code[i], mask = dart_x18(op);
+    if (!mask) continue;
+    count++;
+    if (!thunks) continue;
+    uint32_t *pc = code+i, *t = *thunks, *end = t+THUNK;
+    if (end-pc >= 1<<25) return -1;
+    *thunks = end;
+    // Pick two temporaries outside every operand (including pair loads).
+    unsigned avail = 255;
+    for (uint32_t bits = dart_fields(op); bits; bits &= bits-1)
+      avail &= ~(1u << ((op >> __builtin_ctz(bits)) & 31));
+    unsigned r = __builtin_ctz(avail), b = __builtin_ctz(avail & (avail-1));
+    uint32_t pair = r | (b << 10);
+    *pc = branch(pc,t);
+    // The interpreter's Dart stack (x15) can extend below the current
+    // hardware SP. Never put our spills into a live Dart frame.
+    *t++ = 0xd14043ff; // sub sp,sp,#16,lsl #12
+    *t++ = 0xa9bf03e0 | pair;
+    uint32_t *retry = t;
+    t = emit_block(t,b);
+    uint32_t *slow = t++;
+    *t++ = 0xf9400000 | (440/8)<<10 | b<<5 | r;
+    uint32_t translated = op ^ (mask * (18 ^ r));
+    if ((op & 0x7c000000) == 0x34000000) { // CBZ/CBNZ or TBZ/TBNZ
+      int width = op & (1<<25) ? 14 : 19;
+      int32_t delta = (int32_t)(op << (27-width)) >> (32-width);
+      *t++ = (translated & ~(((1u<<width)-1)<<5)) | (4<<5);
+      *t++ = 0xa8c103e0 | pair;
+      *t++ = 0x914043ff;
+      *t = branch(t,pc+1); t++;
+      *t++ = 0xa8c103e0 | pair;
+      *t++ = 0x914043ff;
+      *t = branch(t,pc+delta); t++;
+    } else if ((op>>24) == 0xd6) {
+      // IP0 is scratch at these indirect transfers. A call must leave
+      // the original return PC in LR for Dart's stack maps.
+      if (op & (1<<21)) *pc |= 0x80000000;
+      *t++ = 0xaa0003f0 | r<<16;
+      *t++ = 0xa8c103e0 | pair;
+      *t++ = 0x914043ff;
+      *t++ = 0xd61f0200;
+    } else {
+      if ((op & 0x9f000000) == 0x10000000) { // ADR
+        int32_t delta = ((int32_t)(op<<8)>>13)*4 + (int32_t)((op>>29)&3);
+        uint64_t address = (uintptr_t)pc + delta;
+        memcpy(end-4, &address, 8);
+        translated = load_literal(r, (int)(end-4-t));
+      }
+      *t++ = translated;
+      *t++ = 0xf9000000 | (440/8)<<10 | b<<5 | r;
+      *t++ = 0xa8c103e0 | pair;
+      *t++ = 0x914043ff;
+      *t = branch(t,pc+1); t++;
+    }
+    *slow = cbz(b,(int)(t-slow));
+    t = emit_first_use(t,retry,end-2);
+    if (t > end-2) return -1;
+    uint64_t first = (uint64_t)&raw_first_use;
+    memcpy(end-2, &first, 8);
+  }
+  return count;
+}
+#endif
 
 // Rewrites the code's sites; thunks is the next free thunk and comes back advanced. -1 when one is out of a branch's reach.
 int raw_patch(uint8_t *start, size_t size, uint32_t **thunks) {

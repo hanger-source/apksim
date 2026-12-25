@@ -86,23 +86,45 @@ public class ShadowSimHardwareBuffer extends ShadowHardwareBuffer {
     return size > 0 && size <= Integer.MAX_VALUE;
   }
 
+  // GraphicBuffer's GB01 flattened header. Image consumers also read
+  // its ID directly, one int at a time, to key a cache of wrapped bitmaps.
+  private static final int GB01 = 0x47423031;
+  private static final int HEADER_BYTES = 13 * Integer.BYTES;
+
   @Implementation
   protected static void nWriteHardwareBufferToParcel(long handle, Parcel dest) {
     GraphicFrame f = at(handle);
-    dest.writeLong(f.id);
+    dest.writeInt(HEADER_BYTES);
+    dest.writeInt(0); // no file descriptors
+    dest.writeInt(GB01);
     dest.writeInt(f.width);
     dest.writeInt(f.height);
+    dest.writeInt(f.width); // stride in pixels
     dest.writeInt(f.format);
     dest.writeInt(f.layers);
-    dest.writeLong(f.usage);
+    dest.writeInt((int) f.usage);
+    dest.writeInt((int) (f.id >>> 32));
+    dest.writeInt((int) f.id);
+    dest.writeInt(0); // generation
+    dest.writeInt(0); // native handle fds
+    dest.writeInt(0); // native handle ints
+    dest.writeInt((int) (f.usage >>> 32));
   }
 
   /** The same buffer in the process that wrote it, else (another app's) an empty one like it. */
   @Implementation
   protected static long nReadHardwareBufferFromParcel(Parcel in) {
-    long id = in.readLong();
-    int width = in.readInt(), height = in.readInt(), format = in.readInt(), layers = in.readInt();
-    long usage = in.readLong();
+    if (in.readInt() != HEADER_BYTES || in.readInt() != 0 || in.readInt() != GB01)
+      throw new android.os.BadParcelableException("Invalid HardwareBuffer header");
+    int width = in.readInt(), height = in.readInt();
+    in.readInt(); // stride
+    int format = in.readInt(), layers = in.readInt();
+    long usage = Integer.toUnsignedLong(in.readInt());
+    long id = (long) in.readInt() << 32 | Integer.toUnsignedLong(in.readInt());
+    in.readInt(); // generation
+    if (in.readInt() != 0 || in.readInt() != 0)
+      throw new android.os.BadParcelableException("Unsupported native buffer handle");
+    usage |= (long) in.readInt() << 32;
     WeakReference<GraphicFrame> open = BY_ID.get(id);
     GraphicFrame f = open == null ? null : open.get();
     if (f != null) {

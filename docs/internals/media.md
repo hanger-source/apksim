@@ -30,6 +30,10 @@ fake camera): an app's ImageReader, or a SurfaceTexture, shown by a view (`Video
 - *Plane bytes*: a Canvas's and the camera's images are R, G, B, A (premultiplied), as on a device. HWUI's, EGL's and a codec's are in a Bitmap's
   order, blue first on a Mac: apps read them with `Bitmap.copyPixelsFromBuffer`, which takes that order here
   (`RenderingUpgradeTest`). An app that reads those bytes itself has red and blue exchanged. Not done: a device's order for both.
+- *HardwareBuffer parcels*: A descriptor-free GB01 header carries the dimensions,
+  stride, format, layers, usage and the two halves of the frame ID. FlutterImageView
+  reads the ID as individual integers to cache bitmap wrappers. Pixel storage stays
+  local to the process.
 - *Frame memory*: `GraphicFrame` keeps the last three buffers let go for the next frames of their size, also those whose bytes an app was given
   (`Image.getPlanes`, `AHardwareBuffer_lock`): a closed Image's plane then shows a later frame, and on a device it is not to be read at all. Only a buffer
   nobody was given is ever freed; another one goes with the garbage collector, told to `NativeMemory`. Left to it each time, a 1280x720 RGBA reader

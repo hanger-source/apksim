@@ -588,9 +588,9 @@ __res_send	c	missing	missing
 __res_send_setqhook	c	missing	missing
 __res_send_setrhook	c	missing	missing
 __sF	c	shim	shim
-__sched_cpualloc	c	missing	host-same
+__sched_cpualloc	c	shim	host-same
 __sched_cpucount	c	shim	host-same
-__sched_cpufree	c	missing	host-same
+__sched_cpufree	c	shim	host-same
 __sendto_chk	c	shim	shim
 __signbit	m	missing	host-same	arm64: not in the NDK's headers; x86_64: not in the NDK's headers	true or false; -1 for minus infinity in glibc, true as well
 __signbitf	m	host-same	host-same	mac: declared nowhere; arm64: not in the NDK's headers; x86_64: not in the NDK's headers	Mac: true or false on a float, as bionic's; Linux: true or false; -1 for minus infinity in glibc, true as well

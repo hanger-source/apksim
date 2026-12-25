@@ -526,13 +526,14 @@ static void s_clear_cache(void *start, void *end) {
   if (end > start) sys_icache_invalidate(start, (size_t)((const char *)end - (const char *)start));
 }
 
-static void patch_clear_cache_at(uintptr_t addr) {
+static void redirect_native(uintptr_t addr, uintptr_t target) {
   uint32_t *ins = (uint32_t *)addr;
   ins[0] = 0x58000050u;  // ldr x16, .+8
   ins[1] = 0xd61f0200u;  // br  x16
-  uint64_t target = (uint64_t)(uintptr_t)&s_clear_cache;
   memcpy(ins + 2, &target, sizeof(target));
 }
+
+static void patch_clear_cache_at(uintptr_t addr) { redirect_native(addr, (uintptr_t)&s_clear_cache); }
 
 static void patch_clear_cache(Module *m) {
   const Sym *sync_s = find_sym(m, "__aarch64_sync_cache_range");
@@ -1303,7 +1304,7 @@ static Module *load_in(uint64_t space, const char *path, char *err, size_t errle
     if (!raw_ready()) {
       close(fd);
       munmap(file, st.st_size);
-      snprintf(err, errlen, APK_ENTRY " makes its own system calls (svc), as Go code does, and this system's threads have no place for its thread data", base_name);
+      snprintf(err, errlen, APK_ENTRY " needs per-thread storage but this system has no slot for it", base_name);
       goto done;
     }
     total += (raw_thunks_size(calls, reads) + page - 1) & ~(page - 1);

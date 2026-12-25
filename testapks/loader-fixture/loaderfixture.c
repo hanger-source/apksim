@@ -1283,6 +1283,13 @@ static const char *check_priority(void) {
   CPU_ZERO(&set);
   if (sched_getaffinity(0, sizeof set, &set)) FAIL("sched_getaffinity: errno %d", errno);
   if (CPU_COUNT(&set) < 1) FAIL("sched_getaffinity gave no CPU");
+  cpu_set_t *dynamic_set = CPU_ALLOC(65);
+  if (!dynamic_set) FAIL("CPU_ALLOC failed");
+  CPU_ZERO_S(CPU_ALLOC_SIZE(65), dynamic_set);
+  CPU_SET_S(64, CPU_ALLOC_SIZE(65), dynamic_set);
+  int count_dynamic = CPU_COUNT_S(CPU_ALLOC_SIZE(65), dynamic_set);
+  CPU_FREE(dynamic_set);
+  if (count_dynamic != 1) FAIL("dynamic CPU set lost CPU 64");
   if (sched_setaffinity(0, sizeof set, &set)) FAIL("sched_setaffinity(all of them): errno %d", errno);
   int policy = -1;
   struct sched_param sp = {0};

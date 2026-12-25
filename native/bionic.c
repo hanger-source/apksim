@@ -1108,6 +1108,15 @@ static int s_sched_getaffinity(int pid, size_t size, unsigned char *set) {
   for (long i = 0; i < n && i < (long)size * 8; i++) set[i / 8] |= (unsigned char)(1u << (i % 8));
   return 0;
 }
+// CPU_ALLOC rounds up to a whole unsigned long. Some engines clear one byte
+// per configured CPU instead of CPU_ALLOC_SIZE bytes on startup.
+static void *s_sched_cpualloc(size_t count) {
+  size_t words = count / 64 + (count % 64 != 0);
+  size_t bytes = words * sizeof(unsigned long);
+  void *p = calloc(1, count > bytes ? count : bytes);
+  if (!p) set_errno(ENOMEM);
+  return p;
+}
 // CPU_COUNT.
 static int s_sched_cpucount(size_t size, const unsigned char *set) {
   int n = 0;
@@ -1953,6 +1962,7 @@ static const Entry table[] = {
     E("sem_clockwait", s_sem_clockwait), E("sem_getvalue", s_sem_getvalue), E("sem_open", s_sem_open), E("sem_close", s_sem_close),
     E("sem_unlink", s_sem_unlink),
     E("pthread_create", s_pthread_create), E("pthread_detach", s_pthread_detach), E("pthread_join", s_pthread_join), E("pthread_setname_np", s_pthread_setname), E("pthread_getname_np", s_pthread_getname), E("pthread_setschedparam", s_setschedparam), E("setpriority", s_setpriority), E("getpriority", s_getpriority),
+    E("__sched_cpualloc", s_sched_cpualloc), E("__sched_cpufree", free),
     E("pthread_getschedparam", s_getschedparam), E("sched_setaffinity", s_sched_setaffinity), E("sched_getaffinity", s_sched_getaffinity), E("__sched_cpucount", s_sched_cpucount), E("sched_getcpu", s_sched_getcpu),
     E("pthread_atfork", s_atfork), E("__register_atfork", s_atfork), E("gettid", bionic_gettid),
     E("stat", s_stat), E("lstat", s_lstat), E("fstat", s_fstat), E("fstatat", s_fstatat), E("fstatat64", s_fstatat), E("stat64", s_stat), E("lstat64", s_lstat), E("fstat64", s_fstat),
