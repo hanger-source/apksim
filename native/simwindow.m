@@ -750,10 +750,12 @@ JNIEXPORT void JNICALL Java_dev_apksim_SimWindow_nativeCursor(JNIEnv *env, jclas
 static BOOL haveOpenOrigin;
 static NSPoint openOrigin;
 static NSString *windowLabel;
+static BOOL integratedTitle;
 
 static void openWindow(int w, int h, float scale, NSString *title, int xOffset, int mode) {
   NSDictionary *env = NSProcessInfo.processInfo.environment;
   windowLabel = env[@"APKSIM_WINDOW_LABEL"];
+  integratedTitle = [env[@"APKSIM_INTEGRATED_TITLE"] boolValue];
   if (windowLabel.length) NSProcessInfo.processInfo.processName = windowLabel;
   [NSApplication sharedApplication];
   launchMode = mode;
@@ -786,10 +788,15 @@ static void openWindow(int w, int h, float scale, NSString *title, int xOffset, 
   if (haveOpenOrigin) frame.origin = openOrigin;
   NSWindow *window = [[NSWindow alloc] initWithContentRect:frame
                                                  styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable |
-                                                           (openFixed ? 0 : NSWindowStyleMaskResizable)
+                                                           (openFixed ? 0 : NSWindowStyleMaskResizable) |
+                                                           (integratedTitle ? NSWindowStyleMaskFullSizeContentView : 0)
                                                    backing:NSBackingStoreBuffered
                                                      defer:NO];
   window.title = windowLabel.length ? windowLabel : title;
+  if (integratedTitle) {
+    window.titlebarAppearsTransparent = YES;
+    window.titlebarSeparatorStyle = NSTitlebarSeparatorStyleNone;
+  }
   if (canvasLaunch) window.subtitle = canvasLaunch.owner;
   window.releasedWhenClosed = NO;
   window.contentMinSize = NSMakeSize(160, 160);
@@ -903,10 +910,24 @@ JNIEXPORT void JNICALL Java_dev_apksim_SimWindow_nativeOpen(JNIEnv *env, jclass 
   });
 }
 
+// Sample beneath the centered title from the existing BGRA buffer, before presentation.
+static int titleLuma(const uint8_t *src, int w, int h, float scale) {
+  int sum = 0;
+  for (int y = 9; y <= 19; y += 5) {
+    const uint8_t *line = src + (size_t)MIN(h - 1, (int)(y * scale)) * w * 4;
+    for (int x = -12; x <= 12; x += 4) {
+      const uint8_t *p = line + 4 * MAX(0, MIN(w - 1, w / 2 + (int)(x * scale)));
+      sum += 54 * p[2] + 183 * p[1] + 19 * p[0];
+    }
+  }
+  return sum / (21 * 256);
+}
+
 JNIEXPORT void JNICALL Java_dev_apksim_SimWindow_nativePresent(JNIEnv *env, jclass c, jobject buffer) {
   uint8_t *src = (*env)->GetDirectBufferAddress(env, buffer);
   // A stale or undersized frame must never be read past its direct buffer.
   if (!src || (*env)->GetDirectBufferCapacity(env, buffer) < (jlong)devW * devH * 4) return;
+  int luma = integratedTitle && devW > 0 && devH > 0 ? titleLuma(src, devW, devH, deviceScale) : -1;
   IOSurfaceRef s = surfaces[nextSurface];
   nextSurface = (nextSurface + 1) % SURFACES;
   IOSurfaceLock(s, 0, NULL);
@@ -925,6 +946,15 @@ JNIEXPORT void JNICALL Java_dev_apksim_SimWindow_nativePresent(JNIEnv *env, jcla
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     frameLayer.contents = (__bridge id)s;
+    if (luma >= 0) {
+      // Hysteresis keeps the title stable over moving images.
+      static int dark = -1;
+      int next = luma < (dark == 1 ? 150 : 120);
+      if (dark != next) {
+        dark = next;
+        simWindow.appearance = [NSAppearance appearanceNamed:dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
+      }
+    }
     // The new size's first frame fills the layer again, once the layer is that frame's size: not while a drag moves
     // the window on, nor between a drag's end and the resize that follows it (a frame of the last size applied would
     // be stretched over the size the window was let go at).
@@ -1119,7 +1149,9 @@ JNIEXPORT void JNICALL Java_dev_apksim_SimWindow_nativeSetSystemBars(JNIEnv *env
                                                                       jboolean navButtonsMode, jint cutoutLeftPx, jint cutoutRightPx) {
   onMain(^{
     if (!frameLayer) return;
-    CGFloat sh = statusPx / deviceScale, nh = navPx / deviceScale, W = devW / deviceScale, H = devH / deviceScale;
+    // Keep Android's status inset for the native title and traffic lights.
+    CGFloat sh = integratedTitle ? 0 : statusPx / deviceScale;
+    CGFloat nh = navPx / deviceScale, W = devW / deviceScale, H = devH / deviceScale;
     if (!barsLayer && sh == 0 && nh == 0) return;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
