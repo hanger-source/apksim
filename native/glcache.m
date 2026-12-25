@@ -364,6 +364,44 @@ static Async real_async;
 
 static const void *angle;  // where ANGLE's library is mapped
 
+// A context can wait here inside an ordinary texture upload or read. Its command
+// buffer can be queued behind another context that still needs the GL lock to submit.
+// Limit the handoff to calls from our ANGLE, never the window or other Metal users.
+typedef void (*Wait)(id, SEL);
+static Wait metal_wait;
+static int (*before_wait)(void);
+static void (*after_wait)(int);
+static const void *wait_image;
+static void wait_for_commands(id buffer, SEL selector) {
+  Dl_info caller;
+  int depth = dladdr(__builtin_return_address(0), &caller) && caller.dli_fbase == wait_image ? before_wait() : 0;
+  if (!depth) return metal_wait(buffer, selector);
+  @try {
+    metal_wait(buffer, selector);
+  } @finally {
+    after_wait(depth);
+  }
+}
+
+void glwait_start(void *symbol, int (*before)(void), void (*after)(int)) {
+  @autoreleasepool {
+    id<MTLCommandQueue> queue = [MTLCreateSystemDefaultDevice() newCommandQueue];
+    Class cls = object_getClass([queue commandBuffer]);
+    SEL selector = @selector(waitUntilCompleted);
+    Method method = class_getInstanceMethod(cls, selector);
+    Dl_info image;
+    if (!method || !dladdr(symbol, &image)) {
+      fprintf(stderr, "[apksim] cannot install ANGLE Metal wait handler\n");
+      return;
+    }
+    wait_image = image.dli_fbase;
+    before_wait = before;
+    after_wait = after;
+    metal_wait = (Wait)method_getImplementation(method);
+    class_replaceMethod(cls, selector, (IMP)wait_for_commands, method_getTypeEncoding(method));
+  }
+}
+
 static NSData *angle_key(NSString *source, MTLCompileOptions *options, const void *caller) {
   Dl_info from;
   if (!dladdr(caller, &from) || from.dli_fbase != angle) return nil;

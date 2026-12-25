@@ -366,6 +366,19 @@ void gles_lock(void) { gl_lock(GL_PATIENCE); }
 void gles_unlock(void) {
   if (!--gl_depth && gl_locked) dispatch_semaphore_signal(gl_free);
 }
+// An ANGLE texture upload can wait on the same queue as a readback. Only Metal's
+// wait may run in parallel: ANGLE still owns shared state on either side of it.
+int gles_before_wait(void) {
+  if (!gl_depth || !gl_locked) return 0;
+  int depth = gl_depth;
+  gl_depth = gl_locked = 0;
+  dispatch_semaphore_signal(gl_free);
+  return depth;
+}
+void gles_after_wait(int depth) {
+  gl_lock(0);
+  gl_depth = depth;
+}
 #else
 // Mesa takes calls from any thread, and an app's go straight to it (gles_enter, Gl.call). The lock is for what is kept
 // here about its display: a swap on one thread and the end of the display on another (nativegl.c, externaltex.c).

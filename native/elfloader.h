@@ -192,6 +192,10 @@ void *gles_target(const char *name, GlesCall *call);
 int gles_enter(const GlesCall *call, uint64_t *x, const uint64_t *stack, uint64_t *out);
 void gles_lock(void);  // for native code: one call at a time goes into the library, Java's too. Never held over a call of JNI
 void gles_unlock(void);
+#ifdef __APPLE__
+int gles_before_wait(void);  // save and release this thread's ANGLE lock for a Metal wait
+void gles_after_wait(int depth);
+#endif
 void *gles_library_function(const char *name);  // the library's own function; what a call goes to may be externaltex.c's or msaaresolve.c's
 int gles_has(const char *name);  // whether the real GLES has this function: the one Java loaded, or the one nativegl.c would (NULL: whether there is one)
 typedef const unsigned char *(*GlesString)(unsigned);

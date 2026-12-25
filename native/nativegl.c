@@ -44,6 +44,7 @@ enum {
   GL_PACK_ROW_LENGTH = 0x0D02, GL_PACK_SKIP_ROWS = 0x0D03, GL_PACK_SKIP_PIXELS = 0x0D04, GL_PACK_ALIGNMENT = 0x0D05,
   GL_UNSIGNED_BYTE = 0x1401, GL_RGBA = 0x1908, GL_EXTENSIONS = 0x1F03, GL_VERSION = 0x1F02, GL_BGRA_EXT = 0x80E1,
   GL_PIXEL_PACK_BUFFER = 0x88EB, GL_PIXEL_PACK_BUFFER_BINDING = 0x88ED, GL_FRAMEBUFFER_BINDING = 0x8CA6, GL_READ_FRAMEBUFFER = 0x8CA8,
+  GL_STREAM_READ = 0x88E1, GL_MAP_READ_BIT = 1,
   GL_READ_FRAMEBUFFER_BINDING = 0x8CAA, GL_FRAMEBUFFER = 0x8D40,
 };
 // <android/native_window.h>
@@ -224,6 +225,15 @@ static struct {
   void (*glBindBuffer)(unsigned, unsigned);
   void (*glPixelStorei)(unsigned, int);
   void (*glReadPixels)(int, int, int, int, unsigned, unsigned, void *);
+#ifdef __APPLE__
+  void (*glFlush)(void);
+  void (*glFinish)(void);
+  void (*glGenBuffers)(int, unsigned *);
+  void (*glDeleteBuffers)(int, const unsigned *);
+  void (*glBufferData)(unsigned, intptr_t, const void *, unsigned);
+  void *(*glMapBufferRange)(unsigned, intptr_t, intptr_t, unsigned);
+  unsigned char (*glUnmapBuffer)(unsigned);
+#endif
 } real;
 
 // dyld's message names every path it tried: the reason for the first, which is the file asked for.
@@ -247,6 +257,7 @@ static void first_reason(const char *why, char *out, size_t len) {
 // (Mesa keeps its own: MESA_SHADER_CACHE_DIR in the launcher.)
 static char shader_cache[1024];  // the folder / the app's name, "" for none
 static pthread_t shader_thread;
+static int shader_started;
 static void *start_shader_cache(void *unused) {
   (void)unused;
   pthread_setname_np("apksim-gl-cache");
@@ -254,7 +265,11 @@ static void *start_shader_cache(void *unused) {
   char path[1100], *name = strrchr(shader_cache, '/');
   const char *end = dladdr((void *)start_shader_cache, &self) ? strrchr(self.dli_fname, '/') : NULL;
   snprintf(path, sizeof path, "%.*s/libglcache.dylib", end ? (int)(end - self.dli_fname) : 0, self.dli_fname);
-  void *lib = end && name ? dlopen(path, RTLD_NOW | RTLD_LOCAL) : NULL;
+  void *lib = end ? dlopen(path, RTLD_NOW | RTLD_LOCAL) : NULL;
+  void (*waits)(void *, int (*)(void), void (*)(int)) = lib ? dlsym(lib, "glwait_start") : NULL;
+  if (waits) waits((void *)real.glGetString, gles_before_wait, gles_after_wait);
+  else fprintf(stderr, "[apksim] ANGLE Metal wait handler unavailable\n");
+  if (!name) return NULL;
   void (*start)(const char *, const char *, void *) = lib ? (void (*)(const char *, const char *, void *))dlsym(lib, "glcache_start") : NULL;
   if (!start) return NULL;
   *name = 0;
@@ -263,7 +278,7 @@ static void *start_shader_cache(void *unused) {
 }
 static pthread_once_t shader_once = PTHREAD_ONCE_INIT;
 static void await_shader_cache(void) {
-  if (shader_cache[0]) pthread_join(shader_thread, NULL);
+  if (shader_started) pthread_join(shader_thread, NULL);
 }
 #endif
 
@@ -289,6 +304,9 @@ static void load_library(void) {
     EGL(GetCurrentSurface); EGL(GetCurrentContext); EGL(SwapBuffers); EGL(GetError); EGL(GetProcAddress);
     EGL(CreateContext); EGL(CopyBuffers); EGL(BindTexImage); EGL(ReleaseTexImage);
     GL(glGetString); GL(glGetIntegerv); GL(glBindFramebuffer); GL(glBindBuffer); GL(glPixelStorei); GL(glReadPixels);
+#ifdef __APPLE__
+    GL(glFlush); GL(glFinish); GL(glGenBuffers); GL(glDeleteBuffers); GL(glBufferData); GL(glMapBufferRange); GL(glUnmapBuffer);
+#endif
     void **all = (void **)&real;
     for (size_t i = 1; i < sizeof real / sizeof(void *); i++) {  // all but the first, which is an extension or EGL 1.5's
       if (!all[i]) strlcpy(why, "it lacks functions this needs", sizeof why);
@@ -308,7 +326,8 @@ static void load_library(void) {
   gles_library(real.GetProcAddress, real.glGetString);
 #ifdef __APPLE__
   java_string(m_shaders, shader_cache, sizeof shader_cache);
-  if (shader_cache[0] && pthread_create(&shader_thread, NULL, start_shader_cache, NULL)) shader_cache[0] = 0;
+  shader_started = pthread_create(&shader_thread, NULL, start_shader_cache, NULL) == 0;
+  if (!shader_started) start_shader_cache(NULL);
 #endif
   atomic_store(&loaded, 1);
 }
@@ -1115,6 +1134,40 @@ static EGLSurface e_get_current_surface(EGLint which) {
 static EGLContext e_get_current_context(void) { return gles_current() && nativegl_load() ? real.GetCurrentContext() : NULL; }
 
 // Reads the pbuffer into ws->pixels, top row first, in a Bitmap's byte order, leaving the context's state as it was.
+// Enter and leave with the GL lock. Two concurrent CPU reads of compressed Metal textures
+// contend in getBytes: (the map and its Flutter parent). A pack buffer lets Metal do the copy.
+// Scope the buffer to this swap: the next may use a different, unshared context.
+static int read_pixels(WinSurface *ws, unsigned format) {
+#ifdef __APPLE__
+  if (ws->es3) {
+    intptr_t bytes = (intptr_t)ws->w * ws->h * 4;
+    unsigned pack = 0;
+    real.glGenBuffers(1, &pack);
+    if (!pack) return 0;
+    real.glBindBuffer(GL_PIXEL_PACK_BUFFER, pack);
+    real.glBufferData(GL_PIXEL_PACK_BUFFER, bytes, NULL, GL_STREAM_READ);
+    real.glReadPixels(0, 0, ws->w, ws->h, format, GL_UNSIGNED_BYTE, NULL);
+    real.glFlush();
+    // Mapping can block behind a second context that has yet to flush. Wait outside the lock.
+    gles_unlock();
+    real.glFinish();
+    gles_lock();
+    void *pixels = real.glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, bytes, GL_MAP_READ_BIT);
+    if (pixels) memcpy(ws->pixels, pixels, bytes);
+    int ok = pixels && real.glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
+    real.glDeleteBuffers(1, &pack);
+    return ok;
+  }
+  real.glFlush();
+  gles_unlock();
+#endif
+  real.glReadPixels(0, 0, ws->w, ws->h, format, GL_UNSIGNED_BYTE, ws->pixels);
+#ifdef __APPLE__
+  gles_lock();
+#endif
+  return 1;
+}
+
 static int read_frame(JNIEnv *env, WinSurface *ws) {
   size_t stride = (size_t)ws->w * 4;
   if (!ws->pixels || ws->buffer_w != ws->w || ws->buffer_h != ws->h) {
@@ -1137,6 +1190,7 @@ static int read_frame(JNIEnv *env, WinSurface *ws) {
     ws->es3 = version && !strncmp(version, "OpenGL ES ", 10) && version[10] >= '3';
     ws->bgra_read = extensions && strstr(extensions, "GL_EXT_read_format_bgra") != NULL;
     ws->checked = context;
+    fprintf(stderr, "[apksim] EGL window %dx%d: ES3=%d BGRA read=%d\n", ws->w, ws->h, ws->es3, ws->bgra_read);
   }
   int framebuffer = 0, pack_buffer = 0, row_length = 0, skip_rows = 0, skip_pixels = 0, alignment = 4;
   real.glGetIntegerv(ws->es3 ? GL_READ_FRAMEBUFFER_BINDING : GL_FRAMEBUFFER_BINDING, &framebuffer);
@@ -1154,7 +1208,7 @@ static int read_frame(JNIEnv *env, WinSurface *ws) {
     if (skip_pixels) real.glPixelStorei(GL_PACK_SKIP_PIXELS, 0);
   }
   int as_bgra = swap && ws->bgra_read;
-  real.glReadPixels(0, 0, ws->w, ws->h, as_bgra ? GL_BGRA_EXT : GL_RGBA, GL_UNSIGNED_BYTE, ws->pixels);
+  int ok = read_pixels(ws, as_bgra ? GL_BGRA_EXT : GL_RGBA);
   if (ws->es3) {
     if (skip_pixels) real.glPixelStorei(GL_PACK_SKIP_PIXELS, skip_pixels);
     if (skip_rows) real.glPixelStorei(GL_PACK_SKIP_ROWS, skip_rows);
@@ -1164,6 +1218,7 @@ static int read_frame(JNIEnv *env, WinSurface *ws) {
   if (alignment > 4) real.glPixelStorei(GL_PACK_ALIGNMENT, alignment);
   if (framebuffer) real.glBindFramebuffer(ws->es3 ? GL_READ_FRAMEBUFFER : GL_FRAMEBUFFER, (unsigned)framebuffer);
   gles_unlock();
+  if (!ok) return 0;
   // OpenGL's first row is the bottom one. An opaque view shows the pixels whatever alpha the app left in them.
   uint32_t opaque = covers(env, ws->window) ? 0xff000000u : 0;
   for (int y = 0; y < (ws->h + 1) / 2; y++) {
