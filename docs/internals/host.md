@@ -12,6 +12,10 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   Cross-thread updates are ordered on their handler but can finish after the activity resumes.
   StackWindowsTest holds the secondary looper behind a latch until the returning activity is visible.
 
+- When Back or CLEAR_TOP uncovers an existing activity, pause the outgoing activity, deliver results
+  and resume the uncovered one before stopping and destroying the outgoing one. Otherwise the started
+  activity count can briefly reach zero, triggering background callbacks during navigation.
+  An interrupted dispatchActivityStopped can then surface as SuperNotCalledException.
 - When an activity finishes, `Host.destroyActivity` also removes windows left attached by the activity.
   Only a window on the current looper can be removed immediately. For another looper,
   an asynchronous handler posts removal to the owner and rechecks the root before removing it. A normal

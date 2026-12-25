@@ -2110,18 +2110,23 @@ public class Host {
     controls.leaveWearHome();
     Crashes.app(() -> {
       // Those above it go (the finishing ones too: they would be destroyed at this turn's end anyway).
+      List<ActivityController<? extends Activity>> exiting = new ArrayList<>();
       while (stack.peek() != running) {
         ActivityController<? extends Activity> above = stack.pop();
         if (!above.get().isFinishing()) above.get().finish();
         lastFinished = above.get();
-        moveTo(above, 0);
-        destroyActivity(above);
+        if (above.get().isResumed()) above.pause();
         results.finished(above);
+        exiting.add(above);
       }
       // As ActivityThread: a resumed one is paused around onNewIntent; a stopped one gets it before onRestart.
       if (running.get().isResumed()) running.pause();
       running.newIntent(delivered);
       arrange(new ArrayList<>(stack), controls.away());
+      for (var above : exiting) {
+        moveTo(above, 0);
+        destroyActivity(above);
+      }
       return null;
     });
     return true;
@@ -2226,11 +2231,14 @@ public class Host {
     while (!stack.isEmpty() && stack.peek().get().isFinishing()) {
       ActivityController<? extends Activity> done = stack.pop();
       lastFinished = done.get();
-      moveTo(done, 0);  // a clear-task start's old activities may be paused or stopped already
-      destroyActivity(done);
+      // On Back, Android resumes the uncovered activity before stopping the outgoing one.
+      // Otherwise callbacks counting started activities see a spurious trip to the background.
+      if (done.get().isResumed()) done.pause();
       results.finished(done);  // its setResult, delivered before the requester resumes
       ActivityController<? extends Activity> below = stack.peek();
       if (below != null) arrange(new ArrayList<>(stack), controls.away());
+      moveTo(done, 0);
+      destroyActivity(done);
     }
     // An activity below the top that finished (startActivity(next) then finish(), the usual hand-off) is destroyed
     // too, as the system server would. It stayed stopped instead, its window up and its ViewModels alive.
