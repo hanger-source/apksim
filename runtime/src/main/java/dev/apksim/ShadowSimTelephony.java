@@ -266,6 +266,18 @@ public final class ShadowSimTelephony {
       PermissionGuards.telephonyShadowsReady();
     }
 
+    // Android's legacy overload posts on the listener's creator looper. Dispatching
+    // inline can re-enter app code while the caller still holds a registration lock.
+    @Implementation
+    @Override
+    protected void addOnSubscriptionsChangedListener(SubscriptionManager.OnSubscriptionsChangedListener listener) {
+      if (listener == null) return;
+      android.os.Looper looper = listener.getCreatorLooper();
+      if (looper == null) throw new RuntimeException("Can't create handler inside thread " + Thread.currentThread()
+          + " that has not called Looper.prepare()");
+      super.addOnSubscriptionsChangedListener(new android.os.Handler(looper)::post, listener);
+    }
+
     /** The API 37 emulator answers these without READ_PHONE_STATE; Robolectric's shadow throws. */
     @Implementation
     @Override
