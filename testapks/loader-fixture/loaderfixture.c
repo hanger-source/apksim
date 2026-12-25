@@ -1931,6 +1931,12 @@ JNIEXPORT jclass JNICALL Java_dev_apksim_composeapp_LoaderFixture_load(JNIEnv *e
   return (jclass)(*env)->CallObjectMethod(env, loader, load, name);
 }
 
+JNIEXPORT jclass JNICALL Java_dev_apksim_composeapp_LoaderFixture_find(JNIEnv *env, jobject self, jobject loader, jstring name) {
+  jclass cls = (*env)->FindClass(env, "java/lang/ClassLoader");
+  jmethodID find = (*env)->GetMethodID(env, cls, "findClass", "(Ljava/lang/String;)Ljava/lang/Class;");
+  return (jclass)(*env)->CallObjectMethod(env, loader, find, name);
+}
+
 JNIEXPORT jclass JNICALL Java_dev_apksim_composeapp_LoaderFixture_loadA(JNIEnv *env, jobject self, jobject loader, jstring name) {
   jclass cls = (*env)->GetObjectClass(env, loader);
   jmethodID load = (*env)->GetMethodID(env, cls, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;");

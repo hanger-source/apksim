@@ -14,8 +14,7 @@
 //   program's external samplers.
 // - A 2D texture's default filter and wrap modes, which an external one cannot have, become an external one's.
 // Not done: a texture does not follow a buffer written to after it was bound, drawing into a buffer through its EGLImage,
-// YUV buffers. These sample the unit's 2D texture, for want of a note that they are external: a program from
-// glProgramBinary, a sampler whose type comes from a macro other than `#define NAME samplerExternalOES`.
+// YUV buffers. A sampler whose type comes from a macro other than `#define NAME samplerExternalOES` samples 2D.
 #include "elfloader.h"
 #include <jni.h>
 #include <stdatomic.h>
@@ -562,22 +561,68 @@ static void x_glLinkProgram(GLuint program) {
   }
 }
 
-// Nothing says which of a binary's samplers are external: none is, whatever the program was before.
+// The driver sees only sampler2D after translation. Keep external uniform locations
+// with the linked executable, including when Flutter restores its cache next run.
+enum { BINARY_LENGTH = 0x8741, BINARY_TAG = 0x41505801 };
+typedef struct { uint32_t tag, count; GLint locations[SAMPLERS]; } ProgramHeader;
+
+static void x_glGetProgramiv(GLuint program, GLenum pname, GLint *value) {
+  gl.glGetProgramiv(program, pname, value);
+  if (pname == BINARY_LENGTH && value && *value > 0 && *value <= INT32_MAX - (GLint)sizeof(ProgramHeader))
+    *value += sizeof(ProgramHeader);
+}
+
+static void x_glGetProgramBinary(GLuint program, GLsizei size, GLsizei *length, GLenum *format, void *binary) {
+  REAL(glGetProgramBinary, (GLuint, GLsizei, GLsizei *, GLenum *, void *));
+  GLsizei bytes = 0;
+  ProgramHeader h = {.tag = BINARY_TAG};
+  if (!binary || size <= (GLsizei)sizeof h) {
+    real(program, size < 0 ? size : 0, length, format, binary);
+    return;
+  }
+  real(program, size - sizeof h, &bytes, format, (char *)binary + sizeof h);
+  if (bytes > 0) {
+    Samplers *s = samplers(&programs, context(), program, 0);
+    if (s) {
+      h.count = s->count;
+      memcpy(h.locations, s->location, h.count * sizeof(GLint));
+    }
+    memcpy(binary, &h, sizeof h);
+    bytes += sizeof h;
+  }
+  if (length) *length = bytes;
+}
+
 static void x_glProgramBinary(GLuint program, GLenum format, const void *binary, GLsizei length) {
   REAL(glProgramBinary, (GLuint, GLenum, const void *, GLsizei));
-  real(program, format, binary, length);
-  Samplers *s = atomic_load(&used) ? samplers(&programs, context(), program, 0) : NULL;
-  if (s) s->count = 0;
+  ProgramHeader h = {0};
+  if (binary && length > (GLsizei)sizeof h) memcpy(&h, binary, sizeof h);
+  // Old binaries cannot distinguish 2D and external samplers. Report a failed
+  // link through the driver so the application can rebuild from source.
+  if (h.tag != BINARY_TAG || h.count > SAMPLERS) {
+    real(program, format, binary, length < 0 ? length : 0);
+    return;
+  }
+  real(program, format, (const char *)binary + sizeof h, length - sizeof h);
+  GLint linked = 0;
+  gl.glGetProgramiv(program, LINK_STATUS, &linked);
+  if (!linked) return;
+  if (h.count) atomic_store(&used, 1);
+  Samplers *s = samplers(&programs, context(), program, h.count != 0);
+  if (s) {
+    s->count = (int)h.count;
+    memcpy(s->location, h.locations, h.count * sizeof(GLint));
+  }
 }
 
 static void x_glGetActiveUniform(GLuint program, GLuint index, GLsizei size, GLsizei *length, GLint *count, GLenum *type, char *name) {
   gl.glGetActiveUniform(program, index, size, length, count, type, name);
   if (!atomic_load(&used) || !type || *type != SAMPLER_2D || !name || size < 1) return;
   Samplers *s = samplers(&programs, context(), program, 0);
-  for (int i = 0; s && i < s->count; i++) {
-    size_t n = strlen(s->name[i]);
-    if (!strncmp(name, s->name[i], n) && (!name[n] || name[n] == '[')) *type = SAMPLER_EXTERNAL;
-  }
+  if (!s || !s->count) return;
+  GLint location = gl.glGetUniformLocation(program, name);
+  for (int i = 0; i < s->count; i++)
+    if (location == s->location[i]) *type = SAMPLER_EXTERNAL;
 }
 
 // ---------------------------------------------------------------- what the library says it has
@@ -893,6 +938,7 @@ void *externaltex_function(const char *name) {
       X(glDispatchCompute), X(glDispatchComputeIndirect), X(glShaderSource), X(glLinkProgram), X(glProgramBinary),
       X(glGetActiveUniform), X(glGetString), X(glGetStringi), X(glGetIntegerv), X(glEGLImageTargetTexture2DOES),
       X(eglCreateContext), X(eglDestroyContext), X(glGetError),
+      X(glGetProgramiv), X(glGetProgramBinary), {"glGetProgramBinaryOES", (void *)x_glGetProgramBinary},
       {"glProgramBinaryOES", (void *)x_glProgramBinary},
 #undef X
   };

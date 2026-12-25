@@ -162,6 +162,8 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   those six slots of HotSpot's JNI table (libwebrtc asks for `[I` before it calls
   any Java `VideoEncoder`, and aborts without it); the A forms take the arguments from the jvalues, the second only for the overload that has one.
   An ARM64 split APK failed before its first frame when this path sent a slashed class name to HotSpot.
+  For virtual `findClass(String)` on the system app loader, JNI names are normalized and the
+  returned class must belong to that loader. Custom loaders keep their own lookup rules.
   `NativeLoaderTest.tailCallFromNativeToClassLoader` (the arm64
   fixture ends in `br x4`) and `nativeEntryRebuildsStackArguments` cover both entry paths.
 - Stack overflows in ELF code (issue 876; Mac only). ELF code called from Java runs on the calling thread's own stack,
@@ -206,6 +208,9 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   "What HWUI's CPU pipeline drew again").
 - `elfloader.c`, `bionic*.c`, `jnibridge.c`: the Android ELF loader, bionic→libSystem shim, and a JNI table wrapper
   for the AAPCS-vs-Apple varargs difference (chosen by caller address).
+  - ARM64 syscalls 85 and 86 route to the same timerfd implementation as the libc entry points.
+    FML uses these calls directly. The Mac file status and open shims also update the saved
+    bionic errno on failure so SQLite sees ENOENT for a database it needs to create.
 - `bionic.c` also has `timerfd_create`/`timerfd_settime` (Mac only, Linux has glibc's: a pipe fed by a thread per
   timer, freed when ELF code calls `close` on it (`net_close`; not `dup2` over it); expirations are added up and written as one 8-byte count while the pipe
   is empty (asked again once the thread is not between taking the old count back and sending the sum: a read at the
@@ -901,6 +906,9 @@ GLES alike) has them on `GL_TEXTURE_2D`, on both hosts, and `native/hwbuffer.c` 
   address the library may give to the next one, so they go with it: at `eglDestroyContext`, and for all of them at the last `eglTerminate`, which frees the EGLImages that are left too
   (`externaltex_display_end`). Those of shaders and programs are kept by the group of contexts that share (`externaltex_context`, at each `eglCreateContext`), and go with its last one:
   the same number is another program in a context that shares nothing.
+- *Program binaries*: the cached executable carries a versioned header with external
+  uniform locations. Loading a binary without this information fails the link so the
+  app can compile the original shader again.
 - *Contents are copied* when a device would bind the buffer: `glEGLImageTargetTexture2DOES` on an EGLImage of an AHardwareBuffer (`eglGetNativeClientBufferANDROID`,
   `eglCreateImageKHR` or `eglCreateImage`), and `SurfaceTexture.updateTexImage`. A blue-first frame is uploaded as it is (`GL_BGRA_EXT`) or turned.
   An EGLImage keeps its buffer, whose memory may go with the last reference: `eglDestroyImage` waits for an upload from it on another thread (`images_lock`).
@@ -911,7 +919,7 @@ GLES alike) has them on `GL_TEXTURE_2D`, on both hosts, and `native/hwbuffer.c` 
 - *Checks*: `NativeEglTest` (`eglfixture.c`: `external`, `externalPrograms`, `surfaceTexture`, and a frame through Java's GLES), whose steps each failed with the part of `externaltex.c` they are about switched off; `flutter-check.py`'s
   `texture_surfacetexture`, `texture_producer`, `platformview` and `hybridview`, of which none passed before.
 - *Not done*: sharing memory with the GPU (an IOSurface): each frame is copied once or twice on the CPU. A texture does not follow a buffer that is written to after it was bound.
-  Rendering into a buffer through its EGLImage; YUV buffers; the external samplers of a program from `glProgramBinary`, or of a type made by any other macro (both sample the unit's 2D texture), and their type from
+  Rendering into a buffer through its EGLImage, YUV buffers, external samplers of a type made by other macros and their type from
   `glGetActiveUniformsiv`; `AHardwareBuffer_sendHandleToUnixSocket`;
   `AndroidBitmap_getHardwareBuffer`.
 

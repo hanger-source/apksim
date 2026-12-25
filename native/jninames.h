@@ -7,6 +7,8 @@
 
 static struct jni_names_state {
   jclass cls;
+  jobject system;
+  jmethodID find, find_id, app_find_id;
   jmethodID load, load_protected, load_inherited;  // JniNames'
   // The calls they stand for: ClassLoader.loadClass(String) and (String, boolean), and the second as the class path's
   // loader (what SomeClass.class.getClassLoader() answers) overrides it, whose id native code gets from its class.
@@ -24,12 +26,17 @@ static int jni_names_init(JNIEnv *env) {
   jobject app = system ? (*env)->CallStaticObjectMethodA(env, loader, system, NULL) : NULL;
   if (!app) return 0;
   struct jni_names_state s = {0};
-  if (!(s.load = (*env)->GetStaticMethodID(env, names, "load", by_name)) ||
+  jclass app_cls = (*env)->GetObjectClass(env, app);
+  if (!(s.find = (*env)->GetStaticMethodID(env, names, "find", by_name)) ||
+      !(s.find_id = (*env)->GetMethodID(env, loader, "findClass", load)) ||
+      !(s.app_find_id = (*env)->GetMethodID(env, app_cls, "findClass", load)) ||
+      !(s.load = (*env)->GetStaticMethodID(env, names, "load", by_name)) ||
       !(s.load_protected = (*env)->GetStaticMethodID(env, names, "loadProtected", by_name_resolve)) ||
       !(s.load_inherited = (*env)->GetStaticMethodID(env, names, "loadInherited", by_name_resolve)) ||
       !(s.public_id = (*env)->GetMethodID(env, loader, "loadClass", load)) ||
       !(s.protected_id = (*env)->GetMethodID(env, loader, "loadClass", resolve)) ||
-      !(s.app_protected_id = (*env)->GetMethodID(env, (*env)->GetObjectClass(env, app), "loadClass", resolve)) ||
+      !(s.app_protected_id = (*env)->GetMethodID(env, app_cls, "loadClass", resolve)) ||
+      !(s.system = (*env)->NewGlobalRef(env, app)) ||
       !(s.cls = (*env)->NewGlobalRef(env, names))) return 0;
   jni_names = s;
   return 1;
@@ -39,7 +46,7 @@ static int jni_names_init(JNIEnv *env) {
 static int jni_names_resolves(jmethodID m) { return m == jni_names.protected_id || m == jni_names.app_protected_id; }
 
 static int jni_names_loads(jmethodID m) {
-  return m && (m == jni_names.public_id || jni_names_resolves(m));
+  return m && (m == jni_names.public_id || jni_names_resolves(m) || m == jni_names.find_id || m == jni_names.app_find_id);
 }
 
 // As JniNames.is.
@@ -56,7 +63,11 @@ static int jni_names_is(JNIEnv *env, jstring name) {
 static int jni_names_load(JNIEnv *env, jobject loader, jmethodID m, int nonvirtual, const jvalue *args, jobject *found) {
   jobject name = args[0].l;
   jmethodID by;
-  if (m == jni_names.public_id && !nonvirtual) {
+  if (m == jni_names.find_id || m == jni_names.app_find_id) {
+    // Only the VM's app loader. A plugin's findClass override owns its spelling and lookup rules.
+    if (nonvirtual || !(*env)->IsSameObject(env, loader, jni_names.system) || !jni_names_is(env, name)) return 0;
+    by = jni_names.find;
+  } else if (m == jni_names.public_id && !nonvirtual) {
     by = jni_names.load;  // takes any name
   } else if (!jni_names_is(env, name)) {
     return 0;

@@ -51,6 +51,7 @@ object LoaderFixture {
   external fun stackArgs(a: Int, b: Int, c: Int, d: Int, e: Int, f: Int, g: Int, h: Int): Int
 
   external fun loadA(loader: ClassLoader, name: String): Class<*>
+  external fun find(loader: ClassLoader, name: String): Class<*>
   external fun load(loader: ClassLoader, name: String): Class<*>
 
   /**

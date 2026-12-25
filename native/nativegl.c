@@ -59,6 +59,7 @@ static JavaVM *vm;
 static jclass helper;
 static jmethodID m_dir, m_open, m_size, m_format, m_covers, m_post, m_close, m_bgra, m_surface, m_java_windows, m_display_ended, m_id, m_shaders;
 
+static void media_init(JNIEnv *env);
 void nativegl_init(void *jenv) {
   JNIEnv *env = jenv;
   if (helper) return;
@@ -87,6 +88,7 @@ void nativegl_init(void *jenv) {
     return;
   }
   helper = (*env)->NewGlobalRef(env, c);
+  media_init(env);
 }
 
 // A Java exception from a call of ours is reported and cleared: native code calling the NDK does not expect one.
@@ -749,6 +751,8 @@ static jobject w_to_surface(JNIEnv *env, Window *w) {
   return surface;
 }
 
+#include "mediandk.h"
+
 static int32_t w_ok(void) { return 0; }
 static int32_t w_data_space(Window *w) { return window_find(w) ? 0 /* ADATASPACE_UNKNOWN */ : -EINVAL; }
 static void w_nothing(void) {}
@@ -1280,6 +1284,28 @@ static const struct { const char *name; void *fn; } overrides[] = {
     {"eglSwapInterval", (void *)e_swap_interval}, {"eglPresentationTimeANDROID", (void *)e_presentation_time},
     {"eglSetDamageRegionKHR", (void *)e_true}, {"eglGetError", (void *)e_get_error},
     {"eglGetProcAddress", (void *)e_get_proc_address}, {"eglReleaseThread", (void *)e_release_thread},
+    {"AMediaCodec_configure", (void *)ndkc_configure},
+    {"AMediaCodec_createDecoderByType", (void *)ndkc_createDecoderByType},
+    {"AMediaCodec_delete", (void *)ndkc_delete},
+    {"AMediaCodec_dequeueInputBuffer", (void *)ndkc_dequeueInputBuffer},
+    {"AMediaCodec_dequeueOutputBuffer", (void *)ndkc_dequeueOutputBuffer},
+    {"AMediaCodec_flush", (void *)ndkc_flush},
+    {"AMediaCodec_getInputBuffer", (void *)ndkc_getInputBuffer},
+    {"AMediaCodec_getOutputBuffer", (void *)ndkc_getOutputBuffer},
+    {"AMediaCodec_getOutputFormat", (void *)ndkc_getOutputFormat},
+    {"AMediaCodec_queueInputBuffer", (void *)ndkc_queueInputBuffer},
+    {"AMediaCodec_releaseOutputBuffer", (void *)ndkc_releaseOutputBuffer},
+    {"AMediaCodec_start", (void *)ndkc_start},
+    {"AMediaCodec_stop", (void *)ndkc_stop},
+    {"AMediaFormat_delete", (void *)ndkf_delete},
+    {"AMediaFormat_getBuffer", (void *)ndkf_getBuffer},
+    {"AMediaFormat_getInt32", (void *)ndkf_getInt32},
+    {"AMediaFormat_getString", (void *)ndkf_getString},
+    {"AMediaFormat_new", (void *)ndkf_new},
+    {"AMediaFormat_setBuffer", (void *)ndkf_setBuffer},
+    {"AMediaFormat_setInt32", (void *)ndkf_setInt32},
+    {"AMediaFormat_setString", (void *)ndkf_setString},
+    {"AMediaFormat_toString", (void *)ndkf_toString},
     {"ANativeWindow_fromSurface", (void *)w_from_surface}, {"ANativeWindow_acquire", (void *)w_acquire},
     {"ANativeWindow_release", (void *)w_release}, {"ANativeWindow_getWidth", (void *)w_width},
     {"ANativeWindow_getHeight", (void *)w_height}, {"ANativeWindow_getFormat", (void *)w_format},
@@ -1298,6 +1324,7 @@ static void *override_lookup(const char *name) {
 }
 
 void *nativegl_lookup(const char *name) {
+  if (!strncmp(name, "AMedia", 6)) return helper ? override_lookup(name) : NULL;
   if (!strcmp(name, "eglGetCurrentContext")) return (void *)e_get_current_context;  // answers without a library too
   if (is_egl(name) ? !nativegl_available() : strncmp(name, "ANativeWindow_", 14) || !helper) return NULL;
   return override_lookup(name);

@@ -296,6 +296,8 @@ class NativeLoaderTest {
     val app = LoaderFixture::class.java
     val loader = app.classLoader!!
     assertEquals(app, LoaderFixture.load(loader, app.name))
+    assertEquals(app, LoaderFixture.find(loader, app.name.replace('.', '/')))
+    assertThrows(ClassNotFoundException::class.java) { LoaderFixture.find(loader, "missing/NoSuchClass") }
     assertThrows(ClassNotFoundException::class.java) { LoaderFixture.load(loader, "missing.NoSuchClass") }
     val custom = object : ClassLoader(loader) {
       override fun loadClass(name: String, resolve: Boolean): Class<*> =

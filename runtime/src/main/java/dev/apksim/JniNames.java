@@ -30,6 +30,14 @@ public final class JniNames {
     return is(name);
   }
 
+  /** Native ClassLoader.findClass on the app loader must reuse an already defined APK class.
+   * Unlike loadClass, it cannot return a class defined by a parent. */
+  public static Class<?> find(ClassLoader loader, String name) throws ClassNotFoundException {
+    Class<?> type = Class.forName(name.replace('/', '.'), false, loader);
+    if (type.getClassLoader() != loader) throw new ClassNotFoundException(name);
+    return type;
+  }
+
   /** {@code loader.loadClass(name)}, for any name. */
   public static Class<?> load(ClassLoader loader, String name) throws ClassNotFoundException {
     if (!is(name) || !takesDots(loader) && overrides(loader, PUBLIC)) return loader.loadClass(name);

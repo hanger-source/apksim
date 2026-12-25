@@ -56,15 +56,23 @@ public class ShadowSimMediaCodec extends ShadowMediaCodec {
   }
 
   private static volatile boolean installed;
+  private static boolean installing;
 
   /** Installs decoders lazily on first {@code MediaCodec} or {@code MediaCodecList} use. */
   public static void ensureInstalled() {
     if (installed) return;
     synchronized (ShadowSimMediaCodec.class) {
-      if (installed) return;
-      installed = true;
-      dev.apksim.SimRunner.noteMediaCodecInstalled();
-      install();
+      // Building capabilities can query the list again on this thread. Other
+      // threads must wait for registration or get Robolectric's 512-byte codec.
+      if (installed || installing) return;
+      installing = true;
+      try {
+        dev.apksim.SimRunner.noteMediaCodecInstalled();
+        install();
+        installed = true;
+      } finally {
+        installing = false;
+      }
     }
   }
 

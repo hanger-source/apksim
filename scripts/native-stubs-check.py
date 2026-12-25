@@ -111,6 +111,31 @@ def gl_checks(lib, call, check):
     gl_checks.keep = functions, get_proc
 
 
+def android_file_and_timer_calls(lib, check):
+    import errno, select
+    num, ptr, word = C.c_int, C.c_void_p, C.c_long
+    guest = C.CFUNCTYPE(C.POINTER(num))(lib.bionic_lookup(b"__errno"))()
+    buf = C.create_string_buffer(256)
+    for name in (b"stat", b"lstat", b"open"):
+        fn = C.CFUNCTYPE(num, C.c_char_p, ptr, num)(lib.bionic_lookup(name))
+        guest[0] = errno.EAGAIN
+        check(str(name), fn(b"", None if name == b"open" else buf, 0), -1)
+        check("cached __errno after " + name.decode(), guest[0], errno.ENOENT)
+    syscall = C.CFUNCTYPE(word, *([word] * 7))(lib.bionic_lookup(b"syscall"))
+    fd = syscall(85, 1, 0x80800, 0, 0, 0, 0)
+    if fd < 0:
+        raise RuntimeError(f"timerfd_create syscall: errno {guest[0]}")
+    try:
+        spec = (word * 4)(0, 0, 0, 1000000)
+        check("timerfd_settime syscall", syscall(86, fd, 0, C.addressof(spec), 0, 0, 0), 0)
+        poll = select.poll()
+        poll.register(fd, select.POLLIN)
+        check("timer is readable", bool(poll.poll(2000)), True)
+        check("one expiration", int.from_bytes(os.read(fd, 8), sys.byteorder), 1)
+    finally:
+        C.CFUNCTYPE(num, num)(lib.bionic_lookup(b"close"))(fd)
+
+
 def epoll_copies(lib, check):
     """A Rust reactor can register via one descriptor and wait on another."""
     def fn(name, *args):
@@ -265,6 +290,7 @@ def checks(path):
 
     if sys.platform == "darwin":
         epoll_copies(lib, check)
+        android_file_and_timer_calls(lib, check)
     gl_checks(lib, call, check)
 
     # A slot per name, not per library that imports it, and stubs for every name past them.

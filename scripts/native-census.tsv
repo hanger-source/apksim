@@ -10,7 +10,7 @@ symbol	library	mac	linux	differs	note
 *	binder_ndk	missing	missing		no native binder here
 *	camera2ndk	missing	missing		the native camera is not implemented (camera2 is)
 *	icu	missing	missing		macOS and Robolectric have ICUs of other versions, with the version in their names
-*	mediandk	missing	missing		native codecs are not implemented (the Java MediaCodec is)
+*	mediandk	missing	missing		only synchronous decoder and format operations listed below are implemented
 *	nativehelper	missing	missing		JNI_GetCreatedJavaVMs would give HotSpot's own, without the JNI bridge
 *	neuralnetworks	missing	missing		no accelerator here
 *	sync	missing	missing		no sync fences here
@@ -203,6 +203,28 @@ ALooper_prepare	android	shim	shim
 ALooper_release	android	shim	shim
 ALooper_removeFd	android	shim	shim
 ALooper_wake	android	shim	shim
+AMediaCodec_configure	mediandk	shim	shim
+AMediaCodec_createDecoderByType	mediandk	shim	shim
+AMediaCodec_delete	mediandk	shim	shim
+AMediaCodec_dequeueInputBuffer	mediandk	shim	shim
+AMediaCodec_dequeueOutputBuffer	mediandk	shim	shim
+AMediaCodec_flush	mediandk	shim	shim
+AMediaCodec_getInputBuffer	mediandk	shim	shim
+AMediaCodec_getOutputBuffer	mediandk	shim	shim
+AMediaCodec_getOutputFormat	mediandk	shim	shim
+AMediaCodec_queueInputBuffer	mediandk	shim	shim
+AMediaCodec_releaseOutputBuffer	mediandk	shim	shim
+AMediaCodec_start	mediandk	shim	shim
+AMediaCodec_stop	mediandk	shim	shim
+AMediaFormat_delete	mediandk	shim	shim
+AMediaFormat_getBuffer	mediandk	shim	shim
+AMediaFormat_getInt32	mediandk	shim	shim
+AMediaFormat_getString	mediandk	shim	shim
+AMediaFormat_new	mediandk	shim	shim
+AMediaFormat_setBuffer	mediandk	shim	shim
+AMediaFormat_setInt32	mediandk	shim	shim
+AMediaFormat_setString	mediandk	shim	shim
+AMediaFormat_toString	mediandk	shim	shim
 AMotionEvent_fromJava	android	missing	missing
 AMotionEvent_getAction	android	missing	missing
 AMotionEvent_getActionButton	android	missing	missing

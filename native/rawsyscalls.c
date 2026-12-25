@@ -277,13 +277,15 @@ static uint32_t dart_fields(uint32_t op) {
   }
 }
 
-// Extra forms in the checked HEVC decoder. Vector register 18 is unrelated to GPR x18.
-static uint32_t heif_fields(uint32_t op) {
+// Extra forms for integer and conditional instructions. Vector register 18 is unrelated to GPR x18.
+static uint32_t native_fields(uint32_t op) {
   const uint32_t d = 1, n = 1 << 5, a = 1 << 10, m = 1 << 16;
   switch (op >> 24) {
     case 0x90: case 0xb0: case 0xd0: case 0xf0: return d; // ADRP
     case 0x28: case 0x29: return d|n|a;
     case 0x5a: return d|n|m;
+    case 0x7a: case 0xfa: // CCMP: Rn and either an immediate or Rm
+      return (op & 0x00e00000) == 0x00400000 ? n | ((op & 0x800) ? 0 : m) : 0;
     case 0x3c: case 0x3d: return n | ((op & 0x01200c00) == 0x00200800 ? m : 0);
     case 0x0e: return (op & 0xffe0fc00) == 0x0e003c00 ? d : 0; // UMOV
     case 0x4e: return (op & 0xffe0ec00) == 0x4e000c00 ? n : 0; // DUP, INS
@@ -308,7 +310,7 @@ static uint32_t x18_mask(uint32_t op, uint32_t fields) {
 int redirect_x18(uint32_t *code, size_t words, uint32_t **thunks, int dart) {
   int count = 0;
   for (size_t i = 0; i < words; i++) {
-    uint32_t op = code[i], fields = dart ? dart_fields(op) : heif_fields(op);
+    uint32_t op = code[i], fields = dart ? dart_fields(op) : native_fields(op);
     uint32_t mask = x18_mask(op, fields);
     if (!mask) continue;
     count++;
@@ -770,6 +772,7 @@ static const Call calls[] = {
     [57] = {"close", 1}, [59] = {"pipe2", 2}, [62] = {"lseek", 3}, [63] = {"read", 3}, [64] = {"write", 3}, [65] = {"readv", 3},
     [66] = {"writev", 3}, [67] = {"pread", 4}, [68] = {"pwrite", 4}, [69] = {"preadv", 4}, [70] = {"pwritev", 4}, [71] = {"sendfile", 4},
     [78] = {"readlinkat", 4}, [79] = {"fstatat", 4}, [80] = {"fstat", 2}, [81] = {"sync", 0}, [82] = {"fsync", 1}, [83] = {"fdatasync", 1},
+    [85] = {"timerfd_create", 2}, [86] = {"timerfd_settime", 4},
     [88] = {"utimensat", 4}, [101] = {"nanosleep", 2}, [113] = {"clock_gettime", 2}, [114] = {"clock_getres", 2},
     [122] = {"sched_setaffinity", 3}, [124] = {"sched_yield", 0}, [129] = {"kill", 2}, [131] = {"tgkill", 3}, [132] = {"sigaltstack", 2},
     [135] = {"sigprocmask", 3}, [136] = {"sigpending", 1}, [140] = {"setpriority", 3}, [143] = {"setregid", 2}, [144] = {"setgid", 1},

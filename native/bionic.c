@@ -1192,18 +1192,21 @@ static int s_stat(const char *p, AStat *a) {
   struct stat s;
   int r = stat(p, &s);
   if (!r) to_astat(&s, a);
+  else set_errno(errno);
   return r;
 }
 static int s_lstat(const char *p, AStat *a) {
   struct stat s;
   int r = lstat(p, &s);
   if (!r) to_astat(&s, a);
+  else set_errno(errno);
   return r;
 }
 static int s_fstat(int fd, AStat *a) {
   struct stat s;
   int r = fstat(fd, &s);
   if (!r) to_astat(&s, a);
+  else set_errno(errno);
   return r;
 }
 static int s_fstatat(int d, const char *p, AStat *a, int flags) {
@@ -1252,7 +1255,9 @@ static int open_auxv(void) {
 }
 static int s_openat(int d, const char *p, int flags, int mode) {
   if (p && p[0] == '/' && p[1] == 'p' && !strcmp(p, "/proc/self/auxv") && !(flags & 3)) return open_auxv();
-  return openat(d == -100 ? AT_FDCWD : d, p, map_open_flags(flags), mode);
+  int fd = openat(d == -100 ? AT_FDCWD : d, p, map_open_flags(flags), mode);
+  if (fd < 0) set_errno(errno);
+  return fd;
 }
 // The host's own, but for errno: compilers ask __errno for its address before the call and read it there after it.
 static int s_access(const char *p, int mode) {

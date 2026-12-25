@@ -1148,6 +1148,24 @@ static const char *external_drawn(JNIEnv *env, Egl *e, jobject java) {
 
   GLuint external = program(TEXTURE_VERTEX, EXTERNAL_FRAGMENT), plain = program(TEXTURE_VERTEX, PLAIN_FRAGMENT);
   if (!external || !plain) FAIL("a program with a %s sampler did not link", external ? "2D" : "samplerExternalOES");
+  // Exercise the same uniform and pixel checks after a program cache hit.
+  GLint capacity = 0;
+  glGetProgramiv(external, GL_PROGRAM_BINARY_LENGTH, &capacity);
+  if (capacity > 0) {
+    void *bytes = malloc((size_t)capacity);
+    if (!bytes) FAIL("no memory for program binary");
+    GLenum format = 0;
+    GLsizei length = 0;
+    glGetProgramBinary(external, capacity, &length, &format, bytes);
+    GLuint cached = glCreateProgram();
+    glProgramBinary(cached, format, bytes, length);
+    free(bytes);
+    GLint linked = 0;
+    glGetProgramiv(cached, GL_LINK_STATUS, &linked);
+    if (!linked) FAIL("external program binary did not link (%d bytes)", length);
+    glDeleteProgram(external);
+    external = cached;
+  }
   GLint uniforms = 0;
   glGetProgramiv(external, GL_ACTIVE_UNIFORMS, &uniforms);
   for (GLint i = 0; i < uniforms; i++) {

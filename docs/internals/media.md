@@ -75,6 +75,13 @@ Java callers still get the normal exception when locking a released surface. `Su
 release, slow reads, resizing and deferred rasterization. It does not exercise the direct JNI late lock.
 A hardware canvas is a HardwareRenderer's (above).
 
+Native decoders: `native/mediandk.h` connects synchronous AMediaFormat and AMediaCodec calls
+to MediaFormat and `NdkDecoder`. A configured ANativeWindow supplies the Java Surface.
+The decoder retains direct buffers until queue or release and drops them on flush, stop or
+deletion. This path supports decoding by MIME type, without encryption, asynchronous callbacks
+or NDK encoding. Set `APKSIM_TRACE_MEDIA=1` to log sampled call counts. Use the control
+command `video` to check drawing separately from decoder input.
+
 Recorded video: `ShadowSimMediaCodec` lists `apksim.avc.decoder` (H.264) and `apksim.hevc.decoder` (HEVC Main/Main10),
 both on VideoToolbox, and `apksim.aac.decoder` / `apksim.mp3.decoder` on AudioToolbox (`native/audio.m`) in
 MediaCodecList, and registers each with Robolectric's MediaCodec under both its type and its name (players create
