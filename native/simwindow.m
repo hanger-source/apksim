@@ -794,6 +794,7 @@ static void openWindow(int w, int h, float scale, NSString *title, int xOffset, 
                                                      defer:NO];
   window.title = windowLabel.length ? windowLabel : title;
   if (integratedTitle) {
+    window.titleVisibility = NSWindowTitleHidden;
     window.titlebarAppearsTransparent = YES;
     window.titlebarSeparatorStyle = NSTitlebarSeparatorStyleNone;
   }
