@@ -2921,7 +2921,45 @@ public class Host {
     return coords;
   }
 
+  // The older, one-argument Flutter touch processor copies AXIS_VSCROLL straight into
+  // its pixel delta. The newer one takes a Context and applies Android's factor itself.
+  private static final ClassValue<Boolean> PIXEL_WHEEL = new ClassValue<>() {
+    @Override protected Boolean computeValue(Class<?> type) {
+      if (!type.getName().equals("io.flutter.embedding.android.FlutterView")) return false;
+      try {
+        Class<?> processor = Class.forName("io.flutter.embedding.android.AndroidTouchProcessor", false, type.getClassLoader());
+        processor.getDeclaredMethod("onGenericMotionEvent", MotionEvent.class);
+        return true;
+      } catch (ReflectiveOperationException | LinkageError e) {
+        return false;
+      }
+    }
+  };
+
+  private static boolean pixelWheelAt(View v, float x, float y) {
+    if (PIXEL_WHEEL.get(v.getClass())) return true;
+    if (v instanceof ViewGroup g) {
+      for (int i = g.getChildCount() - 1; i >= 0; i--) {
+        View child = g.getChildAt(i);
+        if (child.getVisibility() != View.VISIBLE) continue;
+        float cx = x + v.getScrollX() - child.getX(), cy = y + v.getScrollY() - child.getY();
+        if (cx >= 0 && cy >= 0 && cx < child.getWidth() && cy < child.getHeight()
+            && pixelWheelAt(child, cx, cy)) return true;
+      }
+    }
+    return false;
+  }
+
   private void dispatchWheel(SimWindow.Event e, long now, boolean rotary) {
+    List<View> roots = rootViews();
+    // Rotary input goes to the focused window, as keys do; a mouse wheel to the topmost.
+    View top = rotary ? keyTarget(roots) : null;
+    for (int i = roots.size() - 1; !rotary && i >= 0 && top == null; i--) {
+      if (!isUntouchable(roots.get(i))) top = roots.get(i);
+    }
+    if (top == null) return;
+    int[] at = position(top);
+    boolean pixels = !rotary && pixelWheelAt(top, e.x() - at[0], e.y() - at[1]);
     MotionEvent.PointerProperties props = new MotionEvent.PointerProperties();
     props.id = 0;
     props.toolType = MotionEvent.TOOL_TYPE_MOUSE;
@@ -2930,20 +2968,13 @@ public class Host {
     coords.y = e.y();
     // On a watch the wheel is the crown: rotary input (what Wear's rotary scrolling reads), not a mouse wheel.
     if (rotary) props.toolType = MotionEvent.TOOL_TYPE_UNKNOWN;
-    coords.setAxisValue(rotary ? MotionEvent.AXIS_SCROLL : MotionEvent.AXIS_VSCROLL, e.value());
+    coords.setAxisValue(rotary ? MotionEvent.AXIS_SCROLL : MotionEvent.AXIS_VSCROLL, pixels ? e.value() * SimWindow.wheelPixels() : e.value());
     boolean crown = rotary && Device.current().watch();
     MotionEvent m = MotionEvent.obtain(now, now, MotionEvent.ACTION_SCROLL, 1,
         new MotionEvent.PointerProperties[] {props}, new MotionEvent.PointerCoords[] {coords},
         0, 0, 1f, 1f, crown ? ShadowSimInputManagerGlobal.ROTARY_ENCODER_ID : 0, 0,
         rotary ? InputDevice.SOURCE_ROTARY_ENCODER : InputDevice.SOURCE_MOUSE, 0);
-    List<View> roots = rootViews();
-    // Rotary input goes to the focused window, as keys do; a mouse wheel to the topmost.
-    View top = rotary ? keyTarget(roots) : null;
-    for (int i = roots.size() - 1; !rotary && i >= 0 && top == null; i--) {
-      if (!isUntouchable(roots.get(i))) top = roots.get(i);  // not an untouchable overlay's
-    }
-    if (top != null) {
-      int[] at = position(top);
+    try {
       m.offsetLocation(-at[0], -at[1]);  // raw on the screen, x and y in the window
       // Robolectric's ShadowInputEvent returns a stored device instead of resolving the event ID.
       // Clear it before the pooled event can be reused for a different source.
@@ -2958,8 +2989,9 @@ public class Host {
       } else {
         top.dispatchGenericMotionEvent(m);
       }
+    } finally {
+      m.recycle();
     }
-    m.recycle();
   }
 
   /** A raw key press; the window sends meta 0, and the `key` command can add modifiers. */

@@ -14,7 +14,7 @@
 #import "canvas.h"
 
 enum { EV_DOWN = 0, EV_UP = 1, EV_MOVE = 2, EV_WHEEL = 3, EV_BACK = 4, EV_CLOSE = 5, EV_CHAR = 6, EV_KEY = 7, EV_COMMAND = 8,
-       EV_TOUCH2_CENTRE = 9, EV_TOUCH2_DOWN = 10, EV_TOUCH2_MOVE = 11, EV_TOUCH2_UP = 12, EV_RESIZE = 13 };
+       EV_TOUCH2_CENTRE = 9, EV_TOUCH2_DOWN = 10, EV_TOUCH2_MOVE = 11, EV_TOUCH2_UP = 12, EV_RESIZE = 13, EV_SCROLL_PIXELS = 19 };
 typedef struct { int type; float x, y, v; uint64_t nanos; } Event;  // nanos: when it came, on CLOCK_UPTIME_RAW
 
 #define QUEUE_SIZE 4096
@@ -459,7 +459,13 @@ static void buildMenus(NSMenu *bar) {
   addItem(debug, @"Accessibility Audit", TAG_A11Y_AUDIT, nil, 0);
 }
 
-@interface SimView : NSView <NSWindowDelegate>
+@interface SimView : NSView <NSWindowDelegate, NSTextInputClient> {
+  NSAttributedString *markedInput;
+  NSRange markedSelection;
+  NSEvent *interpretingKey;
+  NSPoint inputAnchor;
+  BOOL hasInputAnchor;
+}
 @end
 
 @implementation SimView
@@ -488,6 +494,12 @@ static void buildMenus(NSMenu *bar) {
 - (BOOL)isFlipped { return YES; }
 - (void)touch:(int)type event:(NSEvent *)e {
   NSPoint p = [self convertPoint:e.locationInWindow fromView:nil];
+  if (type == EV_DOWN) {
+    [self.inputContext discardMarkedText];
+    [self unmarkText];
+    inputAnchor = p;
+    hasInputAnchor = YES;
+  }
   post(type, p.x * deviceScale, p.y * deviceScale, 0);
 }
 // Two fingers, as in the iOS Simulator: Option-drag pinches and rotates around the screen's centre (the second finger
@@ -604,8 +616,10 @@ static BOOL gestureActive;
 - (void)rotateWithEvent:(NSEvent *)e { [self trackpadGesture:e magnify:0 rotate:e.rotation]; }
 - (void)scrollWheel:(NSEvent *)e {
   NSPoint p = [self convertPoint:e.locationInWindow fromView:nil];
-  float dy = e.hasPreciseScrollingDeltas ? e.scrollingDeltaY / 24.0f : e.scrollingDeltaY;
-  if (dy != 0) post(EV_WHEEL, p.x * deviceScale, p.y * deviceScale, dy);
+  // AppKit delivers trackpad motion (including momentum) in window points, a wheel in notches.
+  BOOL precise = e.hasPreciseScrollingDeltas;
+  float dy = e.scrollingDeltaY * (precise ? deviceScale : 1);
+  if (dy != 0) post(precise ? EV_SCROLL_PIXELS : EV_WHEEL, p.x * deviceScale, p.y * deviceScale, dy);
 }
 // Cmd+V types the clipboard's text into the app, as if typed: Android apps here have no clipboard of
 // their own to paste from. Other Cmd shortcuts belong to the Mac, not the app.
@@ -627,7 +641,7 @@ static int androidMeta(NSEventModifierFlags f) {
   if (f & NSEventModifierFlagControl) m |= 0x1000; // META_CTRL_ON
   return m;
 }
-- (void)keyDown:(NSEvent *)e {
+- (void)androidKeyDown:(NSEvent *)e {
   if (e.modifierFlags & NSEventModifierFlagCommand) return;
   int meta = androidMeta(e.modifierFlags);
   int code = 0;
@@ -660,6 +674,58 @@ static int androidMeta(NSEventModifierFlags f) {
   }
   NSString *s = e.characters;
   for (NSUInteger i = 0; i < s.length; i++) post(EV_CHAR, 0, 0, (float)[s characterAtIndex:i]);
+}
+- (void)keyDown:(NSEvent *)e {
+  if (e.modifierFlags & NSEventModifierFlagCommand) return;
+  if ((e.modifierFlags & NSEventModifierFlagControl) && !self.hasMarkedText) {
+    [self androidKeyDown:e];
+    return;
+  }
+  interpretingKey = e;
+  [self interpretKeyEvents:@[e]];
+  interpretingKey = nil;
+}
+- (void)doCommandBySelector:(SEL)selector {
+  if (interpretingKey) [self androidKeyDown:interpretingKey];
+  else [super doCommandBySelector:selector];
+}
+- (void)insertText:(id)value replacementRange:(NSRange)replacement {
+  NSString *text = [value isKindOfClass:NSAttributedString.class] ? [value string] : value;
+  [self unmarkText];
+  // Android's input connection receives committed text only. Pinyin stays with the Mac input method.
+  for (NSUInteger i = 0; i < text.length; i++) post(EV_CHAR, 0, 0, (float)[text characterAtIndex:i]);
+}
+- (void)setMarkedText:(id)value selectedRange:(NSRange)selection replacementRange:(NSRange)replacement {
+  markedInput = [value isKindOfClass:NSAttributedString.class]
+      ? [value copy] : [[NSAttributedString alloc] initWithString:value];
+  NSUInteger start = MIN(selection.location, markedInput.length);
+  markedSelection = NSMakeRange(start, MIN(selection.length, markedInput.length - start));
+}
+- (void)unmarkText { markedInput = nil; markedSelection = NSMakeRange(0, 0); }
+- (BOOL)hasMarkedText { return markedInput.length != 0; }
+- (NSRange)markedRange { return NSMakeRange(self.hasMarkedText ? 0 : NSNotFound, markedInput.length); }
+- (NSRange)selectedRange { return self.hasMarkedText ? markedSelection : NSMakeRange(0, 0); }
+- (NSArray<NSAttributedStringKey> *)validAttributesForMarkedText { return @[]; }
+- (NSAttributedString *)attributedSubstringForProposedRange:(NSRange)range actualRange:(NSRangePointer)actual {
+  if (!self.hasMarkedText || range.location > markedInput.length) {
+    if (actual) *actual = NSMakeRange(NSNotFound, 0);
+    return nil;
+  }
+  NSRange available = NSMakeRange(range.location, MIN(range.length, markedInput.length - range.location));
+  if (actual) *actual = available;
+  return [markedInput attributedSubstringFromRange:available];
+}
+- (NSUInteger)characterIndexForPoint:(NSPoint)point { return NSNotFound; }
+- (NSRect)firstRectForCharacterRange:(NSRange)range actualRange:(NSRangePointer)actual {
+  if (actual) *actual = self.selectedRange;
+  NSPoint p = hasInputAnchor ? inputAnchor : NSMakePoint(NSMidX(self.bounds), NSMidY(self.bounds));
+  NSRect rect = [self convertRect:NSMakeRect(p.x, p.y, 1, 20) toView:nil];
+  return [self.window convertRectToScreen:rect];
+}
+- (BOOL)resignFirstResponder {
+  [self.inputContext discardMarkedText];
+  [self unmarkText];
+  return [super resignFirstResponder];
 }
 // While a viewer elsewhere is attached (a browser tab streaming this instance: apksim beam's "Show in Simulator"), the
 // close button hides the window and the app runs on in the tab. Likewise for a canvas window. Cmd+Q still ends it.

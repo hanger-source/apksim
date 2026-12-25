@@ -35,6 +35,8 @@ final class SimWindow {
   static final int SECOND_DOWN = 16;
   static final int SECOND_UP = 17;
   static final int SECOND_MOVE = 18;
+  private static final int SCROLL_PIXELS = 19;  // Mac trackpad, converted to wheel units before merging or recording
+  static float wheelPixels() { return 48 * Device.current().density(); }
 
   /**
    * A CHAR event's y when the character comes from the clipboard (Cmd+V, `paste`), not the keyboard: the flight
@@ -179,7 +181,8 @@ final class SimWindow {
   /** The event {@link #poll} returns next, left in the queue. */
   static Event peek() {
     if (ahead == null && !headless && nativePoll(SLOT) != 0) {
-      ahead = new Event((int) SLOT[0], SLOT[1], SLOT[2], SLOT[3]);
+      ahead = (int) SLOT[0] == SCROLL_PIXELS ? new Event(WHEEL, SLOT[1], SLOT[2], SLOT[3] / wheelPixels())
+          : new Event((int) SLOT[0], SLOT[1], SLOT[2], SLOT[3]);
       aheadNanos = System.nanoTime() - (long) (SLOT[4] * 1e6);
     }
     return ahead;
