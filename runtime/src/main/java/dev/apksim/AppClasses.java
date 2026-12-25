@@ -281,6 +281,15 @@ final class AppClasses {
     return false;
   }
 
+  /** Direct DEX superclass, without translating or initializing an application class. */
+  static String installedSuperclass(String internalName) {
+    for (AppClasses a : INSTALLED) {
+      int[] at = a.find(internalName);
+      if (at != null) return a.dexView(at[0]).superclassOf(at[1]);
+    }
+    return null;
+  }
+
   private static dev.apksim.dex.Hierarchy.Shape installedShape(String cls, String name, String desc) {
     for (AppClasses a : INSTALLED) {
       if (a.find(cls) != null) return a.shape(cls, name, desc);

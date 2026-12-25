@@ -138,6 +138,7 @@ Pages are drawn by the Mac's WebKit, not by Chromium, so they can look slightly 
 When an app meets one of these limits, apksim says so on stderr instead of leaving a blank screen to explain:
 
 - At launch, one line when the manifest declares something apksim ignores (`android:process`, `isolatedProcess`, `sharedUserId`).
+- If a receiver has no broadcast actions and its APK class extends `Object` directly, the default launcher logs its name and skips registration. A custom component factory cannot supply a replacement receiver for that entry.
 - One line the first time in a run that the app meets a missing part of WebView, sends an SMS or starts a `MediaRecorder` with audio. An app that only contains such code gets no line.
 - The `gaps` command lists both, and they follow the `[apksim] exit N: ...` line. A native crash also names the functions the library called that apksim does not implement, and a library that makes Linux system calls itself is named as the cause when macOS ends the process for it.
 

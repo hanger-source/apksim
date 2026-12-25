@@ -103,6 +103,12 @@ final class AppInfo {
       if (receivers == null) {
         List<org.robolectric.manifest.BroadcastReceiverData> list = new ArrayList<>(pm.receivers.size());
         for (ReceiverSpec r : pm.receivers) {
+          // A build can leave a plain Object in the manifest for a stripped, filterless receiver.
+          // Android does not construct it at startup. Keep real explicit-only receivers registered.
+          if (r.actions.isEmpty() && "java/lang/Object".equals(AppClasses.installedSuperclass(r.name.replace('.', '/')))) {
+            System.err.println("[apksim] not registering a filterless manifest class extending Object: " + r.name);
+            continue;
+          }
           Map<String, String> attrs = new LinkedHashMap<>();
           attrs.put("android:name", r.name);
           attrs.put("android:exported", Boolean.toString(r.isExported()));

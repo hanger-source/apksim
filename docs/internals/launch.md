@@ -398,7 +398,13 @@ code is compiled before a launch: gramophone 531 to 499 ms and markor 369 to 356
 idle standby grows from 151 to 161 MB and boots in 2.49 s instead of 2.12.
 
 Done since (2026-12-13): `AppInfo.fastManifest` feeds Robolectric a pre-populated `AndroidManifest` from `AppInfo.load`'s single-pass binary AXML parse (cold `-Dapksim.fastManifest=false` disables), skipping the JDK DOM XML parser (dropping `DocumentBuilderFactory` from `StandbyWarmup.oneOffs` and shrinking `app.aot` by ~2 MB, 101.4 -> 99.4 MB).
-Not done: Robolectric still instantiates every manifest-declared BroadcastReceiver as the process starts
+The fast manifest omits one kind of entry from Robolectric's startup registrations. A receiver with no actions
+whose DEX class extends `java.lang.Object` directly cannot be a BroadcastReceiver. Trying to create it through
+AppComponentFactory crashed an APK before Application.onCreate. `AppClasses.installedSuperclass` reads the DEX
+declaration without loading the class. A real receiver with no actions can still receive explicit broadcasts.
+Checked on an APK that now reaches its first activity and on the manifest fixture with constructor injection.
+
+Robolectric still instantiates the remaining manifest-declared BroadcastReceivers as the process starts
 (`AndroidTestEnvironment.registerBroadcastReceivers`), which a device does only when a broadcast arrives:
 homeassistant's sensor receiver's constructor is ~50 ms of its launch (a lazy proxy must match by real receiver class
 name for explicit-component broadcasts and `RemoteBroadcasts`, forward `PendingResult`/`goAsync()`, and register before
