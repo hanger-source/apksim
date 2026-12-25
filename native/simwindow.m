@@ -154,7 +154,12 @@ static void updateDockIcon(void) {
   if (!path.length) return;
   NSImage *icon = [[NSImage alloc] initWithContentsOfFile:path];
   if (icon) {
-    NSApp.applicationIconImage = icon;
+    // Android launcher artwork fills its canvas. Leave a 10% margin on each side in the Dock.
+    NSApp.applicationIconImage = [NSImage imageWithSize:NSMakeSize(512, 512) flipped:NO drawingHandler:^BOOL(NSRect rect) {
+      [icon drawInRect:NSInsetRect(rect, rect.size.width * .10, rect.size.height * .10)
+              fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1];
+      return YES;
+    }];
     [NSApp.dockTile display];
   }
 }
