@@ -10,7 +10,11 @@ cc() { "$@" & pids+=("$!"); }
 cc clang -O2 -fobjc-arc -dynamiclib -I"$JDK/include" -I"$JDK/include/darwin" \
   -framework Cocoa -framework Accelerate -framework QuartzCore -framework Metal -framework SceneKit -framework IOSurface -framework AVFoundation -framework CoreMedia -framework CoreVideo -framework UniformTypeIdentifiers -framework AuthenticationServices \
   -o "$ROOT/work/runtime/libsimwindow.dylib.new" "$ROOT/native/simwindow.m" "$ROOT/native/canvas.m" "$ROOT/native/agentsession.m"
-cc clang -O2 -dynamiclib -Wno-deprecated-declarations -I"$JDK/include" -I"$JDK/include/darwin" \
+zstd=()
+if [[ -n "${APKSIM_ZSTD_PREFIX:-}" ]]; then
+  zstd=(-DAPKSIM_HOST_ZSTD -I"$APKSIM_ZSTD_PREFIX/include" "$APKSIM_ZSTD_PREFIX/lib/libzstd.a")
+fi
+cc clang -O2 -dynamiclib -Wno-deprecated-declarations -I"$JDK/include" -I"$JDK/include/darwin" "${zstd[@]+"${zstd[@]}"}" \
   -framework AudioToolbox "$ROOT/native/aaudio.c" -o "$ROOT/work/runtime/libelfloader.dylib.new" "$ROOT/native/elfloader.c" "$ROOT/native/bionic.c" "$ROOT/native/bionic_common.c" "$ROOT/native/bionic_signals.c" "$ROOT/native/bionic_libc.c" "$ROOT/native/bionic_fts.c" "$ROOT/native/bionic_sys.c" "$ROOT/native/bionic_wchar.c" "$ROOT/native/bionic_net.c" "$ROOT/native/bionic_events.c" "$ROOT/native/bionic_inotify.c" "$ROOT/native/jnibridge.c" "$ROOT/native/jnigraphics.c" "$ROOT/native/nativegl.c" "$ROOT/native/msaaresolve.c" "$ROOT/native/externaltex.c" "$ROOT/native/hwbuffer.c" "$ROOT/native/assets.c" "$ROOT/native/alooper.c" "$ROOT/native/atrace.c" "$ROOT/native/sharedmem.c" "$ROOT/native/crashnotes.c" "$ROOT/native/rawsyscalls.c" "$ROOT/native/nativeactivity.c"
 cc clang -O2 -fobjc-arc -dynamiclib -I"$JDK/include" -I"$JDK/include/darwin" -framework Metal -framework Foundation \
   -o "$ROOT/work/runtime/libgpushader.dylib.new" "$ROOT/native/gpushader.m"

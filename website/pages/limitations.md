@@ -144,6 +144,9 @@ When an app meets one of these limits, apksim says so on stderr instead of leavi
 
 ## Key technical constraints
 
+Older ARM64 libraries that use Apple's reserved register x18 may crash on macOS.
+Building with `APKSIM_ZSTD_PREFIX` covers only selected stateless zstd imports.
+
 <div class="sim-cards sim-cards--2" markdown>
 <div class="sim-card" markdown>
 <div class="sim-card-label">Android version</div>

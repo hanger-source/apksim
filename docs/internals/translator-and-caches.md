@@ -413,6 +413,10 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   its own class's static fields runs each access through HotSpot's resolution path (launch.md "Static initializers
   that loop over their own fields"); caching such reads in locals is sound only between calls.
 
+Translated Class.getDeclaredMethod calls use ArtAccess. If HotSpot cannot resolve an
+unrelated signature, the class resource can prove the requested method is absent.
+A matching name and parameter descriptor preserves the original linkage error.
+
 ## Kotlin's metadata
 A launch leaves `@kotlin.Metadata` out of an app that does not read it (`AppClasses.shouldStripKotlinMetadata`; 15-20% of
 the translated bytes of a build that is not minified; packs without it are in a `-nokm` folder of their own, and DEX files

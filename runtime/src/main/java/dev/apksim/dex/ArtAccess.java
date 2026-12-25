@@ -54,6 +54,39 @@ public final class ArtAccess {
   /** Whether the app has had ART's Field.accessFlags: only then can a Field's modifiers differ from its field's. */
   private static volatile boolean flagsGiven;
 
+  /** HotSpot links every declared method, even when an app probes for an absent one.
+   * Report absence only when the class file confirms it. A real linkage failure on
+   * a matching signature must still reach the caller. */
+  public static Method getDeclaredMethod(Class<?> c, String name, Class<?>[] parameters) throws NoSuchMethodException {
+    try {
+      return c.getDeclaredMethod(name, parameters);
+    } catch (NoClassDefFoundError linkage) {
+      String owner = c.getName().replace('.', '/');
+      try (var in = c.getResourceAsStream("/" + owner + ".class")) {
+        if (in == null) throw linkage;
+        var reader = new org.objectweb.asm.ClassReader(in);
+        if (!reader.getClassName().equals(owner)) throw linkage;
+        StringBuilder args = new StringBuilder("(");
+        if (parameters != null) for (Class<?> p : parameters) {
+          if (p == null) throw linkage;
+          args.append(p.descriptorString());
+        }
+        String prefix = args.append(')').toString();
+        reader.accept(new org.objectweb.asm.ClassVisitor(org.objectweb.asm.Opcodes.ASM9) {
+          @Override public org.objectweb.asm.MethodVisitor visitMethod(int access, String n, String desc,
+              String signature, String[] exceptions) {
+            if (name.equals(n) && desc.startsWith(prefix)) throw linkage;
+            return null;
+          }
+        }, org.objectweb.asm.ClassReader.SKIP_CODE | org.objectweb.asm.ClassReader.SKIP_DEBUG | org.objectweb.asm.ClassReader.SKIP_FRAMES);
+        throw new NoSuchMethodException(c.getName() + "." + name + prefix);
+      } catch (java.io.IOException e) {
+        linkage.addSuppressed(e);
+        throw linkage;
+      }
+    }
+  }
+
   /** App code's {@code Class.getDeclaredField}: Field's own {@code accessFlags} is there, as on ART ({@link ArtFields}). */
   public static Field getDeclaredField(Class<?> c, String name) throws NoSuchFieldException {
     if (c == Field.class && "accessFlags".equals(name)) {

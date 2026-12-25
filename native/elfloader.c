@@ -8,6 +8,9 @@
 #include <fcntl.h>
 #ifdef __APPLE__
 #include <libkern/OSCacheControl.h>
+#ifdef APKSIM_HOST_ZSTD
+#include <zstd.h>
+#endif
 #elif defined(__aarch64__)
 #include <sys/random.h>
 #endif
@@ -343,6 +346,17 @@ static void *import_from(Module *m, const char *name, int call) {
   const Sym *s = find_sym(m, name);
   int type = s ? s->info & 15 : 0;
   if (!s || (call && (type == STT_OBJECT || type == STT_COMMON || type == STT_TLS))) return NULL;
+#ifdef APKSIM_HOST_ZSTD
+  // Older Android builds of zstd use x18 as scratch. Darwin reserves it. Only
+  // bridge the stateless compression API, never share a context across ABIs.
+  if (type == 2 && !strncmp(name, "ZSTD_", 5) && !strcmp(m->name, "libzstd.so")) {
+    if (!strcmp(name, "ZSTD_compress")) return (void *)ZSTD_compress;
+    if (!strcmp(name, "ZSTD_compressBound")) return (void *)ZSTD_compressBound;
+    if (!strcmp(name, "ZSTD_isError")) return (void *)ZSTD_isError;
+    if (!strcmp(name, "ZSTD_minCLevel")) return (void *)ZSTD_minCLevel;
+    if (!strcmp(name, "ZSTD_maxCLevel")) return (void *)ZSTD_maxCLevel;
+  }
+#endif
   return (void *)symbol_address(m, s);
 }
 
@@ -565,17 +579,29 @@ static void patch_thread_pointer(Module *m, uint8_t *start, size_t size) {
 #endif
 
 #ifdef __aarch64__
-// The file's code, range by range: every executable section when it has section headers (however many: a library built
+// Placeholder section headers can name an address of UINT64_MAX. Only count ranges backed by executable file bytes.
+static int code_section(const uint8_t *s, const Phdr *ph, int phnum, uint64_t *from, uint64_t *to) {
+  if (*(const uint32_t *)(s + 4) != 1 /* PROGBITS */ || !(*(const uint64_t *)(s + 8) & 4 /* EXECINSTR */)) return 0;
+  *from = *(const uint64_t *)(s + 16);
+  uint64_t size = *(const uint64_t *)(s + 32);
+  if (!*from || !size || size > UINT64_MAX - *from) return 0;
+  *to = *from + size;
+  for (int j = 0; j < phnum; j++) {
+    if (ph[j].type == PT_LOAD && (ph[j].flags & 1) && *from >= ph[j].vaddr && *to - ph[j].vaddr <= ph[j].filesz) return 1;
+  }
+  return 0;
+}
+
+// The file's code, range by range: every executable section when it has usable section headers (however many: a library built
 // with one section per function has thousands), else every executable segment, which can hold read-only data too.
 // *i starts at 0; 0 at the end.
 static int next_code(const uint8_t *file, size_t file_size, const Phdr *ph, int phnum, int *i, uint64_t *from, uint64_t *to) {
   uint64_t shoff = *(const uint64_t *)(file + 40);
   int shnum = *(const uint16_t *)(file + 60);
-  if (!shoff || *(const uint16_t *)(file + 58) != 64 || shoff + (uint64_t)shnum * 64 > file_size) shnum = 0;
+  if (!shoff || *(const uint16_t *)(file + 58) != 64 || shoff > file_size || (uint64_t)shnum * 64 > file_size - shoff) shnum = 0;
   for (; *i < shnum; (*i)++) {
     const uint8_t *s = file + shoff + (uint64_t)*i * 64;
-    *from = *(const uint64_t *)(s + 16), *to = *from + *(const uint64_t *)(s + 32);
-    if (*(const uint32_t *)(s + 4) != 1 /* PROGBITS */ || !(*(const uint64_t *)(s + 8) & 4 /* EXECINSTR */) || !*from || *to == *from) continue;
+    if (!code_section(s, ph, phnum, from, to)) continue;
     (*i)++;
     return 1;
   }
@@ -584,7 +610,7 @@ static int next_code(const uint8_t *file, size_t file_size, const Phdr *ph, int 
     int any = 0;
     for (int k = 0; k < shnum && !any; k++) {
       const uint8_t *s = file + shoff + (uint64_t)k * 64;
-      any = *(const uint32_t *)(s + 4) == 1 && (*(const uint64_t *)(s + 8) & 4) && *(const uint64_t *)(s + 16) && *(const uint64_t *)(s + 32);
+      any = code_section(s, ph, phnum, from, to);
     }
     if (any) return 0;
   }

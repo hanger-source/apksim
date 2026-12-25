@@ -694,6 +694,14 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   - Tests: `signalfixture.c` / `NativeLoaderTest.signalMasksAreKeptByThread`, `aBlockedSignalWaitsUntilItIsTaken`, `signalfdReadsBlockedSignals`,
     `aSignalToTheProcessWaitsForItsSender`, `javaRunsOnAThreadThatBlocksEverySignal`. Written from the kernel's and ART's sources, not compared with a device.
 
+Only nonempty executable sections inside the file-backed part of an executable PT_LOAD count
+when scanning ARM64 code. Placeholder headers with wrapped addresses must not suppress segment scanning.
+
+On macOS, setting `APKSIM_ZSTD_PREFIX` to a zstd installation when running
+`scripts/build-native.sh` links its static archive for imports of the one-shot compressor,
+bound, error check and level limits from libzstd.so. Older Android compressors can clobber
+Darwin's reserved x18. Stateful contexts stay with the app's library.
+
 ## Libraries that make their own system calls
 
 Go's runtime (WireGuard's `libwg-go.so`, gomobile's `libgojni.so`) does without the C library: it makes Linux system calls
