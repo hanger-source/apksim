@@ -913,6 +913,7 @@ typedef void (^Answer)(NSString *answer);
   int openWidth;    // pixels to lay the page out for where the view's width is the page's own; 0: the view's
   BOOL openHeight;  // the view's height is the page's own
   BOOL shown, snapshotting, frameOut, forceFrame;
+  void (^nextPicture)(SimWebView *);  // one WebKit image may wait for the previous Bitmap swap
   NSMutableArray<Ev *> *afterSnapshot;  // inspector reads waiting for a picture taken after the read
   NSURLResponse *download;     // what the page's next document turned out to be: it is not one
   NSURL *withHeaders;          // the app's load asks for this with headers of its own, which go to no other site
@@ -1083,6 +1084,8 @@ typedef void (^Answer)(NSString *answer);
   if (destroyed) return;
   destroyed = YES;
   held = nil;
+  nextPicture = nil;
+  canvasPixels = nil;
   [views removeObjectForKey:@(ident)];
   if (views.count == 0 && pageClipboard) {
     [pageClipboard releaseGlobally];
@@ -1874,10 +1877,16 @@ static NSString *methodOf(id load) {
 
 static uint64_t turns;
 
+- (BOOL)canSnapshot {
+  // A speculative image can be discarded on hide. An inspector must get an answer,
+  // so let the previous swap finish before starting the snapshot tied to that read.
+  return !destroyed && shown && !snapshotting && !(frameOut && afterSnapshot.count) && widthPx > 0 && heightPx > 0;
+}
+
 // New input may bring a slow poll forward, never postpone an earlier one. Trackpad events can
 // arrive faster than 60 Hz for the whole gesture, including its momentum.
 - (void)schedule {
-  if (destroyed || !shown || snapshotting || frameOut || widthPx < 1 || heightPx < 1) return;
+  if (![self canSnapshot]) return;
   CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
   double still = now - changedAt;
   double interval = still < 0.6 ? 1.0 / 60 : still < 5 ? 0.25 : 1;
@@ -1896,9 +1905,9 @@ static uint64_t turns;
 }
 
 - (void)snapshot {
-  if (destroyed || !shown || snapshotting || frameOut || widthPx < 1 || heightPx < 1) return;
-  // Time from one start to the next. If the previous copy took a whole interval, resume as
-  // soon as Android acknowledges it instead of missing another tick while polling frameOut.
+  if (![self canSnapshot]) return;
+  // WebKit may start the next snapshot while Android swaps the previous Bitmap. The
+  // transfer buffer is not written until the swap completes.
   // An inspector may request a snapshot before the scheduled turn.
   lookTurn = 0;
   nextLook = 0;
@@ -1911,19 +1920,25 @@ static uint64_t turns;
   int w = widthPx, h = heightPx;
   long long view = ident, input = inputDone;
   [web takeSnapshotWithConfiguration:nil completionHandler:^(NSImage *image, NSError *error) {
-    SimWebView *v = views[@(view)];
-    if (!v) return;
-    v->snapshotting = NO;
-    CGImageRef cg = image ? [image CGImageForProposedRect:NULL context:nil hints:nil] : NULL;
-    BOOL ready = cg && w == v->widthPx && h == v->heightPx && [v picture:cg width:w height:h force:force input:input];
-    if (!ready && force) v->forceFrame = YES;
-    // Mac.events posts the bitmap swap and then these answers to Android's main thread, in order.
-    for (Ev *answer in waitingForPicture) {
-      if (!ready || !v->shown) answer.strs = @[@""];
-      push(answer);
-    }
-    if (v->afterSnapshot.count && !v->frameOut) [v snapshot];
-    [v schedule];
+    SimWebView *page = views[@(view)];
+    if (!page) return;
+    void (^present)(SimWebView *) = ^(SimWebView *v) {
+      v->snapshotting = NO;
+      CGImageRef cg = image ? [image CGImageForProposedRect:NULL context:nil hints:nil] : NULL;
+      BOOL ready = cg && v->shown && w == v->widthPx && h == v->heightPx && [v picture:cg width:w height:h force:force input:input];
+      if (!ready && force) v->forceFrame = YES;
+      // Mac.events posts the bitmap swap and then these answers to Android's main thread, in order.
+      for (Ev *answer in waitingForPicture) {
+        if (!ready || !v->shown) answer.strs = @[@""];
+        push(answer);
+      }
+      if (v->afterSnapshot.count && !v->frameOut) [v snapshot];
+      [v schedule];
+    };
+    // Hold the image, not a second mapping. Keep snapshotting set until this image
+    // is consumed, so a slow Android thread cannot build up a queue of stale frames.
+    if (page->frameOut && page->shown) page->nextPicture = present;
+    else present(page);
   }];
 }
 
@@ -2328,7 +2343,11 @@ JNIEXPORT void JNICALL Java_dev_apksim_webview_Mac_nativeFrameDone(JNIEnv *env, 
     SimWebView *v = views[@(ident)];
     if (v) {
       v->frameOut = NO;
-      if (v->afterSnapshot.count) [v snapshot];
+      if (v->nextPicture) {
+        void (^present)(SimWebView *) = v->nextPicture;
+        v->nextPicture = nil;
+        present(v);
+      } else if (v->afterSnapshot.count) [v snapshot];
       else [v schedule];
     }
   });
@@ -2390,6 +2409,10 @@ JNIEXPORT void JNICALL Java_dev_apksim_webview_Mac_nativeShown(JNIEnv *env, jcla
     v->shown = shown;
     if (!shown) {
       v->canvasPixels = nil;
+      if (v->nextPicture) {
+        v->nextPicture = nil;
+        v->snapshotting = NO;
+      }
       for (Ev *answer in v->afterSnapshot) {
         answer.strs = @[@""];
         push(answer);

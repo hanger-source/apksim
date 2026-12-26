@@ -47,9 +47,12 @@ WebKit takes the page for hidden: `requestAnimationFrame` stopped after one fram
 `takeSnapshotWithConfiguration` gives the pixels, which `SimWebView.onDraw` draws as a Bitmap: `shot`, `record` and HWUI see
 a page as any other view. WebKit has no callback for "painted", so the page is looked at 60 times a second for 0.6 s after
 a change, 4 times a second for 5 s, then once a second. A change can bring a slow poll forward but cannot postpone
-one already due sooner. The next poll is timed from the start of a snapshot, with at most one snapshot in flight and
-one picture waiting for Android. Completion (or Android's bitmap swap when a picture was sent) schedules
-the next look immediately if the interval has elapsed. Restarting the timer after each input left an inner scrolling element frozen for
+one already due sooner. The next poll is timed from the start of a snapshot. WebKit can take the next
+snapshot while Android swaps the last Bitmap. If it finishes first, one WebKit image waits for the swap.
+No further snapshot starts and no transfer bytes are overwritten until Android acknowledges that frame.
+Hiding the view drops a waiting image. A read requesting a frame waits for the swap before starting its
+own snapshot, so its answer stays ordered after the matching picture.
+Restarting the timer after each input left an inner scrolling element frozen for
 the whole trackpad gesture: 60 wheel events at 90 Hz moved it 120 CSS pixels with no intermediate pictures.
 A picture equal to the last is dropped. While a page loads or its
 picture is not drawn yet `Host.busy()` says so (`Host.drawingElsewhere`), so `settle` and `--snapshot` wait for it: from the app's
