@@ -1041,7 +1041,9 @@ static void pace_worker(unsigned epoch) {
   uint64_t cpu = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
   uint64_t elapsed = now - start, used = cpu - cpu_start;
   // A new interaction, a worker that went to sleep, or a burst shorter than a second costs no waits.
-  if (period != epoch || now - last > 50000000 || elapsed >= 1000000000) {
+  // Retest after a second outside our own waits. At 5% a wall second gives only 50 ms of
+  // work, so one 13 ms scheduling delay could otherwise send a busy loop back to full speed.
+  if (period != epoch || now - last > 50000000 || elapsed - waited >= 1000000000) {
     busy_worker = period == epoch && now - last <= 50000000 && used * 5 >= (elapsed - waited) * 4;
     period = epoch;
     start = now;

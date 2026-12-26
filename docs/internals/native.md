@@ -245,7 +245,9 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   is idle. A worker in a continuous allocation loop can go seconds without checking a clock, polling
   or waiting on a lock. `s_free` samples after the system allocator returns. Only threads started through
   the guest's `pthread_create` qualify, after at least a second using 80% of a core with no 50 ms gap.
-  The worker targets 5% CPU, excluding its own waits when retesting utilization. Each wait requested
+  The worker targets 5% CPU. Both the duration of the next sample and its utilization exclude the
+  worker's own waits. At 5%, a wall second left just 50 ms to sample and a short scheduling delay
+  could send the same busy loop back to full speed every other second. Each wait requested
   is at most 2 ms. Returning to interaction invalidates all samples from that idle period. This trades
   throughput of sustained background computation for lower idle CPU. Workers that never free memory
   have no such yield point. The UI thread and host services do not participate.
