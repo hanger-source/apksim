@@ -241,6 +241,14 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   (macOS's and glibc's would hand back a `sem_t` the calls above cannot take). Not done: process-shared semaphores
   across processes (`pshared` is ignored; there is one process). `loaderfixture.c` `sem` /
   `NativeLoaderTest.semaphoresBlockUntilPostedAtFourModEight`, which fails before the fix with `sem_init failed: errno 38`.
+- On a Mac, `-Dapksim.idlePacing=true` lets a CPU-bound guest pthread yield cooperatively when Host
+  is idle. A worker in a continuous allocation loop can go seconds without checking a clock, polling
+  or waiting on a lock. `s_free` samples after the system allocator returns. Only threads started through
+  the guest's `pthread_create` qualify, after at least a second using 80% of a core with no 50 ms gap.
+  The worker targets 5% CPU, excluding its own waits when retesting utilization. Each wait requested
+  is at most 2 ms. Returning to interaction invalidates all samples from that idle period. This trades
+  throughput of sustained background computation for lower idle CPU. Workers that never free memory
+  have no such yield point. The UI thread and host services do not participate.
 - `setpriority` answers 0 and changes nothing on the Mac: macOS refuses a Linux tid with ESRCH, and Flutter's engine logs a
   failure for each thread it sets a priority on. On Linux it is the kernel's, but a raise a container's process may not make (EACCES, EPERM), which
   Android lets an app do, is 0 and changes nothing too. `loaderfixture.c` `priority` / `NativeLoaderTest.setpriorityOnOwnThreadsSucceeds`.

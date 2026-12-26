@@ -119,8 +119,10 @@ public class Host {
   private int postInputFrames;
   /** Remaining simulated ms of unpaced transition fast-forward (-Dapksim.fastTransitions=true, headless crawls). */
   private long fastTransitionMs;
-  /** True when -Dapksim.lazyRaster=true skipped HWUI rasterization on the latest frame; flushed on demand by `shot`. */
+  /** The latest frame was recorded only. Rasterize it on reveal or capture. */
   private boolean rasterDirty;
+  /** The Mac window has no visible pixels and no client is watching it this turn. */
+  private boolean unobserved;
   /** Inspect's revision of the last fast tree computed (Settle.check, `wait-tree`, `ui-tree fast`), reused by an immediate `ui-tree fast`. */
   private long settledTreeRev = -1;
   private String settledTreeAct;
@@ -286,6 +288,9 @@ public class Host {
     wakeHandler = new android.os.Handler(Looper.getMainLooper());
     long lastInput = 0;
     long last = System.nanoTime();
+    boolean idlePacing = Boolean.getBoolean("apksim.idlePacing");
+    boolean pacingWorkers = false;
+    long interactiveUntil = last;
     clockBaseMs = SystemClock.uptimeMillis();
     clockBaseNanos = last;
     ShadowRealSleep.takeMainAdvancedMs();  // the standby's warm-up, or the app's start before the loop: real time
@@ -314,12 +319,23 @@ public class Host {
         long start = System.nanoTime();
         // A hidden window can otherwise keep rasterizing 120 full-screen pictures a second with no viewer.
         // Keep app time running. Resume normal display pacing for gestures, streams and recordings.
-        if (Features.paceHiddenWindow(!firstFrame && SimWindow.windowHidden()
-            && drag == null && pendingScript.isEmpty() && start - lastInput > IDLE_AFTER_INPUT_NANOS
-            && replay == null && !controls.recordingScreen() && !FlightRecorder.screen
-            && !FrameStream.active() && !SharedSurface.active())) {
+        boolean passive = !firstFrame && drag == null && touchTarget == null && pendingScript.isEmpty() && !SimWindow.holdsEvent()
+            && start - lastInput > IDLE_AFTER_INPUT_NANOS && replay == null && !watchingFrames();
+        int exposure = passive ? SimWindow.windowExposure() : SimWindow.EXPOSURE_NONE;
+        unobserved = exposure == SimWindow.EXPOSURE_HIDDEN;
+        // Opt-in for long-lived windows. Keep the regular cadence through launches, flings and video.
+        boolean resting = idlePacing && exposure != SimWindow.EXPOSURE_NONE && start >= interactiveUntil && !controls.busy()
+            && !dev.apksim.video.VideoSurfaces.videoPlaying();
+        if (resting != pacingWorkers) {
+          ElfLoader.paceWorkers(resting);
+          pacingWorkers = resting;
+        }
+        int limit = unobserved ? 30 : 120;
+        if (resting) limit = unobserved ? 5 : exposure == SimWindow.EXPOSURE_UNFOCUSED ? 15 : 30;
+        if (Features.paceWindow(limit)) {
           frameAtNanos = 0;
           applyFrameDelay(firstFrame);
+          NativeVsync.refreshDeadline();
         }
         // About one event per 8 ms: a gesture needs time and looper turns between its events, or the app's
         // gesture detectors see no movement. Real mouse input rarely hits this limit.
@@ -340,6 +356,7 @@ public class Host {
             // of >40 ms made VelocityTracker see a stationary finger (#948). A drag holds on purpose.
             Drag swipe = replayed == null && drag != null && !drag.hold ? drag : null;
             lastInput = start;
+            interactiveUntil = start + 2_000_000_000L;
             if (scripted && cursorOn()) SimWindow.cursor(e);
             if (e.type() == SimWindow.COMMAND) {
               menuCommand((int) e.x());
@@ -576,6 +593,7 @@ public class Host {
           render(roots);
           if (firstFrame) {
             firstFrame = false;
+            interactiveUntil = System.nanoTime() + 3_000_000_000L;
             AppClasses.onFirstFrame();
             ProfileRecorder.firstFrame();
             applyFrameDelay(false);
@@ -594,6 +612,8 @@ public class Host {
             }
           }
         }
+        // A screen that stopped changing while covered has no new invalidation on reveal.
+        if (rasterDirty && !controls.hidden() && !deferRaster()) flushRaster();
         // After the frame: native code may draw its own next one right here.
         if (nativeVsync) NativeVsync.callbacks(vsyncNanos(displayVsync, last));
         if (exitAfterSettleAt != 0L && System.nanoTime() >= exitAfterSettleAt) {
@@ -616,15 +636,17 @@ public class Host {
             looper.isIdle() && !anyNeedsLayout(roots))) waitTree = null;
         if (waitUntil != null && waitUntil.check(roots, frames, controls.hidden())) waitUntil = null;
         // Nothing to do until a message is due or something arrives: sleep (idleWait) rather than poll every 2 ms.
-        boolean still = !firstFrame && settle == null && waitTree == null && drag == null && pendingScript.isEmpty()
-            && !SimWindow.holdsEvent() && System.nanoTime() - lastInput > IDLE_AFTER_INPUT_NANOS && Control.QUEUE.isEmpty() && heldQuery == null && !Inspect.wanted()
-            && (controls.hidden() || !needsFrame(roots));
+        boolean idle = !firstFrame && settle == null && waitTree == null && drag == null && pendingScript.isEmpty()
+            && !SimWindow.holdsEvent() && System.nanoTime() - lastInput > IDLE_AFTER_INPUT_NANOS
+            && Control.QUEUE.isEmpty() && heldQuery == null && !Inspect.wanted();
+        boolean still = idle && (controls.hidden() || !needsFrame(roots));
         // A replay's journal has its next event due at a time of its own, which idleWait does not know: no idle sleep
         // until it is done (a sleep of up to IDLE_SLEEP_MAX_MS would delay events recorded closer together than that).
         boolean quiet = idleSleep && still && exitAfterSettleAt == 0L && (replay == null || replay.done());  // -Dapksim.idleSleep=false: the 2 ms poll, but Host.Memory still sees stillness
-        // Not a turn that drew or has a frame coming: render() has cleared the dirty flags quiet reads, so a screen that
-        // animates without input would otherwise count as still.
-        memory.tick(still && frames == framesAtTurnStart && !vsyncWanted(), firstFrame, hw);
+        // Recording display lists off screen needs the app clock, but not the idle raster buffers. A real draw
+        // (including one for a frame commit callback) starts the trim delay over.
+        boolean idleRaster = idle && unobserved && !watchingFrames() && (frames == framesAtTurnStart || rasterDirty);
+        memory.tick(idleRaster || still && frames == framesAtTurnStart && !vsyncWanted(), firstFrame, hw);
         if (!firstFrame || ShadowChoreographer.getNextVsyncTimeNanos() == 0) pace(last, quiet);
       } catch (Throwable crash) {
         // App code (a posted Runnable, input, a lifecycle callback, a draw) threw out of the main looper: on a
@@ -1241,12 +1263,13 @@ public class Host {
    * Native memory, which HotSpot does not count towards collecting (ART does): Bitmaps, HWUI display lists and
    * renderers are freed only when a collection finds their Java objects, so a session's footprint climbed by hundreds of
    * MB and then dropped at a ~150 ms full collection wherever it fell, mid-scroll included (docs/plan.md, step 2). Here,
-   * once the screen has been still for 2 s and the footprint has grown by -Dapksim.idleGcMB (256) since the last one, a
+   * once the screen has been still for 2 s and the footprint has grown by -Dapksim.idleGcMB (64) since the last one, a
    * collection runs then (D2). When the Mac is short of memory, the scaled-bitmap caches go and a collection runs at
    * once (C4). Checked once a second.
    */
   private static final class Memory {
     private static final long GROWTH = Long.getLong("apksim.idleGcMB", 64) << 20;
+    private static final boolean IDLE_FULL_TRIM = !"false".equals(System.getProperty("apksim.idleFullTrim"));
     private static final boolean IDLE_GPU_TRIM = !"false".equals(System.getProperty("apksim.idleGpuTrim"));
     /** A still screen for this long is idle: the heap's unused pages go back to the system (HeapTrim). 0: never. */
     private static final long TRIM_AFTER_NANOS = Long.getLong("apksim.idleTrimMs", 3000) * 1_000_000L;
@@ -1294,7 +1317,7 @@ public class Host {
         long idleFp = firstIdleDone && lastFullTrimFp > 0 && now - lastFullTrimAt >= FULL_RETRIM_COOLDOWN_NANOS
             ? Footprint.bytes() : -1;
         boolean grew = idleFp > 0 && idleFp - lastFullTrimFp > FULL_RETRIM_GROWTH;
-        boolean full = (!firstIdleDone || grew) && !"false".equals(System.getProperty("apksim.idleFullTrim"));
+        boolean full = IDLE_FULL_TRIM && (!firstIdleDone || grew);
         firstIdleDone = true;
         if (full) {
           lastFullTrimAt = now;
@@ -1322,6 +1345,7 @@ public class Host {
           if (now - trimAt > 1_500_000_000L) {
             trimFloor = fp;
             if (pendingFullFloor) {
+              baseline = fp;
               lastFullTrimFp = fp;
               pendingFullFloor = false;
             }
@@ -1335,7 +1359,12 @@ public class Host {
           if (lastFullTrimFp > 0 && fp > 0) lastFullTrimFp = Math.min(lastFullTrimFp, fp);
         }
       }
-      boolean idleGrowth = GROWTH > 0 && now - busySince > 2_000_000_000L && fp - baseline > GROWTH;
+      // Let the first idle trim drop startup caches before collecting. An earlier full GC would
+      // compact those still-reachable objects and repeat the pause a second later.
+      boolean startupTrimPending = !firstIdleDone && IDLE_FULL_TRIM && TRIM_AFTER_NANOS > 0
+          && TRIM_AFTER_NANOS < FULL_RETRIM_COOLDOWN_NANOS;
+      boolean idleGrowth = GROWTH > 0 && now - busySince > 2_000_000_000L && fp - baseline > GROWTH
+          && !startupTrimPending && (lastFullTrimAt == 0 || now - lastFullTrimAt >= FULL_RETRIM_COOLDOWN_NANOS);
       if (!pressed && !idleGrowth) {
         baseline = Math.min(baseline, fp);
         return;
@@ -3436,10 +3465,14 @@ public class Host {
     return capAllowsFrame(lastRenderMs);
   }
 
+  private boolean watchingFrames() {
+    return controls.recordingScreen() || FlightRecorder.screen || FrameStream.active() || SharedSurface.active();
+  }
+
   private boolean deferRaster() {
-    return !firstFrame && Boolean.getBoolean("apksim.lazyRaster")
-        && !SimWindow.displayAvailable() && !FrameStream.active() && !FlightRecorder.screen
-        && !SharedSurface.active();
+    // A stream or recording can start in the middle of the turn, after the window's pace was chosen.
+    return !firstFrame && (unobserved || !SimWindow.displayAvailable() && Boolean.getBoolean("apksim.lazyRaster"))
+        && !watchingFrames();
   }
 
   /** The screen as Host shows it (every window, dim and hidden windows as drawn), or null before a frame exists. Main thread. */
@@ -4026,7 +4059,13 @@ public class Host {
         // diff GOLDEN.png ACTUAL.png [MAP.png] [DELTA]: how many pixels differ by more than DELTA in any channel.
         return ImageDiff.compare(a[1], a[2], a.length > 3 ? a[3] : null, a.length > 4 ? Integer.parseInt(a[4]) : 0);
       }
-      case "wshot" -> SimWindow.windowSnapshot(a[1]);
+      case "wshot" -> {
+        if (rasterDirty) {
+          flushRaster();
+          hw.finish();
+        }
+        SimWindow.windowSnapshot(a[1]);
+      }
       case "quit" -> {
         if (a.length > 1 && a[1].equals("fast")) {
           Storage.deleteScratch();
@@ -4214,10 +4253,10 @@ public class Host {
         long ahead = SystemClock.uptimeMillis() - clockBaseMs - (System.nanoTime() - clockBaseNanos) / 1_000_000L;
         // footprintMb: the process as the system counts it (Footprint), which Java's heap figure is a fraction of.
         long fp = Footprint.bytes();
-        return String.format("frames=%d heapUsedMb=%d footprintMb=%d cpuMs=%d pid=%d data=%s clockAheadMs=%d lastDown=%s inputMerged=%d gpuFallbacks=%d heapCommittedMb=%d frameCap=%d", frames,
+        return String.format("frames=%d heapUsedMb=%d footprintMb=%d cpuMs=%d pid=%d data=%s clockAheadMs=%d lastDown=%s inputMerged=%d gpuFallbacks=%d heapCommittedMb=%d frameCap=%d rasters=%d", frames,
             (rt.totalMemory() - rt.freeMemory()) >> 20, fp < 0 ? -1 : fp >> 20, Footprint.cpuMs(),
             ProcessHandle.current().pid(), dataDir, ahead, lastDown, inputMerged, GpuFallbacks.total(), rt.totalMemory() >> 20,
-            gridHz());
+            gridHz(), hw == null ? 0 : hw.presented);
       }
       case "redraw" -> {
         // Draws a frame now even if nothing changed (a frame stream that just started needs the current screen).

@@ -134,8 +134,8 @@ final class HwRenderer {
 
   /**
    * Records each drawn window's display list (clearing dirty flags and running Compose's draw phase) without
-   * syncing or rasterizing pixels on HWUI/Metal. Used in headless crawls (`-Dapksim.lazyRaster=true`), where pixels
-   * are only needed when `shot` runs (which then calls {@link #draw} once).
+   * syncing or rasterizing pixels on HWUI/Metal. Used for a covered window and headless crawls
+   * (`-Dapksim.lazyRaster=true`). A capture or reveal calls {@link #draw} for the latest recording.
    */
   void recordOnly(List<View> roots) {
     boolean tracing = dev.apksim.trace.PerfettoTracer.enabled;

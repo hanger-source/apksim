@@ -447,6 +447,11 @@ JNIEXPORT void JNICALL Java_dev_apksim_ElfLoader_nativeSetMoveSharedData(JNIEnv 
 }
 
 #ifdef __APPLE__
+JNIEXPORT void JNICALL Java_dev_apksim_ElfLoader_nativePaceWorkers(JNIEnv *env, jclass c, jboolean idle) {
+  extern void bionic_pace_workers(int idle);
+  bionic_pace_workers(idle);
+}
+
 JNIEXPORT void JNICALL Java_dev_apksim_ElfLoader_nativeSetAAudio(JNIEnv *env, jclass c, jboolean on) {
   extern void aaudio_set_enabled(int enabled);
   aaudio_set_enabled(on);

@@ -1156,7 +1156,7 @@ fputwc	c	shim	shim
 fputws	c	shim	shim
 fread	c	shim	shim
 fread_unlocked	c	missing	host-same
-free	c	host-same	host-same
+free	c	shim	host-same
 freeaddrinfo	c	shim	shim
 freeifaddrs	c	shim	host-same
 freelocale	c	host-same	host-same

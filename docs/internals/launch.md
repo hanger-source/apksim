@@ -82,6 +82,10 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   bind to a `ConstantCallSite`, ~1-1.5 MB less Tenured; `HeapTrim` also clears `InstallState.frameworkProtection` on
   idle full trims, and `Host.Memory` runs another full trim on a later idle only when footprint rose >32 MB above what
   the last full trim left, at most once every 30 s).
+  Host defers growth-triggered collection until the first idle cleanup has dropped startup caches, then
+  applies the same cooldown to both. System memory pressure still triggers immediate collection.
+  The idle worker runs one armed full collection. Its delayed pass trims malloc arenas without another
+  JVM collection.
   0.96.0 had `-Xmn16m -Xms32m -XX:MetaspaceSize=32m`, which made warm launches slower: more young collections, and on
   a large app a full one ("Metadata GC Threshold") before the first frame. Interleaved on one Mac, headless, against
   those flags: warm first frame 280 -> 266 ms (test app, 36 launches each) and 431 -> 386 ms (a large R8 app, 24 each;

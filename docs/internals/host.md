@@ -62,6 +62,14 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   sleep at 8 ms. ExoPlayer's timed work runs on another looper whose deadlines the main queue cannot see.
   A 250 ms clock jump between pictures made the player drop late frames (#859, media.md). A paused player
   can retain its codec indefinitely, so an open codec alone does not keep the loop waking.
+  A standalone Mac window that is completely covered, minimized or hidden can record display lists without
+  a raster (rendering.md). The normal hidden cap is 30 fps. With `-Dapksim.idlePacing=true` (cold launch),
+  Host uses 5 fps when hidden, 15 when visible in the background and 30 in the key window. These are ceilings
+  on the user's `maxfps`. Input restores the interactive rate, including bringing forward a pending native
+  vsync. The idle policy waits three seconds after the first frame and two after input, and stays out of
+  gestures, prompts, replay, active video and frame consumers. The guest worker policy is in native.md.
+  Off-screen display-list updates alone need no idle pixel buffers. Canvas and headless keep their own policies.
+
   `Host.Memory`: once the screen has been still for 2 s and the footprint has grown by
   cold `-Dapksim.idleGcMB` (64, lowered from 256) since the last check, GPU/HWUI caches are trimmed (`TRIM_MEMORY_UI_HIDDEN`) and a full collection runs then (HotSpot does not count native memory);
   when the Mac's memory pressure rises above normal GpuBitmaps' caches, pooled Metal render targets (`GpuNative.trimPools`) and HWUI caches (`HardwareRenderer.trimMemory(TRIM_MEMORY_COMPLETE)`) go and a collection runs at once, and a

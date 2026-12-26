@@ -9,6 +9,7 @@
 #include <fcntl.h>
 #include <locale.h>
 #include <mach/mach.h>
+#include <mach/mach_time.h>
 #include <mach/mach_vm.h>
 #include <malloc/malloc.h>
 #include <math.h>
@@ -1016,6 +1017,58 @@ static int is_detached(pthread_t t) {
 static void thread_exiting(void *unused) { set_detached(pthread_self(), 0); }
 static void make_exit_key(void) { pthread_key_create(&exit_key, thread_exiting); }
 
+// A guest pthread can compute continuously without ever polling, reading a clock or awaiting a frame.
+// When Host opts into idle pacing, sample at calls returning memory to the host. This is outside the
+// allocator, on the worker itself, never a suspension of another thread or a wait on the UI thread.
+static _Atomic unsigned idle_epoch;
+static mach_timebase_info_data_t idle_timebase;
+static __thread int guest_worker;
+static __thread int busy_worker;
+
+void bionic_pace_workers(int idle) {
+  unsigned epoch = atomic_load(&idle_epoch);
+  if ((epoch & 1) == !!idle) return;
+  if (idle && !idle_timebase.numer && mach_timebase_info(&idle_timebase) != KERN_SUCCESS) return;
+  atomic_store(&idle_epoch, epoch + 1);  // an odd number identifies one uninterrupted idle period
+}
+
+static void pace_worker(unsigned epoch) {
+  static __thread unsigned period;
+  static __thread uint64_t start, cpu_start, last, waited;
+  uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+  // A fast allocator may return millions of blocks a second. Batch the clock reads and short waits.
+  if (period == epoch && now - last < (busy_worker ? 50000 : 1000000)) return;
+  uint64_t cpu = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
+  uint64_t elapsed = now - start, used = cpu - cpu_start;
+  // A new interaction, a worker that went to sleep, or a burst shorter than a second costs no waits.
+  if (period != epoch || now - last > 50000000 || elapsed >= 1000000000) {
+    busy_worker = period == epoch && now - last <= 50000000 && used * 5 >= (elapsed - waited) * 4;
+    period = epoch;
+    start = now;
+    cpu_start = cpu;
+    waited = used = elapsed = 0;
+  }
+  last = now;
+  if (!busy_worker || used * 20 <= elapsed) return;
+  // Aim for 5% of a core. Bound each voluntary yield to 2 ms even when behind, without
+  // introducing a pthread cancellation point. Exclude our own waits from the next busy test.
+  uint64_t ns = used * 20 - elapsed;
+  if (ns > 2000000) ns = 2000000;
+  mach_wait_until(mach_absolute_time() + ns * idle_timebase.denom / idle_timebase.numer);
+  last = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+  waited += last - now;
+}
+
+static void s_free(void *p) {
+  free(p);
+  static __thread unsigned samples;
+  unsigned epoch = atomic_load_explicit(&idle_epoch, memory_order_acquire);
+  if (!(epoch & 1) || !guest_worker || (++samples & (busy_worker ? 3 : 63))) return;
+  int saved = errno;
+  pace_worker(epoch);
+  errno = saved;
+}
+
 typedef struct { void *(*fn)(void *); void *arg, *signals; } ThreadStart;
 void jt_alt_install(void);  // jnibridge.c: an alternate signal stack, so a stack overflow is reported (issue 876)
 static void *thread_start(void *p) {
@@ -1024,6 +1077,7 @@ static void *thread_start(void *p) {
   jt_alt_install();
   signals_begin(s.signals);
   pthread_setspecific(exit_key, (void *)1);  // so thread_exiting runs
+  guest_worker = 1;
   return s.fn(s.arg);
 }
 // Under the lock: once detached, the thread may exit (its record dropped under the lock) and its pthread_t go to a new
@@ -1980,6 +2034,7 @@ static const Entry table[] = {
     E("__strncat_chk", s_strncat_chk), E("__strncpy_chk", s_strncpy_chk), E("__strlcpy_chk", s_strlcpy_chk), E("__strlcat_chk", s_strlcat_chk),
     E("__read_chk", s_read_chk), E("__write_chk", s_write_chk), E("__FD_SET_chk", s_fd_set_chk), E("__FD_CLR_chk", s_fd_clr_chk), E("__FD_ISSET_chk", s_fd_isset_chk),
     E("newlocale", s_newlocale), E("setlocale", s_setlocale),
+    E("free", s_free),
     E("__memchr_chk", s_memchr_chk),
     E("__strncpy_chk2", s_strncpy_chk2), E("__fgets_chk", s_fgets_chk), E("__fread_chk", s_fread_chk), E("__pread_chk", s_pread_chk),
     E("__pwrite_chk", s_pwrite_chk), E("__readlink_chk", s_readlink_chk),

@@ -449,12 +449,14 @@ final class SimWindow {
 
   private static native void nativeWindowMode(int mode);
 
-  /** Ordered out, minimized or hidden by the user. A headless instance has its own pacing policy. */
-  static boolean windowHidden() {
-    return !headless && nativeWindowHidden();
+  /** Cached by AppKit. Canvas and headless instances have their own pacing policies. */
+  static final int EXPOSURE_NONE = 0, EXPOSURE_HIDDEN = 1, EXPOSURE_UNFOCUSED = 2, EXPOSURE_KEY = 3;
+
+  static int windowExposure() {
+    return headless ? EXPOSURE_NONE : nativeWindowExposure();
   }
 
-  private static native boolean nativeWindowHidden();
+  private static native int nativeWindowExposure();
 
   private static native String nativeWindowState();
 

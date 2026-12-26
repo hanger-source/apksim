@@ -69,7 +69,7 @@ static const char census_names[] =
     "\7ffsll\0" "\6fgetc_unlocked\0" "\6fgets_unlocked\0" "\6fgetxattr\0" "\6finite\0" "\6finitef\0" "\6flistxattr\0"
     "\7flock\0" "\7floor\0" "\7floorf\0" "\2floorl\0" "\7fma\0" "\7fmaf\0" "\2fmal\0" "\7fmax\0" "\7fmaxf\0" "\2fmaxl\0"
     "\7fmemopen\0" "\7fmin\0" "\7fminf\0" "\2fminl\0" "\7fmod\0" "\7fmodf\0" "\2fmodl\0" "\1fnmatch\0" "\6fopen\0"
-    "\6fopen64\0" "\7fork\0" "\6fputc_unlocked\0" "\6fputs_unlocked\0" "\6fread_unlocked\0" "\7free\0" "\6freeifaddrs\0"
+    "\6fopen64\0" "\7fork\0" "\6fputc_unlocked\0" "\6fputs_unlocked\0" "\6fread_unlocked\0" "\6free\0" "\6freeifaddrs\0"
     "\7freelocale\0" "\6fremovexattr\0" "\7frexp\0" "\7frexpf\0" "\2frexpl\0" "\6fsetxattr\0" "\6fstat\0" "\6fstat64\0"
     "\6fstatat\0" "\6fstatat64\0" "\6fstatfs\0" "\6fstatfs64\0" "\6fstatvfs\0" "\6fstatvfs64\0" "\7fsync\0" "\7ftok\0"
     "\7ftruncate\0" "\6ftruncate64\0" "\1funopen\0" "\6futimens\0" "\7futimes\0" "\6futimesat\0" "\6fwrite_unlocked\0"

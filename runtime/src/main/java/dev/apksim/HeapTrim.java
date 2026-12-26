@@ -109,8 +109,7 @@ public final class HeapTrim {
               org.robolectric.res.android.ZipArchiveHandle.trimIdle();
               org.robolectric.internal.bytecode.ShadowWrangler.trimIdle();
               org.robolectric.res.android.CppAssetManager2.trimIdle();
-              System.gc();
-              Thread.sleep(20);
+              // trim(true) already collects with the page-release hook armed.
               if (wanted) {
                 trim(true);
                 scheduleDelayedMallocTrim();
@@ -195,7 +194,7 @@ public final class HeapTrim {
 
   /**
    * HotSpot's WatcherThread purges freed C1 compiler arenas every 5 s (ChunkPoolCleaner). After the 3 s idle trim,
-   * flush malloc once more ~2.2 s later (if still idle) so macOS reclaims those empty compiler arena pages too.
+   * flush malloc once more 2.6 s later if still idle. Reclaiming empty arenas needs no second full GC.
    */
   private static void scheduleDelayedMallocTrim() {
     if (!delayedMallocScheduled.compareAndSet(false, true)) return;
@@ -204,7 +203,7 @@ public final class HeapTrim {
         Thread.sleep(2600);
         if (wanted) {
           org.robolectric.res.android.ZipArchiveHandle.trimIdle();
-          trim(true);
+          trimMalloc();
         }
       } catch (InterruptedException ignored) {
       } finally {

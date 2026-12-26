@@ -54,6 +54,12 @@ final class NativeVsync {
     return dueMs != NONE;
   }
 
+  /** A gesture or reveal need not wait for a pending callback's old, slower display grid. */
+  static synchronized void refreshDeadline() {
+    if (dueMs == NONE) return;
+    dueMs = Math.min(dueMs, Host.lineAfter(Math.max(servedMs, SystemClock.uptimeMillis()), Features.maxFps()));
+  }
+
   /** The uptime (ms) of the line asked for; Long.MAX_VALUE when none is. */
   static long dueMs() {
     long due = dueMs;

@@ -4,6 +4,10 @@ Agent reference notes, moved out of AGENTS.md so they are read only when needed.
 code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's index says which.
 
 ## Simulator features (Mac window)
+For a standalone Mac window, `SimWindow.windowExposure()` includes being entirely covered. AppKit
+updates the cached state on focus and occlusion changes and wakes Host even if no input or animation is due.
+A visible sliver still needs pixels. Canvas previews and connected frame consumers keep their frames.
+
 `--window canvas` (default) stays an accessory app with its window ordered out. The first instance hosts one
 NSStatusItem (stack icon and count) and a transient NSPopover in `native/canvas.m`. Each CanvasRow is one
 button, with a CanvasClose beside it (a button inside a button is hidden from VoiceOver). Show brings that instance forward with its native menus and parks the others. Hide parks just that one,

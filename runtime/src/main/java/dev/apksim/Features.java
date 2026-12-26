@@ -27,14 +27,14 @@ public final class Features {
 
   private static volatile boolean loaded;
   private static volatile int maxFps = 120;
-  private static volatile boolean hidden;
+  private static volatile int windowLimit = 120;
   private static volatile Video video = Video.ON;
   private static volatile Audio audio = Audio.ON;
 
   /** Reads the launch options; throws on a bad value, so a mistyped launch fails rather than runs with defaults. */
   static synchronized void load() {
     maxFps = parseFps(System.getProperty("apksim.maxFps", "120"));
-    hidden = false;
+    windowLimit = 120;
     video = parse(Video.class, System.getProperty("apksim.video", "on"));
     String a = System.getProperty("apksim.audio", "on");
     // -Dapksim.audio=false and -Dapksim.mute=true, from before these options.
@@ -51,13 +51,13 @@ public final class Features {
 
   public static int maxFps() {
     ensureLoaded();
-    return hidden ? Math.min(30, maxFps) : maxFps;
+    return Math.min(windowLimit, maxFps);
   }
 
   /** Let the window, EGL and native frame callbacks change pace together, preserving the user's cap. */
-  static boolean paceHiddenWindow(boolean idle) {
-    if (hidden == idle) return false;
-    hidden = idle;
+  static boolean paceWindow(int limit) {
+    if (windowLimit == limit) return false;
+    windowLimit = limit;
     return true;
   }
 
