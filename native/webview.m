@@ -913,7 +913,7 @@ typedef void (^Answer)(NSString *answer);
   NSMutableDictionary<NSNumber *, void (^)(BOOL allow)> *decisions;  // navigations WebKit holds until Java has answered
   int openWidth;    // pixels to lay the page out for where the view's width is the page's own; 0: the view's
   BOOL openHeight;  // the view's height is the page's own
-  BOOL shown, snapshotting, frameOut, timerArmed, forceFrame;
+  BOOL shown, snapshotting, frameOut, forceFrame;
   NSURLResponse *download;     // what the page's next document turned out to be: it is not one
   NSURL *withHeaders;          // the app's load asks for this with headers of its own, which go to no other site
   NSURL *thereWith;            // the same of the page there: WebKit's reload sends them again, a page's own does not
@@ -921,7 +921,7 @@ typedef void (^Answer)(NSString *answer);
   WKContentRuleList *rules;
   NSArray<NSString *> *handled;  // http, https: whose requests come to WebTasks
   NSString *mark;              // its requests carry (nativeMark), and the name of the rules that see to it; nil: they do not
-  CFAbsoluteTime changedAt;
+  CFAbsoluteTime changedAt, nextLook;
   uint64_t lastHash, lookTurn, frames;
   long long contentWidth, contentHeight;
 }
@@ -1868,25 +1868,27 @@ static NSString *methodOf(id load) {
 // The page may look different: loaded, resized, a script ran in it, or its last picture differed from the one before.
 - (void)changed {
   changedAt = CFAbsoluteTimeGetCurrent();
-  timerArmed = NO;  // sooner than the look that was planned, which finds a newer turn and stops
   [self schedule];
 }
 
 static uint64_t turns;
 
-// Nothing in WebKit's API says that a page painted, so it is looked at: 60 times a second for 0.6 s after a change, 4
-// times a second for 5 s, then once a second.
+// New input may bring a slow poll forward, never postpone an earlier one. Trackpad events can
+// arrive faster than 60 Hz for the whole gesture, including its momentum.
 - (void)schedule {
-  if (destroyed || !shown || timerArmed) return;
-  timerArmed = YES;
-  double still = CFAbsoluteTimeGetCurrent() - changedAt;
+  if (destroyed || !shown || widthPx < 1 || heightPx < 1) return;
+  CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+  double still = now - changedAt;
+  double delay = still < 0.6 ? 1.0 / 60 : still < 5 ? 0.25 : 1;
+  if (nextLook && nextLook <= now + delay) return;
+  nextLook = now + delay;
   uint64_t turn = ++turns;
   lookTurn = turn;
   long long view = ident;
-  onMainAfter(still < 0.6 ? 1.0 / 60 : still < 5 ? 0.25 : 1, ^{
+  onMainAfter(delay, ^{
     SimWebView *v = views[@(view)];
     if (!v || v->lookTurn != turn) return;
-    v->timerArmed = NO;
+    v->nextLook = 0;
     [v snapshot];
   });
 }
@@ -1898,6 +1900,7 @@ static uint64_t turns;
     return;
   }
   snapshotting = YES;
+  [self schedule];  // Count from the start of the snapshot. WebKit and the bitmap copy take part of this interval.
   BOOL force = forceFrame;
   forceFrame = NO;
   int w = widthPx, h = heightPx;
