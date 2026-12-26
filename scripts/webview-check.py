@@ -539,11 +539,29 @@ def input(out, port):
         w, h, before = shot("input-before")
         top, d = max(int(b) for b in re.findall(r"\[\d+,\d+,\d+,(\d+)\]", say("nodes"))), int(re.search(r"(\d+)\] *\"", say("nodes"))[1])
         x, button, field, secret, items = 170 * d, top + 40 * d, top + 100 * d, top + 160 * d, top + 250 * d  # WebViewActivity.INPUT
+        host = json.loads(say(f"ui at {x} {button}"))["node"]
+        ids = json.loads(say(f"ui hits {x} {button} -1 -1 {x} {field}"))["ids"]
+        check("a group of points resolves to the same host as ui at, with no view outside the window",
+              ids == [host["id"], None, host["id"]], ids)
+        page = json.loads(say(f"ui web {host['id']} frame"))
+        controls = page.get("items", [])
+        tap = next((i for i in controls if i.get("text") == "tap" and i.get("clickable")), None)
+        check("the WebView under the button owns the live page and its tap point",
+              host.get("webView") and tap and tap["box"][0] < 170 < tap["box"][2] and tap["box"][1] < 40 < tap["box"][3])
+        check("the inner scroll area is exposed, but no field at the password input",
+              any(i.get("scrollable") for i in controls) and not any(
+                  i.get("field") and i["box"][1] < 160 < i["box"][3] for i in controls))
         check("tap: the page's button is clicked, with no keyboard", do(f"tap {x} {button}")[0] == 1 and say("keyboard").endswith("hidden"), say("keyboard"))
         do(f"tap {x} {field}")
         check("tap: on a field, the keyboard comes", "showing" in say("keyboard"), say("keyboard"))
         got = do("type Hello, W0rld \u00e9!")
         check("type: the text is in the field", got[1] == "Hello, W0rld \u00e9!", got)
+        reply = say(f"ui web {host['id']}")
+        typed = json.loads(reply)
+        check("a second observation keeps the page and button identities and reports focus without the typed value",
+              typed.get("page") == page.get("page") and tap and "W0rld" not in reply
+              and any(i["id"] == tap["id"] and i["text"] == "tap" for i in typed.get("items", []))
+              and any(i.get("field") and i.get("focused") for i in typed.get("items", [])))
         got = do("key DEL 2", "key MOVE_HOME", "key A 1 shift")
         check("key: DEL, MOVE_HOME and a letter do in the field what they do on a device", got[1] == "AHello, W0rld ", got)
         do("key A 1 ctrl", "key C 1 ctrl")

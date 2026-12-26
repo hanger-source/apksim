@@ -30,6 +30,8 @@ Every answer is one line. An answer that starts with `error:` is a message, anyt
 | `ui rev` | `{"rev":N}`: the revision of what is on screen. Cheap, answered without the app's main thread |
 | `ui tree [all] [since=REV] [FILE]` | The tree. `since=REV`: `{"rev":REV,"unchanged":true}` when nothing changed since that revision. `all`: the views of windows that are not shown too. `FILE`: the tree goes into FILE (written beside it and renamed, so a reader never sees half of one; a name without spaces) and the answer is `{"rev","nodes","bytes","file"}` |
 | `ui at X Y` | The node at a screen point, its path from the window, and the other nodes under the point |
+| `ui hits X Y [X Y ...]` | `{"rev":N,"ids":[...]}` for 1 to 512 screen points in one snapshot. Each id is the frontmost node as in `ui at`, or null |
+| `ui web vID [frame]` | The visible content of a displayed [WebView](#webviews) in its own viewport |
 | `ui node ID` | Everything about one node: a view (`v12`), a Compose layout node (`c345`), or what the tree has of a node a view publishes (`v12:7`) |
 | `ui find SELECTOR [limit=N]` | The accessibility nodes that meet every `KEY=VALUE` (`text`, `textContains`, `desc`, `resId`/`testTag`, `role`, `clickable`, `enabled`, `field`, `visible`): `{"count","nodes"}`, each with the id `nodes tree ids` gives it, bounds, role and actions (docs/internals/control-commands.md) |
 | `wait until SELECTOR [present\|absent] [timeout=MS]` | Waits in the instance until a node that meets the selector is there (or gone, with `absent`), checked after each frame, up to 60000 ms (default 5000): `ok MS` and the nodes, or `error: timed out after MS:` and the closest node, or what is still there (docs/internals/control-commands.md) |
@@ -421,6 +423,25 @@ each with its path. Windows are tried top to bottom; a window with nothing at th
 one below answer. Front to back means: higher `z` first, then the later child. Nodes that are not shown or not
 placed do not count, and a view group that draws nothing and takes no click (a full-size container laid over the
 content) is passed over when something else is under the point. `"id":null` when nothing is there.
+
+## WebViews
+
+A node with `webView:true` is an Android WebView, including subclasses. Use its view id with `ui web v12`.
+The answer gives a `page` identity, `width` and `height` in CSS pixels, whether the document is `scrollable`,
+and `items`. An item has a document-local `id`, `role`, `text` and visible `box` (left, top, right, bottom).
+It can also have a `parent`, a visible `caption` distinct from its accessible name, and state such as
+`clickable`, `field`, `focused`, `checked`, `selected`, `enabled` or `scrollable`.
+The page identity changes when the view replaces its page or loads another document. Do not reuse item ids across pages.
+
+Map viewport coordinates through the whole view's bounds, clip to the visible area, then check the
+screen points with `ui hits`. WebKit checks its own layers. An Android window can still be in front.
+The optional `frame` waits for the next WebKit picture to reach Android before answering.
+It does not freeze the page or return a screenshot. Use the usual screen commands for pixels.
+
+`status` is `ready`, `loading` or `partial` (bounded traversal, up to 400 items).
+An absent or replaced view (`gone`), a view with no displayed page (`unavailable`) or a two-second
+`timeout` has no items. Only the main document is inspected. Subframes, password inputs, editor
+contents, input values and text drawn into a canvas are outside this read.
 
 ## Recomposition counts
 

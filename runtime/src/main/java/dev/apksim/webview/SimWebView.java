@@ -1445,6 +1445,16 @@ final class SimWebView {
     return webView == v;
   }
 
+  /** The page that draws this view, never the one arriving in the background. Main thread. */
+  long displayedPage() {
+    return attached && shown && !paused && page != null && webView.isShown()
+        && webView.hasWindowFocus() ? page.id() : 0;
+  }
+
+  long document() {
+    return documents;
+  }
+
   /** For how long the page has owed an answer to something sent to it, in nanoseconds; 0: it owes none. */
   long owes() {
     return answers.isEmpty() ? 0 : System.nanoTime() - answers.values().iterator().next().at();

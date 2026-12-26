@@ -472,6 +472,10 @@ holds that an app without a view that answers null is not told. *Not done*: `apk
 class's simple name, so a Compose node without a role is `View`) and, when it has any, `actions="click,long-click,set-text,scroll"`
 (from its accessibility actions; any scroll direction is `scroll`), after the attributes it had (none renamed: readers
 that list the keys they know, as `mcp.py` did, add these two).
+`ui hits X Y [X Y ...]` uses the same hit test as `ui at` for a batch of points, taking one snapshot.
+`ui web vID [frame]` reads the visible document of a WebView by its Android view id. Both are read-only
+and answered on the control connection. See [UI inspection](../ui-inspection.md#webviews) for the replies.
+
 `ui find SELECTOR [limit=N]` (`Selector`, issue 836): the accessibility nodes of the windows `nodes` reads that meet every
 `KEY=VALUE` word, as `{"count":N,"nodes":[...]}`, the first N (20) in `nodes` order, each with its `ui tree` id (as
 `nodes tree ids`), `bounds`, `text`/`desc`/`hint`/`resId`/`testTag` when set, `role`, `actions`, `clickable`, `enabled`,

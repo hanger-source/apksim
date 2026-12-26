@@ -72,6 +72,19 @@ open width (HorizontalScrollView) is laid out for the display's width.
 A picture has at most 16384 pixels a side and 16 million in all (HWUI throws for a bitmap over 100 MB): a longer page has
 its full height in the layout and is drawn from the top as far as that, which stderr says once.
 
+## Inspecting a displayed page
+
+`ui web` resolves the Android view on the main thread. `Mac.inspect` checks the displayed page id and
+document generation both before the request and when the answer arrives. The fixed `inspect.js` runs in
+the isolated watch world, where a WeakMap gives elements and text nodes ids without modifying the document.
+It tests a point against WebKit's layers and returns viewport boxes to the [inspector](../ui-inspection.md#webviews).
+It neither requests a gesture nor calls the app's JavaScript interfaces.
+
+A structure read alone takes no picture. With `frame`, the answer waits for a snapshot started after
+the read. The frame swap and the answer go to the same Android queue in that order. An unchanged
+picture needs no swap. A resize or a hidden page invalidates the pending picture. Only the control
+connection waits, and its deadline releases the evaluation even if the view disappears.
+
 ## Input
 What a view gets as a MotionEvent or KeyEvent goes to the page, so control commands, the window, Espresso, UiAutomator and
 `adb shell input` all take one way. Chromium's behaviour was read from its source (GestureDetector, AwScrollOffsetManager,

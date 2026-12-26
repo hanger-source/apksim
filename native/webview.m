@@ -914,6 +914,7 @@ typedef void (^Answer)(NSString *answer);
   int openWidth;    // pixels to lay the page out for where the view's width is the page's own; 0: the view's
   BOOL openHeight;  // the view's height is the page's own
   BOOL shown, snapshotting, frameOut, forceFrame;
+  NSMutableArray<Ev *> *afterSnapshot;  // inspector reads waiting for a picture taken after the read
   NSURLResponse *download;     // what the page's next document turned out to be: it is not one
   NSURL *withHeaders;          // the app's load asks for this with headers of its own, which go to no other site
   NSURL *thereWith;            // the same of the page there: WebKit's reload sends them again, a page's own does not
@@ -1901,6 +1902,8 @@ static uint64_t turns;
   }
   snapshotting = YES;
   [self schedule];  // Count from the start of the snapshot. WebKit and the bitmap copy take part of this interval.
+  NSArray<Ev *> *waitingForPicture = afterSnapshot;
+  afterSnapshot = nil;
   BOOL force = forceFrame;
   forceFrame = NO;
   int w = widthPx, h = heightPx;
@@ -1910,17 +1913,23 @@ static uint64_t turns;
     if (!v) return;
     v->snapshotting = NO;
     CGImageRef cg = image ? [image CGImageForProposedRect:NULL context:nil hints:nil] : NULL;
-    if (cg && w == v->widthPx && h == v->heightPx) [v picture:cg width:w height:h force:force input:input];
-    else if (force) v->forceFrame = YES;
+    BOOL ready = cg && w == v->widthPx && h == v->heightPx && [v picture:cg width:w height:h force:force input:input];
+    if (!ready && force) v->forceFrame = YES;
+    // Mac.events posts the bitmap swap and then these answers to Android's main thread, in order.
+    for (Ev *answer in waitingForPicture) {
+      if (!ready || !v->shown) answer.strs = @[@""];
+      push(answer);
+    }
+    if (v->afterSnapshot.count && !v->frameOut) [v snapshot];
     [v schedule];
   }];
 }
 
-- (void)picture:(CGImageRef)image width:(int)w height:(int)h force:(BOOL)force input:(long long)input {
+- (BOOL)picture:(CGImageRef)image width:(int)w height:(int)h force:(BOOL)force input:(long long)input {
   size_t n = (size_t)w * h * 4;
   // Mapped, not malloc'ed: a phone-sized page is ~6 MB, and malloc keeps freed blocks of that size dirty.
   uint8_t *px = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
-  if (px == MAP_FAILED) return;
+  if (px == MAP_FAILED) return NO;
   CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
   CGContextRef ctx = CGBitmapContextCreate(px, w, h, 8, (size_t)w * 4, cs, (CGBitmapInfo)kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
   CGColorSpaceRelease(cs);
@@ -1935,7 +1944,7 @@ static uint64_t turns;
     munmap(px, n);
     if (ctx && input != inputShown) emit(EV_SAME, ident, input, 0, 0, nil);
     inputShown = input;
-    return;
+    return ctx != NULL;
   }
   inputShown = input;
   BOOL differs = hash != lastHash;
@@ -1956,9 +1965,11 @@ static uint64_t turns;
     SimWebView *v = views[@(view)];
     if (v && v->frames == frame) emit(EV_STILL, view, 0, 0, 0, nil);
   });
-  if (!differs) return;
-  changedAt = CFAbsoluteTimeGetCurrent();
-  [self measure];  // a script may have made the page longer
+  if (differs) {
+    changedAt = CFAbsoluteTimeGetCurrent();
+    [self measure];  // a script may have made the page longer
+  }
+  return YES;
 }
 
 @end
@@ -2289,7 +2300,10 @@ JNIEXPORT void JNICALL Java_dev_apksim_webview_Mac_nativeFree(JNIEnv *env, jclas
 JNIEXPORT void JNICALL Java_dev_apksim_webview_Mac_nativeFrameDone(JNIEnv *env, jclass c, jlong ident) {
   onMain(^{
     SimWebView *v = views[@(ident)];
-    if (v) v->frameOut = NO;
+    if (v) {
+      v->frameOut = NO;
+      if (v->afterSnapshot.count) [v snapshot];
+    }
   });
 }
 
@@ -2347,6 +2361,13 @@ JNIEXPORT void JNICALL Java_dev_apksim_webview_Mac_nativeResize(JNIEnv *env, jcl
 JNIEXPORT void JNICALL Java_dev_apksim_webview_Mac_nativeShown(JNIEnv *env, jclass c, jlong ident, jboolean shown) {
   with(ident, ^(SimWebView *v) {
     v->shown = shown;
+    if (!shown) {
+      for (Ev *answer in v->afterSnapshot) {
+        answer.strs = @[@""];
+        push(answer);
+      }
+      v->afterSnapshot = nil;
+    }
     v->forceFrame = YES;
     [v changed];
   });
@@ -2681,6 +2702,34 @@ JNIEXPORT void JNICALL Java_dev_apksim_webview_Mac_nativeAnswer(JNIEnv *env, jcl
 // ---------------------------------------------------------------- input
 
 static NSString *answerOf(id result) { return [result isKindOfClass:[NSString class]] ? result : @""; }
+
+// A fixed observer in the watch world, with no gesture, input or page callbacks.
+// Only a caller pairing the read with an image asks WebKit for a fresh picture.
+JNIEXPORT void JNICALL Java_dev_apksim_webview_Mac_nativeInspect(JNIEnv *env, jclass c, jlong ident, jstring jscript, jlong callback, jboolean frame) {
+  NSString *script = str(env, jscript);
+  with(ident, ^(SimWebView *v) {
+    evaluate(v->web, script, WKContentWorld.defaultClientWorld, ^(id result, NSError *error) {
+      SimWebView *current = views[@(ident)];
+      NSString *json = error || !current || !current->shown ? @"" : answerOf(result);
+      if (!frame || !json.length) {
+        emit(EV_EVAL, ident, callback, 0, 0, @[json]);
+        return;
+      }
+      if (current->afterSnapshot.count >= 8 || current->widthPx < 1 || current->heightPx < 1) {
+        emit(EV_EVAL, ident, callback, 0, 0, @[@""]);
+        return;
+      }
+      Ev *answer = [Ev new];
+      answer->type = EV_EVAL;
+      answer->view = ident;
+      answer->n[0] = callback;
+      answer.strs = @[json];
+      if (!current->afterSnapshot) current->afterSnapshot = [NSMutableArray array];
+      [current->afterSnapshot addObject:answer];
+      [current snapshot];
+    });
+  });
+}
 
 JNIEXPORT void JNICALL Java_dev_apksim_webview_Mac_nativeCall(JNIEnv *env, jclass c, jlong ident, jlong token, jstring jscript, jboolean watch, jboolean touch) {
   NSString *script = str(env, jscript);

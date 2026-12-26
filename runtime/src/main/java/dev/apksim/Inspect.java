@@ -5,6 +5,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -20,6 +21,8 @@ import java.util.concurrent.atomic.AtomicLong;
  * ui tree [all] [since=REV] [FILE]   windows, views and Compose layout nodes as one JSON tree
  * ui node ID                   everything about one node (v12 a view, c345 a Compose layout node)
  * ui at X Y                    the deepest node at a screen point, with its ancestors
+ * ui hits X Y [X Y ...]        frontmost node ids at up to 512 points in the same snapshot
+ * ui web vID [frame]           visible content of this WebView, hit-tested in WebKit
  * ui names on|off              Compose's composable names and call sites (source information)
  * ui recompositions on|off|reset   how often each composable composed and was skipped
  * ui attributes on|off         record the XML attributes of views inflated from now on
@@ -207,14 +210,49 @@ final class Inspect {
 
   // ---------------------------------------------------------------------------------------------- commands
 
+  // Only the connection thread waits. A new activity can have the same size and class as
+  // the one it replaced, so resolve the requested view on Android and recheck it on return.
+  private static String web(int id, boolean frame) throws InterruptedException {
+    CompletableFuture<String> reply = new CompletableFuture<>();
+    new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+      if (reply.isDone()) return;
+      try {
+        View view = InspectTree.findView(AccessibleWindows.reported(Host.rootViews()), id);
+        if (!(view instanceof android.webkit.WebView) || !view.isShown()) {
+          reply.complete("{\"status\":\"gone\"}");
+          return;
+        }
+        dev.apksim.webview.Mac.inspect(view, frame, reply);
+      } catch (RuntimeException | LinkageError e) {
+        reply.completeExceptionally(e);
+      }
+    });
+    Host.wake();
+    try {
+      return reply.get(2, TimeUnit.SECONDS);
+    } catch (java.util.concurrent.TimeoutException e) {
+      return "{\"status\":\"timeout\"}";
+    } catch (java.util.concurrent.ExecutionException e) {
+      return Answers.failed("error: WebView inspection failed: " + e.getCause().getClass().getSimpleName());
+    } finally {
+      reply.cancel(false);
+    }
+  }
+
   /**
    * A `ui` command from a control connection's own thread: answered here when it needs the main thread for a capture
-   * at most (`rev`, `tree`, `at`); null for the rest, which run in Host's loop like any command.
+   * at most (`rev`, `tree`, `at`, `hits`) or waits for a WebView. The rest run in Host's loop as usual.
    */
   static String fromControl(String[] a) {
     String op = a.length > 1 ? a[1] : "";
     try {
       switch (op) {
+        case "web" -> {
+          if ((a.length != 3 && !(a.length == 4 && a[3].equals("frame"))) || !a[2].matches("v[0-9]+"))
+            return Answers.failed("error: usage: ui web vID [frame]");
+          if (TestActivities.testRun()) return Answers.failed(NOT_IN_TEST_RUNS);
+          return web(Integer.parseInt(a[2].substring(1)), a.length == 4);
+        }
         case "rev" -> {
           return "{\"rev\":" + rev() + "}";
         }
@@ -225,6 +263,14 @@ final class Inspect {
           if (TestActivities.testRun()) return Answers.failed(NOT_IN_TEST_RUNS);
           InspectTree.Snapshot s = current(t.all);
           return t.reply(s, json(s, t.since));
+        }
+        case "hits" -> {
+          if (a.length < 4 || a.length > 1026 || a.length % 2 != 0)
+            return Answers.failed("error: usage: ui hits X Y [X Y ...] (1 to 512 points)");
+          if (TestActivities.testRun()) return Answers.failed(NOT_IN_TEST_RUNS);
+          int[] points = new int[a.length - 2];
+          for (int i = 0; i < points.length; i++) points[i] = Integer.parseInt(a[i + 2]);
+          return InspectTree.hits(current(false), points);
         }
         case "at" -> {
           if (a.length < 4) return Answers.failed("error: usage: ui at X Y");

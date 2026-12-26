@@ -35,7 +35,7 @@ final class InspectTree {
       DISABLED = 1 << 5, SELECTED = 1 << 6, A11Y = 1 << 7, UNPLACED = 1 << 8, INTEROP = 1 << 9, PASSWORD = 1 << 10,
       WINDOW_FOCUS = 1 << 11, REPORTED = 1 << 12, A11Y_HOST = 1 << 13, DETACHED = 1 << 14,
       /** A view group that draws nothing itself and takes no click: the hit test looks through it. */
-      BARE = 1 << 15;
+      BARE = 1 << 15, WEB_VIEW = 1 << 16;
 
   static final byte WINDOW = 0, VIEW = 1, COMPOSE = 2, VIRTUAL = 3;
 
@@ -227,8 +227,16 @@ final class InspectTree {
     n.visibility = v.getVisibility();
     a11y &= n.visibility == View.VISIBLE;
     int f = a11y ? A11Y : 0;
+    if (v instanceof android.webkit.WebView) f |= WEB_VIEW;
     if (v.isClickable()) f |= CLICKABLE;
-    else if (v instanceof ViewGroup && v.willNotDraw() && !v.isLongClickable() && v.getBackground() == null) f |= BARE;
+    else if (v instanceof ViewGroup && !v.isLongClickable() && !v.isContextClickable()
+        && !v.hasOnClickListeners() && v.getTouchDelegate() == null && v.getForeground() == null) {
+      // Removing a sheet can leave its empty full-size FrameLayout in front of the page.
+      // A transparent ColorDrawable on that container covers no part of the page.
+      Drawable bg = v.getBackground();
+      if ((v.willNotDraw() || v.getClass() == android.widget.FrameLayout.class)
+          && (bg == null || bg instanceof ColorDrawable color && color.getAlpha() == 0)) f |= BARE;
+    }
     if (v.isLongClickable()) f |= LONG_CLICKABLE;
     if (v.hasOnClickListeners()) f |= ON_CLICK;
     if (v.isFocusable()) f |= FOCUSABLE;
@@ -391,6 +399,7 @@ final class InspectTree {
       if ((f & DISABLED) != 0) j.kv("enabled", false);
       if ((f & SELECTED) != 0) j.kv("selected", true);
       if ((f & PASSWORD) != 0) j.kv("password", true);
+      if ((f & WEB_VIEW) != 0) j.kv("webView", true);
       if ((f & INTEROP) != 0) j.kv("interop", true);
       if (n.text != null) j.kv("text", n.text);
       if (n.hint != null) j.kv("hint", n.hint);
@@ -421,7 +430,7 @@ final class InspectTree {
   // ---------------------------------------------------------------------------------------------- hit test
 
   /** The deepest nodes of a snapshot at a screen point, the one drawn on top first; each with its ancestors' ids. */
-  static String hit(Snapshot s, int x, int y, int limit) {
+  private static ArrayList<N[]> pathsAt(Snapshot s, int x, int y, int limit) {
     ArrayList<N[]> hits = new ArrayList<>();
     ArrayList<N> path = new ArrayList<>();
     for (int i = s.windows.size() - 1; i >= 0; i--) {
@@ -434,9 +443,7 @@ final class InspectTree {
       // A window that takes the point hides the ones under it; one with nothing there (a popup's empty margin) does not.
       if (hits.size() > before) break;
     }
-    JsonOut j = new JsonOut(1024);
-    j.obj().kv("rev", s.rev).ints("point", x, y);
-    if (hits.isEmpty()) return j.key("id").str(null).endObj().toString();
+    if (hits.isEmpty()) return hits;
     // The frontmost node there, looking through groups that draw nothing and take no click (a full-screen container
     // laid over the content, as Compose's holder of AndroidViews is, would otherwise answer for everything under it).
     int pick = 0;
@@ -447,8 +454,28 @@ final class InspectTree {
         break;
       }
     }
-    N[] top = hits.remove(pick);
-    hits.add(0, top);
+    if (pick != 0) hits.add(0, hits.remove(pick));
+    return hits;
+  }
+
+  /** Resolve all points against a single snapshot, with the same order as ui at. */
+  static String hits(Snapshot s, int[] points) {
+    JsonOut j = new JsonOut(1024);
+    j.obj().kv("rev", s.rev).key("ids").arr();
+    for (int i = 0; i < points.length; i += 2) {
+      var hits = pathsAt(s, points[i], points[i + 1], 16);
+      N[] top = hits.isEmpty() ? null : hits.get(0);
+      j.str(top == null ? null : top[top.length - 1].key());
+    }
+    return j.endArr().endObj().toString();
+  }
+
+  static String hit(Snapshot s, int x, int y, int limit) {
+    ArrayList<N[]> hits = pathsAt(s, x, y, limit);
+    JsonOut j = new JsonOut(1024);
+    j.obj().kv("rev", s.rev).ints("point", x, y);
+    if (hits.isEmpty()) return j.key("id").str(null).endObj().toString();
+    N[] top = hits.get(0);
     j.kv("id", top[top.length - 1].key());
     j.key("path").arr();
     for (N p : top) j.str(p.key());

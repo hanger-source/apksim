@@ -19,6 +19,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -305,6 +306,41 @@ public final class Mac {
   /** A script page `id` has not answered yet. */
   private record Evaluation(long id, ValueCallback<String> callback) {}
 
+  /** Isolated-world read for the inspector. Do not run page code or count this as input. */
+  public static void inspect(View view, boolean frame, CompletableFuture<String> reply) {
+    SimWebView v = of(view);
+    long id = v == null ? 0 : v.displayedPage();
+    if (id == 0) {
+      reply.complete("{\"status\":\"unavailable\"}");
+      return;
+    }
+    long document = v.document(), key = next();
+    Evaluation ev = new Evaluation(id, result -> {
+      if (reply.isDone()) return;
+      try {
+        if (v.displayedPage() != id || v.document() != document) reply.complete("{\"status\":\"gone\"}");
+        else if (result == null || !result.startsWith("{")) reply.complete("{\"status\":\"unavailable\"}");
+        else reply.complete("{\"page\":\"" + id + "." + document + "\"," + result.substring(1));
+      } catch (RuntimeException e) {
+        reply.completeExceptionally(e);
+      }
+    });
+    evaluations.put(key, ev);
+    reply.whenComplete((r, error) -> evaluations.remove(key, ev));
+    nativeInspect(id, Inspector.SCRIPT, key, frame);
+  }
+
+  private static final class Inspector {
+    static final String SCRIPT;
+    static {
+      try (var in = Mac.class.getResourceAsStream("inspect.js")) {
+        SCRIPT = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+      } catch (java.io.IOException e) {
+        throw new ExceptionInInitializerError(e);
+      }
+    }
+  }
+
   static void evaluate(long id, String script, ValueCallback<String> callback) {
     long key = 0;
     if (callback != null) evaluations.put(key = ids.getAndIncrement(), new Evaluation(id, callback));
@@ -463,6 +499,7 @@ public final class Mac {
   static native void nativeDecide(long id, long decision, boolean allow);
 
   private static native void nativeEvaluate(long id, String script, long callback);
+  private static native void nativeInspect(long id, String script, long callback, boolean frame);
 
   // Input. Each of these is done once the one before it has been, and answered with EV_INPUT and its token.
 
