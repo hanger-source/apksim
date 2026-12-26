@@ -507,7 +507,13 @@ beside a spinning ProgressBar, a node after 1.5 s and a label going away (`apksi
 erase with each slot's `<slot>.device/` (its /sdcard and Settings values, `SlotDevice`).
 `scripts/ctl.py list` / `ctl.py [@PID|@PORT|@APKNAME] CMD [ARGS] [';' CMD...]` finds running instances by themselves
 (each writes `work/tmp/<pid>/control.port`, and `launch.info` with APK, device and launch owner); `--control auto` takes a free port.
-`ctl.py` (for a chain of commands) and `drive.py` print the length instead of the text of `type`, `type64`, `autofill fill`,
+`edit64 EDITOR replace|insert BASE64` commits a single line of UTF-8 through the input connection identified by
+`ui tree`'s `editor`. Replace selects all first. A WebView answers that selection asynchronously, so the command
+waits at the front of the queue for up to two seconds and checks the same editor again before committing.
+A missing or changed connection, password or unresolved focus, or a pending gesture prevents the commit.
+`ok` means the editor accepted the text. Observe the page for the resulting state.
+
+`ctl.py` (for a chain of commands) and `drive.py` print the length instead of the text of `type`, `type64`, `edit64`, `autofill fill`,
 `devpush` (not its package), the last word (the extras) of `system deliver|result|bind|broadcast`, a `key` that types, `clipboard set` and `auth`: the instance's
 own log line (`CommandLog`) hides the same ones. A `key` that types (`CommandLog.typingKey`: letters, digits, symbols, Space, the number pad,
 Shift and Alt; the flight recorder's rule for a password field too) is `key (1 characters)`, its modifiers left out, since a password also comes a key at a

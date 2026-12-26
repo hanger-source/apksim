@@ -81,6 +81,7 @@ final class InspectTree {
     int width, height;
     float density;
     String activity;
+    String editor;
     final ArrayList<N> windows = new ArrayList<>();
     int nodes, composeNodes;
     /** Whether windows that are not shown have their views too. */
@@ -212,6 +213,7 @@ final class InspectTree {
       if (w.visibility == View.VISIBLE || c.snap.all) w.add(view(root, c, true));
       c.snap.windows.add(w);
     }
+    c.snap.editor = InputEditor.current(roots);
   }
 
   /**
@@ -348,6 +350,7 @@ final class InspectTree {
     j.kv("rev", s.rev).kv("frame", s.frame);
     j.key("display").obj().kv("width", s.width).kv("height", s.height).kv("density", s.density).endObj();
     if (s.activity != null) j.kv("activity", s.activity);
+    if (s.editor != null) j.kv("editor", s.editor);
     j.kv("nodes", s.nodes);
     j.key("compose").obj().kv("names", s.names);
     if (s.namesReason != null) j.kv("namesNote", s.namesReason);

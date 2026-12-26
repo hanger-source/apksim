@@ -401,7 +401,18 @@ public class Host {
           if (heldQuery != null) break;
           // Logged so a scripted session can be followed afterwards. Not each move of a drag (a browser sends one per
           // frame) or the redraws a stream asks for, and not what is typed (CommandLog).
-          if (!(cmd.args[0].equals("touch") && cmd.args.length > 1 && cmd.args[1].equals("move")) && !cmd.args[0].equals("redraw") && !cmd.args[0].equals("vsync")) System.err.printf("[apksim] control %tT %s%n", System.currentTimeMillis(), CommandLog.shown(cmd.args));
+          if (editing == null && !(cmd.args[0].equals("touch") && cmd.args.length > 1 && cmd.args[1].equals("move"))
+              && !cmd.args[0].equals("redraw") && !cmd.args[0].equals("vsync"))
+            System.err.printf("[apksim] control %tT %s%n", System.currentTimeMillis(), CommandLog.shown(cmd.args));
+          if (cmd.args[0].equals("edit64")) {
+            if (editing == null) editing = new InputEditor();
+            if (!editing.advance(cmd, !pendingScript.isEmpty() || drag != null || touchTarget != null)) {
+              heldQuery = cmd;
+              break;
+            }
+            editing = null;
+            continue;
+          }
           if (cmd.args[0].equals("settle")) {
             // Answered later, from the loop, once the UI is quiet (or it gives up).
             Settle next;
@@ -685,8 +696,9 @@ public class Host {
 
   // ---------------------------------------------------------------- settle: the idle signal for screenshots
 
-  /** A query waiting for a view's first accessibility tree (LateTrees), if any. Main thread only. */
+  /** A query waiting for a view's first accessibility tree, or a WebView's selection. Main thread only. */
   private Control.Pending heldQuery;
+  private InputEditor editing;
 
   /** The `settle` waiting for the UI to go quiet, if any. Main thread only. */
   private Settle settle;

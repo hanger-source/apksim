@@ -26,6 +26,9 @@ final class CommandLog {
       case "type64" -> {
         return "type64 (" + (a.length > 1 ? a[1].length() : 0) + " Base64 characters)";
       }
+      case "edit64" -> {
+        return "edit64 (" + (a.length == 4 ? a[3].length() : 0) + " Base64 characters)";
+      }
       case "key" -> {
         return a.length > 1 && types(a) ? "key (" + count(a) + " characters)" : all;
       }

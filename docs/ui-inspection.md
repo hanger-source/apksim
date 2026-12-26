@@ -75,6 +75,11 @@ every name has been read. Measured numbers are in [What it costs](#what-it-costs
 
 ## The tree
 
+When the focused window has an active, non-password input connection, `ui tree` also gives an
+`editor` handle, for example `"v17.2"`. The same view may serve several fields, even with the
+software keyboard hidden. The handle names the current connection, carries no text and can change
+without a change of view id. Use a fresh tree to check focus, not a cached revision.
+
 `ui tree` on the test app's `apksim://inspect` screen, launched with `--ui-inspect names,recompositions`, after two
 taps on its counter (a real answer is one line; here it is wrapped, and `"… N more"` stands for what was left out):
 

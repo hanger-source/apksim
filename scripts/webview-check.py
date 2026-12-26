@@ -556,6 +556,14 @@ def input(out, port):
         check("tap: on a field, the keyboard comes", "showing" in say("keyboard"), say("keyboard"))
         got = do("type Hello, W0rld \u00e9!")
         check("type: the text is in the field", got[1] == "Hello, W0rld \u00e9!", got)
+        editor = json.loads(say("ui tree")).get("editor")
+        def edit(value):
+            return f"edit64 {editor} replace " + base64.b64encode(value.encode()).decode()
+        original = got[1]
+        replaced = do(edit("南方"))[1]
+        got = do(edit(original))
+        check("the active editor replaces the whole value and survives changes to its text",
+              editor and replaced == "南方" and got[1] == original, (editor, replaced, got[1]))
         reply = say(f"ui web {host['id']}")
         typed = json.loads(reply)
         check("a second observation keeps the page and button identities and reports focus without the typed value",
@@ -571,6 +579,8 @@ def input(out, port):
         say("rec on input")
         do(f"tap {x} {field}", "type qwz")
         got = do(f"tap {x} {secret}", "type secr")
+        check("the password field has no editor handle and rejects the previous field's handle",
+              "editor" not in json.loads(say("ui tree")) and say(edit("stale")).startswith("error"))
         say(f"tap {x} {field}")
         got = do("key TAB", "type et7")
         chars = recorded(say, out / "input.apkrec")
