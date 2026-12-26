@@ -39,7 +39,7 @@ enum {                 // the same numbers in Mac.java
   EV_POLICY = 6,       // decision, GOES_ flags | url, method, scheme of the page or frame it was asked in: answered by nativeDecide
   EV_BRIDGE = 7,       // call | json
   EV_EVAL = 8,         // callback | json
-  EV_FRAME = 9,        // width, height, EV_INPUT's count when it was taken (pixels: BGRA premultiplied, freed by nativeFree)
+  EV_FRAME = 9,        // width, height, EV_INPUT's count when it was taken (BGRA premultiplied, valid until the next event)
   EV_SIZE = 10,        // content width, height (CSS px)
   EV_DIALOG = 11,      // | alert, confirm or prompt
   EV_CRASHED = 12,      // 1: no page could be made | why
@@ -70,8 +70,7 @@ enum { GOES_MAIN = 1, GOES_REDIRECT = 2, GOES_GESTURE = 4, GOES_HISTORY = 8, GOE
   int type;
   long long view;
   long long n[3];
-  void *pixels;
-  size_t pixelBytes;
+  NSData *picture;
 }
 @property(strong) NSArray<NSString *> *strs;
 @end
@@ -922,7 +921,8 @@ typedef void (^Answer)(NSString *answer);
   WKContentRuleList *rules;
   NSArray<NSString *> *handled;  // http, https: whose requests come to WebTasks
   NSString *mark;              // its requests carry (nativeMark), and the name of the rules that see to it; nil: they do not
-  CFAbsoluteTime changedAt, nextLook;
+  CFAbsoluteTime changedAt, lastLook, nextLook;
+  NSMutableData *canvasPixels;  // reused only once Android has copied the previous picture (frameOut)
   uint64_t lastHash, lookTurn, frames;
   long long contentWidth, contentHeight;
 }
@@ -1877,10 +1877,11 @@ static uint64_t turns;
 // New input may bring a slow poll forward, never postpone an earlier one. Trackpad events can
 // arrive faster than 60 Hz for the whole gesture, including its momentum.
 - (void)schedule {
-  if (destroyed || !shown || widthPx < 1 || heightPx < 1) return;
+  if (destroyed || !shown || snapshotting || frameOut || widthPx < 1 || heightPx < 1) return;
   CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
   double still = now - changedAt;
-  double delay = still < 0.6 ? 1.0 / 60 : still < 5 ? 0.25 : 1;
+  double interval = still < 0.6 ? 1.0 / 60 : still < 5 ? 0.25 : 1;
+  double delay = MAX(0, interval - MAX(0, now - lastLook));
   if (nextLook && nextLook <= now + delay) return;
   nextLook = now + delay;
   uint64_t turn = ++turns;
@@ -1895,13 +1896,14 @@ static uint64_t turns;
 }
 
 - (void)snapshot {
-  if (destroyed || !shown) return;
-  if (snapshotting || frameOut || widthPx < 1 || heightPx < 1) {
-    [self schedule];
-    return;
-  }
+  if (destroyed || !shown || snapshotting || frameOut || widthPx < 1 || heightPx < 1) return;
+  // Time from one start to the next. If the previous copy took a whole interval, resume as
+  // soon as Android acknowledges it instead of missing another tick while polling frameOut.
+  // An inspector may request a snapshot before the scheduled turn.
+  lookTurn = 0;
+  nextLook = 0;
+  lastLook = CFAbsoluteTimeGetCurrent();
   snapshotting = YES;
-  [self schedule];  // Count from the start of the snapshot. WebKit and the bitmap copy take part of this interval.
   NSArray<Ev *> *waitingForPicture = afterSnapshot;
   afterSnapshot = nil;
   BOOL force = forceFrame;
@@ -1928,20 +1930,41 @@ static uint64_t turns;
 - (BOOL)picture:(CGImageRef)image width:(int)w height:(int)h force:(BOOL)force input:(long long)input {
   size_t n = (size_t)w * h * 4;
   // Mapped, not malloc'ed: a phone-sized page is ~6 MB, and malloc keeps freed blocks of that size dirty.
-  uint8_t *px = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
-  if (px == MAP_FAILED) return NO;
+  NSMutableData *data = canvasPixels;
+  if (data.length != n) {
+    void *bytes = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (bytes == MAP_FAILED) return NO;
+    data = [[NSMutableData alloc] initWithBytesNoCopy:bytes length:n deallocator:^(void *p, NSUInteger size) { munmap(p, size); }];
+  }
+  uint8_t *px = data.mutableBytes;
   CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
   CGContextRef ctx = CGBitmapContextCreate(px, w, h, 8, (size_t)w * 4, cs, (CGBitmapInfo)kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
   CGColorSpaceRelease(cs);
   uint64_t hash = 1469598103934665603ULL ^ ((uint64_t)w << 32 | (uint32_t)h);
   if (ctx) {
+    CGContextSetBlendMode(ctx, kCGBlendModeCopy);  // a transparent pixel must replace the previous one too
     CGContextDrawImage(ctx, CGRectMake(0, 0, w, h), image);
     CGContextRelease(ctx);
     const uint64_t *q = (const uint64_t *)px;
-    for (size_t i = 0; i < n / 8; i++) hash = (hash ^ q[i]) * 1099511628211ULL;
+    // Independent lanes let the CPU overlap the multiplies. Include the last pixel of an odd-sized view.
+    const uint64_t prime = 1099511628211ULL;
+    uint64_t a = hash, b = hash, c = hash, d = hash;
+    size_t words = n / 8, i = 0;
+    for (; i + 4 <= words; i += 4) {
+      a = (a ^ q[i]) * prime;
+      b = (b ^ q[i + 1]) * prime;
+      c = (c ^ q[i + 2]) * prime;
+      d = (d ^ q[i + 3]) * prime;
+    }
+    hash = ((a << 13 | a >> 51) ^ b) * prime;
+    hash = ((hash << 13 | hash >> 51) ^ c) * prime;
+    hash = ((hash << 13 | hash >> 51) ^ d) * prime;
+    for (; i < words; i++) hash = (hash ^ q[i]) * prime;
+    if (n & 4) hash = (hash ^ ((const uint32_t *)px)[n / 4 - 1]) * prime;
   }
+  // A hidden or still page keeps no transfer buffer. The event retains a frame already on its way.
+  canvasPixels = shown && ctx && (hash != lastHash || CFAbsoluteTimeGetCurrent() - changedAt < 0.6) ? data : nil;
   if (!ctx || (hash == lastHash && !force)) {
-    munmap(px, n);
     if (ctx && input != inputShown) emit(EV_SAME, ident, input, 0, 0, nil);
     inputShown = input;
     return ctx != NULL;
@@ -1956,14 +1979,16 @@ static uint64_t turns;
   e->n[0] = w;
   e->n[1] = h;
   e->n[2] = input;
-  e->pixels = px;
-  e->pixelBytes = n;
+  e->picture = data;
   push(e);
   uint64_t frame = ++frames;
   long long view = ident;
   onMainAfter(1, ^{
     SimWebView *v = views[@(view)];
-    if (v && v->frames == frame) emit(EV_STILL, view, 0, 0, 0, nil);
+    if (v && v->frames == frame) {
+      v->canvasPixels = nil;
+      emit(EV_STILL, view, 0, 0, 0, nil);
+    }
   });
   if (differs) {
     changedAt = CFAbsoluteTimeGetCurrent();
@@ -2263,15 +2288,19 @@ JNIEXPORT jboolean JNICALL Java_dev_apksim_webview_Mac_nativeOnlyItsOwn(JNIEnv *
 }
 
 JNIEXPORT jobjectArray JNICALL Java_dev_apksim_webview_Mac_nativeNextEvent(JNIEnv *env, jclass c) {
+  // Mac.events is the only consumer. Its synchronous Bitmap copy has finished when it
+  // asks for the next event. A page may have closed meanwhile, so hold the bytes here too.
+  static NSData *reading;
+  reading = nil;
   @autoreleasepool {
     [queueLock lock];
     while (queue.count == 0) [queueLock wait];
     Ev *e = queue.firstObject;
     [queue removeObjectAtIndex:0];
     [queueLock unlock];
-    jlong nums[7] = {e->type, e->view, e->n[0], e->n[1], e->n[2], (jlong)(intptr_t)e->pixels, (jlong)e->pixelBytes};
-    jlongArray jn = (*env)->NewLongArray(env, 7);
-    (*env)->SetLongArrayRegion(env, jn, 0, 7, nums);
+    jlong nums[5] = {e->type, e->view, e->n[0], e->n[1], e->n[2]};
+    jlongArray jn = (*env)->NewLongArray(env, 5);
+    (*env)->SetLongArrayRegion(env, jn, 0, 5, nums);
     NSArray<NSString *> *strs = e.strs ?: @[];
     jobjectArray js = (*env)->NewObjectArray(env, (jsize)strs.count, (*env)->FindClass(env, "java/lang/String"), NULL);
     for (NSUInteger i = 0; i < strs.count; i++) {
@@ -2286,14 +2315,11 @@ JNIEXPORT jobjectArray JNICALL Java_dev_apksim_webview_Mac_nativeNextEvent(JNIEn
     jobjectArray out = (*env)->NewObjectArray(env, 3, (*env)->FindClass(env, "java/lang/Object"), NULL);
     (*env)->SetObjectArrayElement(env, out, 0, jn);
     (*env)->SetObjectArrayElement(env, out, 1, js);
-    if (e->pixels) (*env)->SetObjectArrayElement(env, out, 2, (*env)->NewDirectByteBuffer(env, e->pixels, (jlong)e->pixelBytes));
+    reading = e->picture;
+    if (reading) (*env)->SetObjectArrayElement(env, out, 2,
+        (*env)->NewDirectByteBuffer(env, (void *)reading.bytes, (jlong)reading.length));
     return out;
   }
-}
-
-// A picture's pixels, once Java has copied them.
-JNIEXPORT void JNICALL Java_dev_apksim_webview_Mac_nativeFree(JNIEnv *env, jclass c, jlong address, jlong length) {
-  munmap((void *)(intptr_t)address, (size_t)length);
 }
 
 // The view may send its next picture.
@@ -2303,6 +2329,7 @@ JNIEXPORT void JNICALL Java_dev_apksim_webview_Mac_nativeFrameDone(JNIEnv *env, 
     if (v) {
       v->frameOut = NO;
       if (v->afterSnapshot.count) [v snapshot];
+      else [v schedule];
     }
   });
 }
@@ -2362,6 +2389,7 @@ JNIEXPORT void JNICALL Java_dev_apksim_webview_Mac_nativeShown(JNIEnv *env, jcla
   with(ident, ^(SimWebView *v) {
     v->shown = shown;
     if (!shown) {
+      v->canvasPixels = nil;
       for (Ev *answer in v->afterSnapshot) {
         answer.strs = @[@""];
         push(answer);

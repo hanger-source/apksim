@@ -399,11 +399,8 @@ public final class Mac {
       try {
         switch (type) {
           case EV_FRAME -> {
-            try {
-              if (v != null) v.picture(id, (int) n[2], (int) n[3], n[4], (ByteBuffer) e[2], () -> nativeFrameDone(id));
-            } finally {
-              nativeFree(n[5], n[6]);
-            }
+            // The bytes are borrowed until nativeNextEvent. Only the Bitmap crosses to the main thread.
+            if (v != null) v.picture(id, (int) n[2], (int) n[3], n[4], (ByteBuffer) e[2], () -> nativeFrameDone(id));
           }
           case EV_EVAL -> {
             Evaluation ev = evaluations.remove(key);
@@ -460,8 +457,6 @@ public final class Mac {
   private static native String[] nativeCookies(int ms);
 
   private static native Object[] nativeNextEvent();
-
-  private static native void nativeFree(long address, long length);
 
   private static native void nativeFrameDone(long id);
 

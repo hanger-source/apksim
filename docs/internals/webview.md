@@ -48,7 +48,8 @@ WebKit takes the page for hidden: `requestAnimationFrame` stopped after one fram
 a page as any other view. WebKit has no callback for "painted", so the page is looked at 60 times a second for 0.6 s after
 a change, 4 times a second for 5 s, then once a second. A change can bring a slow poll forward but cannot postpone
 one already due sooner. The next poll is timed from the start of a snapshot, with at most one snapshot in flight and
-one picture waiting for Android. Restarting the timer after each input left an inner scrolling element frozen for
+one picture waiting for Android. Completion (or Android's bitmap swap when a picture was sent) schedules
+the next look immediately if the interval has elapsed. Restarting the timer after each input left an inner scrolling element frozen for
 the whole trackpad gesture: 60 wheel events at 90 Hz moved it 120 CSS pixels with no intermediate pictures.
 A picture equal to the last is dropped. While a page loads or its
 picture is not drawn yet `Host.busy()` says so (`Host.drawingElsewhere`), so `settle` and `--snapshot` wait for it: from the app's
@@ -56,6 +57,12 @@ load on, or from the moment a page is let go where a link leads. The end of the 
 wait (`coming`), nor does an address that page was refused while it still loaded. In a view nobody sees only a load from memory
 counts, which always ends (an app may show the view in `onPageFinished`): one of a server may never do so (`served`). Shown while its
 page is on its way, it is waited for from then on.
+
+While the picture changes, WebKit's image is drawn into the same tightly packed BGRA mapping on each look.
+Copy blending replaces transparent pixels too. The queued event and the single event reader keep the mapping
+alive through the synchronous Bitmap copy even if the page closes. Android acknowledges the swap before
+the next write. A hidden or still page lets the mapping go. The comparison reads every pixel in one pass,
+mixing four words in parallel and including any last unpaired pixel.
 
 There are two bitmaps while a page changes, and the one not on screen goes after a second without a new picture (`EV_STILL`; a
 delayed message of the app's kept `settle` waiting a second longer after each touch).
