@@ -2,6 +2,7 @@ package dev.apksim.video;
 
 import android.graphics.Bitmap;
 import android.hardware.HardwareBuffer;
+import dev.apksim.NativeBitmaps;
 import java.lang.ref.WeakReference;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -112,13 +113,15 @@ public final class GraphicFrame {
     return new GraphicFrame(width, height, layers, format, usage, new Memory((int) size), false);
   }
 
-  /** A frame with a copy of [width] x [height] pixels in a Bitmap's byte order, from the buffer's start. */
-  public static GraphicFrame of(ByteBuffer bitmapPixels, int width, int height, long usage) {
-    Memory to = memory(width * height * 4);
-    ByteBuffer from = bitmapPixels.duplicate();
-    from.position(0).limit(to.bytes.capacity());
-    to.bytes.put(from).clear();
-    return new GraphicFrame(width, height, 1, RGBA_8888, usage, to, VideoToolbox.BITMAP_BGRA);
+  /** A producer fills every pixel, in Bitmap order, before giving this frame to the queue. */
+  static GraphicFrame writable(int width, int height, long usage) {
+    int bytes = Math.multiplyExact(Math.multiplyExact(width, height), 4);
+    return new GraphicFrame(width, height, 1, RGBA_8888, usage, memory(bytes), NativeBitmaps.bgra());
+  }
+
+  /** Borrowed only for the synchronous write or copy. Never handed to an app or kept after posting. */
+  public ByteBuffer producerPixels() {
+    return pixels.duplicate();
   }
 
   /** A frame with a copy of a Bitmap's pixels. */
@@ -128,7 +131,7 @@ public final class GraphicFrame {
     plain.copyPixelsToBuffer(to.bytes);
     to.bytes.clear();
     if (plain != b) plain.recycle();
-    return new GraphicFrame(b.getWidth(), b.getHeight(), 1, RGBA_8888, usage, to, VideoToolbox.BITMAP_BGRA);
+    return new GraphicFrame(b.getWidth(), b.getHeight(), 1, RGBA_8888, usage, to, NativeBitmaps.bgra());
   }
 
   /** This picture as RGB_565, which a reader of that format hands out. */
@@ -203,7 +206,7 @@ public final class GraphicFrame {
    */
   public synchronized ByteBuffer bitmapOrder() {
     if (pixels == null) throw new IllegalStateException("a graphics buffer that was let go");
-    if (bgra == VideoToolbox.BITMAP_BGRA || bytesPerPixel(format) != 4) {
+    if (bgra == NativeBitmaps.bgra() || bytesPerPixel(format) != 4) {
       memory.seen = true;
       return pixels.duplicate().order(ByteOrder.nativeOrder());
     }
@@ -256,7 +259,7 @@ public final class GraphicFrame {
   }
 
   private void copyTo(Bitmap b) {
-    if (b.getConfig() == Bitmap.Config.ARGB_8888 && bgra != VideoToolbox.BITMAP_BGRA) {
+    if (b.getConfig() == Bitmap.Config.ARGB_8888 && bgra != NativeBitmaps.bgra()) {
       Memory turned = memory(pixels.capacity());
       swap(pixels, turned.bytes);
       b.copyPixelsFromBuffer(turned.bytes);

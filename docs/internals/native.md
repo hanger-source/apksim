@@ -851,6 +851,9 @@ native code (issues 899 and 1010), which makes its context and draws into a view
 - *A window surface is a pbuffer* of the window's size. `eglSwapBuffers` reads it back (`glReadPixels`, the context's state left as it was), turns it over, queues it
   and takes the window's new size, if it has one. Surfaces and windows are counted, as a surface can be destroyed while another thread swaps it. The last user destroys the pbuffer (unless the display ended first): a swap that
   takes the window's new size after `eglDestroySurface` has put a new one there, which leaked, and destroyed the old one twice (EGL_BAD_SURFACE after a swap that succeeded).
+  A swap borrows a writable `GraphicFrame` from the consumer's pool. On a Mac with ES 3, it reads rows from the mapped GL pack buffer
+  straight into that frame in Bitmap order, folding any channel swap and opaque alpha into the copy. ES 2 and Mesa read into the frame
+  and turn it over in place. No staging buffer stays with the pbuffer. The swap returns its reference even on a failed read or a closed target.
 - *One picture per vsync*: a window holds the picture shown and one queued, and each of Host's vsyncs shows the queued one (`NativeWindows.latch`), as a device's BufferQueue does. A swap
   whose window still has one queued waits for that vsync (two frames at most, never on the main thread, not at swap interval 0; a test run shows each at once). Before, a swap slept to a
   frame clock of its own, and two pictures that fell between two of Host's frames were one shown and one lost. It costs up to a frame of latency.

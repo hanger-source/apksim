@@ -34,7 +34,9 @@ fake camera): an app's ImageReader, or a SurfaceTexture, shown by a view (`Video
   stride, format, layers, usage and the two halves of the frame ID. FlutterImageView
   reads the ID as individual integers to cache bitmap wrappers. Pixel storage stays
   local to the process.
-- *Frame memory*: `GraphicFrame` keeps the last three buffers let go for the next frames of their size, also those whose bytes an app was given
+- *Frame memory*: Native EGL fills a `GraphicFrame` before posting it. A reader or a SurfaceTexture without a view takes the frame
+  itself. A view or encoder still gets a Bitmap, and a software window's borrowed pixels still need a copy before unlocking.
+  `GraphicFrame` keeps the last three buffers let go for the next frames of their size, also those whose bytes an app was given
   (`Image.getPlanes`, `AHardwareBuffer_lock`): a closed Image's plane then shows a later frame, and on a device it is not to be read at all. Only a buffer
   nobody was given is ever freed; another one goes with the garbage collector, told to `NativeMemory`. Left to it each time, a 1280x720 RGBA reader
   read at 60 fps went from 170 MB to 3.1 GB and back; now it stays at 150-165 MB.

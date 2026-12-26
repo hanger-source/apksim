@@ -8,6 +8,7 @@ import android.view.SurfaceView;
 import android.view.TextureView;
 import android.view.View;
 import dev.apksim.video.EglWindow;
+import dev.apksim.video.GraphicFrame;
 import dev.apksim.video.PicturePool;
 import dev.apksim.video.InputSurface;
 import dev.apksim.video.ShadowSimSurfaceView;
@@ -174,6 +175,26 @@ final class NativeWindows {
     return view instanceof TextureView ? view.isOpaque() : t != null && t.opaque();
   }
 
+  /** Native EGL writes into the consumer's buffer. Each swap owns its frame, even with two surfaces on one window. */
+  static Object dequeue(Object window, int width, int height) {
+    SurfaceTarget target = ((Window) window).target;
+    return target == null || !target.open() ? null : target.dequeue(width, height);
+  }
+
+  static ByteBuffer pixels(Object frame) {
+    return ((GraphicFrame) frame).producerPixels();
+  }
+
+  /** Software windows lend their pixels. EGL returns its frame here even when readback failed (null pixels). */
+  static void post(Object window, ByteBuffer pixels, int width, int height, boolean wait, long time, Object owner) {
+    GraphicFrame frame = (GraphicFrame) owner;
+    try {
+      if (pixels != null) publish((Window) window, pixels, width, height, wait, time, frame);
+    } finally {
+      if (frame != null) frame.release();
+    }
+  }
+
   /**
    * A frame of [width] x [height] pixels in a Bitmap's byte order, top row first: shown by the view of the window's
    * Surface from Host's next vsync on. With [wait] it first waits for the display to take the frame before it, but in a
@@ -181,8 +202,7 @@ final class NativeWindows {
    * SurfaceTexture no view shows and an encoder have it, with [time] (nanoseconds, or InputSurface.NOW), on return: no
    * display takes those, so nothing waits for one, but for an encoder to have room.
    */
-  static void post(Object window, ByteBuffer pixels, int width, int height, boolean wait, long time) {
-    Window w = (Window) window;
+  private static void publish(Window w, ByteBuffer pixels, int width, int height, boolean wait, long time, GraphicFrame frame) {
     SurfaceTarget t = w.target;
     if (t == null || width <= 0 || height <= 0 || !t.open()) return;
     if (!t.keeps()) {
@@ -192,7 +212,8 @@ final class NativeWindows {
       }
       InputSurface input = InputSurface.of(t.texture());
       if (input == null) {
-        t.post(pixels, width, height, time);
+        if (frame != null) t.post(frame.retain(), time);
+        else t.post(pixels, width, height, time);
         return;
       }
       input.awaitRoom();

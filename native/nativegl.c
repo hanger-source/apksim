@@ -58,7 +58,7 @@ typedef struct {
 // ---------------------------------------------------------------- Java (dev.apksim.NativeWindows)
 static JavaVM *vm;
 static jclass helper;
-static jmethodID m_dir, m_open, m_size, m_format, m_covers, m_post, m_close, m_bgra, m_surface, m_java_windows, m_display_ended, m_id, m_shaders;
+static jmethodID m_dir, m_open, m_size, m_format, m_covers, m_dequeue, m_pixels, m_post, m_close, m_bgra, m_surface, m_java_windows, m_display_ended, m_id, m_shaders;
 
 static void media_init(JNIEnv *env);
 void nativegl_init(void *jenv) {
@@ -76,7 +76,9 @@ void nativegl_init(void *jenv) {
   m_size = !m_open ? NULL : (*env)->GetStaticMethodID(env, c, "size", "(Ljava/lang/Object;)J");
   m_format = !m_size ? NULL : (*env)->GetStaticMethodID(env, c, "format", "(Ljava/lang/Object;)I");
   m_covers = !m_format ? NULL : (*env)->GetStaticMethodID(env, c, "covers", "(Ljava/lang/Object;)Z");
-  m_post = !m_covers ? NULL : (*env)->GetStaticMethodID(env, c, "post", "(Ljava/lang/Object;Ljava/nio/ByteBuffer;IIZJ)V");
+  m_dequeue = !m_covers ? NULL : (*env)->GetStaticMethodID(env, c, "dequeue", "(Ljava/lang/Object;II)Ljava/lang/Object;");
+  m_pixels = !m_dequeue ? NULL : (*env)->GetStaticMethodID(env, c, "pixels", "(Ljava/lang/Object;)Ljava/nio/ByteBuffer;");
+  m_post = !m_pixels ? NULL : (*env)->GetStaticMethodID(env, c, "post", "(Ljava/lang/Object;Ljava/nio/ByteBuffer;IIZJLjava/lang/Object;)V");
   m_close = !m_post ? NULL : (*env)->GetStaticMethodID(env, c, "close", "(Ljava/lang/Object;)V");
   m_bgra = !m_close ? NULL : (*env)->GetStaticMethodID(env, c, "bgra", "()Z");
   m_surface = !m_bgra ? NULL : (*env)->GetStaticMethodID(env, c, "surface", "(Ljava/lang/Object;)Landroid/view/Surface;");
@@ -410,9 +412,6 @@ typedef struct WinSurface {
   EGLSurface pbuffer;  // NULL once the display has ended, and the pbuffer with it
   Window *window;  // a reference of ours
   int w, h;
-  uint8_t *pixels;  // the frame read back, top row first
-  jobject buffer;   // global reference to a direct ByteBuffer over `pixels`
-  int buffer_w, buffer_h;
   EGLContext checked;  // the context `es3` and `bgra_read` were read for
   int es3, bgra_read;
   int interval;  // eglSwapInterval: 0 does not wait for the display
@@ -550,8 +549,8 @@ static int covers(JNIEnv *env, Window *w) {
 // Hands [w] x [h] pixels in a Bitmap's byte order to the view, which shows them from the next vsync on, or with their time
 // to an ImageReader, a SurfaceTexture or an encoder; with [wait] after the display has taken the frame before, as a
 // device's eglSwapBuffers waits when its buffers are all queued.
-static void post(JNIEnv *env, Window *w, jobject buffer, int width, int height, int wait, int64_t time) {
-  jvalue a[6] = {{.l = w->java}, {.l = buffer}, {.i = width}, {.i = height}, {.z = wait != 0}, {.j = time}};
+static void post(JNIEnv *env, Window *w, jobject buffer, int width, int height, int wait, int64_t time, jobject owner) {
+  jvalue a[7] = {{.l = w->java}, {.l = buffer}, {.i = width}, {.i = height}, {.z = wait != 0}, {.j = time}, {.l = owner}};
   (*env)->CallStaticVoidMethodA(env, helper, m_post, a);
   threw(env, "ANativeWindow");
 }
@@ -746,7 +745,7 @@ static int32_t w_post(JNIEnv *env, Window *w) {
     if (local) (*env)->DeleteLocalRef(env, local);
     if (threw(env, "ANativeWindow_unlockAndPost") || !w->posted_buffer) return -ENOMEM;
   }
-  post(env, w, w->posted_buffer, w->bits_w, w->bits_h, 1, NO_TIME);
+  post(env, w, w->posted_buffer, w->bits_w, w->bits_h, 1, NO_TIME, NULL);
   return 0;
 }
 
@@ -1009,14 +1008,6 @@ static EGLSurface e_create_platform_window_surface(EGLDisplay display, EGLConfig
   return e_create_window_surface(display, config, native, NULL);
 }
 
-static void surface_buffers_free(JNIEnv *env, WinSurface *ws) {
-  if (env && ws->buffer) (*env)->DeleteGlobalRef(env, ws->buffer);
-  ws->buffer = NULL;
-  free(ws->pixels);
-  ws->pixels = NULL;
-  ws->buffer_w = ws->buffer_h = 0;
-}
-
 // The end of one use of [ws]. The last one frees it, whichever thread's it is, and its pbuffer with it: a swap may have
 // put a new one there since eglDestroySurface (follow_window). The library keeps a surface that is current somewhere until
 // it is not. A window with no other EGL surface then has its own size and format again, as AOSP's Surface::disconnect
@@ -1029,7 +1020,6 @@ static EGLBoolean surface_done(WinSurface *ws) {
   pthread_mutex_unlock(&lock);
   if (left) return EGL_TRUE;
   EGLBoolean r = ws->pbuffer ? LOCKED(real.DestroySurface(ws->display, ws->pbuffer)) : EGL_TRUE;
-  surface_buffers_free(env_for_call(), ws);
   w_release(w);
   free(ws);
   return r;
@@ -1133,11 +1123,32 @@ static EGLSurface e_get_current_surface(EGLint which) {
 // Asks for no library: code calls it to see whether it may use GL at all.
 static EGLContext e_get_current_context(void) { return gles_current() && nativegl_load() ? real.GetCurrentContext() : NULL; }
 
-// Reads the pbuffer into ws->pixels, top row first, in a Bitmap's byte order, leaving the context's state as it was.
+// OpenGL reads bottom up. Fill the consumer's rows in one pass while the pack buffer is mapped.
+// A direct read (ES 2 or Mesa) already filled the destination, so turn each pair over in place.
+static inline uint32_t bitmap_pixel(uint32_t p, int swap, uint32_t opaque) {
+  if (swap) p = (p & 0xff00ff00u) | ((p >> 16) & 0xff) | ((p & 0xff) << 16);
+  return p | opaque;
+}
+
+static void bitmap_rows(uint32_t *dst, const uint32_t *src, int w, int h, int swap, uint32_t opaque) {
+  if (src != dst && !swap && !opaque) {
+    for (int y = 0; y < h; y++) memcpy(dst + (size_t)y * w, src + (size_t)(h - 1 - y) * w, (size_t)w * 4);
+    return;
+  }
+  for (int y = 0; y < (h + 1) / 2; y++) {
+    size_t top = (size_t)y * w, bottom = (size_t)(h - 1 - y) * w;
+    for (int x = 0; x < w; x++) {
+      uint32_t a = src[top + x], b = src[bottom + x];
+      dst[top + x] = bitmap_pixel(b, swap, opaque);
+      dst[bottom + x] = bitmap_pixel(a, swap, opaque);
+    }
+  }
+}
+
 // Enter and leave with the GL lock. Two concurrent CPU reads of compressed Metal textures
 // contend in getBytes: (the map and its Flutter parent). A pack buffer lets Metal do the copy.
 // Scope the buffer to this swap: the next may use a different, unshared context.
-static int read_pixels(WinSurface *ws, unsigned format) {
+static int read_pixels(WinSurface *ws, unsigned format, uint32_t *dst, int swap, uint32_t opaque) {
 #ifdef __APPLE__
   if (ws->es3) {
     intptr_t bytes = (intptr_t)ws->w * ws->h * 4;
@@ -1153,7 +1164,7 @@ static int read_pixels(WinSurface *ws, unsigned format) {
     real.glFinish();
     gles_lock();
     void *pixels = real.glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, bytes, GL_MAP_READ_BIT);
-    if (pixels) memcpy(ws->pixels, pixels, bytes);
+    if (pixels) bitmap_rows(dst, pixels, ws->w, ws->h, swap, opaque);
     int ok = pixels && real.glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
     real.glDeleteBuffers(1, &pack);
     return ok;
@@ -1161,26 +1172,15 @@ static int read_pixels(WinSurface *ws, unsigned format) {
   real.glFlush();
   gles_unlock();
 #endif
-  real.glReadPixels(0, 0, ws->w, ws->h, format, GL_UNSIGNED_BYTE, ws->pixels);
+  real.glReadPixels(0, 0, ws->w, ws->h, format, GL_UNSIGNED_BYTE, dst);
 #ifdef __APPLE__
   gles_lock();
 #endif
   return 1;
 }
 
-static int read_frame(JNIEnv *env, WinSurface *ws) {
-  size_t stride = (size_t)ws->w * 4;
-  if (!ws->pixels || ws->buffer_w != ws->w || ws->buffer_h != ws->h) {
-    surface_buffers_free(env, ws);
-    ws->pixels = malloc(stride * ws->h);
-    if (!ws->pixels) return 0;
-    jobject local = (*env)->NewDirectByteBuffer(env, ws->pixels, (jlong)(stride * ws->h));
-    if (local) ws->buffer = (*env)->NewGlobalRef(env, local);
-    if (local) (*env)->DeleteLocalRef(env, local);
-    if (threw(env, "eglSwapBuffers") || !ws->buffer) return 0;
-    ws->buffer_w = ws->w;
-    ws->buffer_h = ws->h;
-  }
+static int read_frame(JNIEnv *env, WinSurface *ws, uint32_t *dst) {
+  uint32_t opaque = covers(env, ws->window) ? 0xff000000u : 0;
   int swap = bgra(env);
   gles_lock();
   EGLContext context = real.GetCurrentContext();
@@ -1208,7 +1208,7 @@ static int read_frame(JNIEnv *env, WinSurface *ws) {
     if (skip_pixels) real.glPixelStorei(GL_PACK_SKIP_PIXELS, 0);
   }
   int as_bgra = swap && ws->bgra_read;
-  int ok = read_pixels(ws, as_bgra ? GL_BGRA_EXT : GL_RGBA);
+  int ok = read_pixels(ws, as_bgra ? GL_BGRA_EXT : GL_RGBA, dst, swap && !as_bgra, opaque);
   if (ws->es3) {
     if (skip_pixels) real.glPixelStorei(GL_PACK_SKIP_PIXELS, skip_pixels);
     if (skip_rows) real.glPixelStorei(GL_PACK_SKIP_ROWS, skip_rows);
@@ -1218,22 +1218,29 @@ static int read_frame(JNIEnv *env, WinSurface *ws) {
   if (alignment > 4) real.glPixelStorei(GL_PACK_ALIGNMENT, alignment);
   if (framebuffer) real.glBindFramebuffer(ws->es3 ? GL_READ_FRAMEBUFFER : GL_FRAMEBUFFER, (unsigned)framebuffer);
   gles_unlock();
-  if (!ok) return 0;
-  // OpenGL's first row is the bottom one. An opaque view shows the pixels whatever alpha the app left in them.
-  uint32_t opaque = covers(env, ws->window) ? 0xff000000u : 0;
-  for (int y = 0; y < (ws->h + 1) / 2; y++) {
-    uint32_t *top = (uint32_t *)(ws->pixels + stride * y), *bottom = (uint32_t *)(ws->pixels + stride * (ws->h - 1 - y));
-    for (int x = 0; x < ws->w; x++) {
-      uint32_t from_top = top[x] | opaque;
-      top[x] = bottom[x] | opaque;
-      bottom[x] = from_top;
-    }
+#ifdef __APPLE__
+  if (ws->es3) return ok;  // already in Bitmap order
+#endif
+  if (ok) bitmap_rows(dst, dst, ws->w, ws->h, swap && !as_bgra, opaque);
+  return ok;
+}
+
+// The buffer is borrowed only until post. Nothing survives in the EGL surface, and no GL lock
+// crosses a call into the app, including a wait for a vsync or an encoder.
+static void swap_frame(JNIEnv *env, WinSurface *ws) {
+  jvalue a[3] = {{.l = ws->window->java}, {.i = ws->w}, {.i = ws->h}};
+  jobject frame = (*env)->CallStaticObjectMethodA(env, helper, m_dequeue, a);
+  if (threw(env, "eglSwapBuffers") || !frame) return;
+  a[0].l = frame;
+  jobject pixels = (*env)->CallStaticObjectMethodA(env, helper, m_pixels, a);
+  int ok = 0;
+  if (!threw(env, "eglSwapBuffers") && pixels) {
+    uint32_t *dst = (*env)->GetDirectBufferAddress(env, pixels);
+    if (dst && (*env)->GetDirectBufferCapacity(env, pixels) >= (jlong)ws->w * ws->h * 4) ok = read_frame(env, ws, dst);
   }
-  if (swap && !as_bgra) {
-    uint32_t *p = (uint32_t *)ws->pixels;
-    for (size_t i = 0, n = (size_t)ws->w * ws->h; i < n; i++) p[i] = (p[i] & 0xff00ff00u) | ((p[i] >> 16) & 0xff) | ((p[i] & 0xff) << 16);
-  }
-  return 1;
+  post(env, ws->window, ok ? pixels : NULL, ws->w, ws->h, ws->interval, ws->time, frame);
+  if (pixels) (*env)->DeleteLocalRef(env, pixels);
+  (*env)->DeleteLocalRef(env, frame);
 }
 
 // The surface takes its window's size at the next frame, as a device's does when it dequeues a buffer.
@@ -1277,7 +1284,7 @@ static EGLBoolean e_swap_buffers(EGLDisplay display, EGLSurface surface) {
   } else {
     JNIEnv *env = env_for_call();
     jthrowable app = hold(env);
-    if (env && read_frame(env, ws)) post(env, ws->window, ws->buffer, ws->w, ws->h, ws->interval, ws->time);
+    if (env) swap_frame(env, ws);
     let_go(env, app);
     follow_window(ws);
   }

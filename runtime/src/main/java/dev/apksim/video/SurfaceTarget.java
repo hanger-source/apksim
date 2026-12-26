@@ -84,9 +84,22 @@ public record SurfaceTarget(ImageReader reader, SurfaceTexture texture) {
       picture.recycle();
       return;
     }
-    if (timestamp == InputSurface.NOW) timestamp = System.nanoTime();
-    GraphicFrame frame = GraphicFrame.of(pixels, width, height,
+    GraphicFrame frame = dequeue(width, height);
+    ByteBuffer from = pixels.duplicate();
+    from.position(0).limit(width * height * 4);
+    frame.producerPixels().put(from);
+    post(frame, timestamp);
+  }
+
+  /** Writable storage for one frame. The producer either posts the frame or releases it. */
+  public GraphicFrame dequeue(int width, int height) {
+    return GraphicFrame.writable(width, height,
         reader != null ? ShadowSimImageReader.usage(reader) : HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE);
+  }
+
+  /** The reader or texture takes ownership, including when it is closed or the queue is full. */
+  public void post(GraphicFrame frame, long timestamp) {
+    if (timestamp == InputSurface.NOW) timestamp = System.nanoTime();
     if (reader != null) ShadowSimImageReader.offer(reader, frame, timestamp);
     else VideoSurfaces.queue(texture, frame, timestamp);
   }
