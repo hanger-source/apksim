@@ -563,6 +563,45 @@ public class RelocateLibs {
   }
 
   /**
+   * Robolectric copies the entire manifest through a Parcel before it applies the query flags. Pass those flags
+   * to the copy itself, keeping its package lookup, visibility checks and component filtering in place.
+   */
+  static ClassVisitor patchPackageManager(ClassVisitor next) {
+    final String info = "Landroid/content/pm/PackageInfo;";
+    return new ClassVisitor(Opcodes.ASM9, next) {
+      private int copies;
+
+      @Override public MethodVisitor visitMethod(int access, String name, String desc, String sig, String[] ex) {
+        MethodVisitor out = super.visitMethod(access, name, desc, sig, ex);
+        if (!name.equals("getPackageInfo") || !desc.equals("(Ljava/lang/String;J)" + info)
+            || (access & Opcodes.ACC_STATIC) != 0) return out;
+        return new MethodVisitor(Opcodes.ASM9, out) {
+          @Override public void visitMethodInsn(int opcode, String owner, String method, String descriptor, boolean itf) {
+            if (opcode == Opcodes.INVOKESTATIC && owner.equals("org/robolectric/shadows/ShadowApplicationPackageManager")
+                && method.equals("newPackageInfo") && descriptor.equals("(" + info + ")" + info)) {
+              copies++;
+              super.visitVarInsn(Opcodes.LLOAD, 2);
+              super.visitMethodInsn(opcode, "dev/apksim/health/ShadowSimPackageManager", "copyPackageInfo",
+                  "(" + info + "J)" + info, false);
+              return;
+            }
+            super.visitMethodInsn(opcode, owner, method, descriptor, itf);
+          }
+
+          @Override public void visitMaxs(int stack, int locals) {
+            super.visitMaxs(stack + 2, locals);
+          }
+        };
+      }
+
+      @Override public void visitEnd() {
+        if (copies != 1) throw new IllegalStateException("Expected one PackageManager.newPackageInfo call, found " + copies);
+        super.visitEnd();
+      }
+    };
+  }
+
+  /**
    * Keeps Robolectric's vsync-driven Choreographer on SDK 37, as on 36. For 37 it picks one without vsync
    * ({@code ShadowPausedNoVsyncChoreographer}), where the framework paces frames with a delay of its own that Robolectric
    * sets to 15 ms and {@code ShadowChoreographer.setFrameDelay} does not reach: Host's running instances drew 66 fps
@@ -753,6 +792,8 @@ public class RelocateLibs {
           } else if (n.equals("org/robolectric/res/android/Asset$_FileAsset.class")
               || n.equals("org/robolectric/res/android/Asset$_CompressedAsset.class")) {
             cv = patchAssetDropFinalize(cv);
+          } else if (n.equals("org/robolectric/shadows/ShadowApplicationPackageManager.class")) {
+            cv = patchPackageManager(cv);
           } else if (n.equals("org/robolectric/shadows/ShadowServiceManager.class")) {
             cv = patchShadowServiceManager(cv);
           } else if (n.equals("org/robolectric/shadows/ShadowServiceManager$BinderService.class")) {

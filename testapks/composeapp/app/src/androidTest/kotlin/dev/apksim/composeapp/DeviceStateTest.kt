@@ -130,6 +130,15 @@ class DeviceStateTest {
   }
 
   @Test
+  fun processMemoryFollowsTheRequestedPids() {
+    val result = activities.getProcessMemoryInfo(intArrayOf(Int.MAX_VALUE, android.os.Process.myPid()))
+    assertEquals(2, result.size)
+    assertEquals(0, result[0].totalPss)
+    assertTrue(result[1].totalPss > 0)
+    assertTrue(activities.getProcessMemoryInfo(intArrayOf()).isEmpty())
+  }
+
+  @Test
   fun memoryATestSetWins() {
     shadow(activities, "setMemoryInfo", ActivityManager.MemoryInfo().apply { totalMem = 1000; availMem = 10; threshold = 20; lowMemory = true })
     val m = memory()
@@ -198,7 +207,27 @@ class DeviceStateTest {
     assertEquals(BatteryManager.BATTERY_STATUS_CHARGING, battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_STATUS))
   }
 
-  // Install source
+  // PackageManager
+
+  @Suppress("DEPRECATION")
+  @Test
+  fun aVersionQueryDoesNotLoseOrShareTheInstalledComponents() {
+    val pm = context.packageManager
+    val name = context.packageName
+    val plain = pm.getPackageInfo(name, 0)
+    assertNull(plain.activities)
+    assertNull(plain.services)
+    assertNull(plain.receivers)
+    assertNull(plain.providers)
+
+    val result = pm.getPackageInfo(name, PackageManager.GET_ACTIVITIES)
+    assertNull(result.services)
+    val activity = result.activities!!.first()
+    val original = activity.name
+    activity.name = "changed by caller"
+    val again = pm.getPackageInfo(name, PackageManager.GET_ACTIVITIES)
+    assertTrue(again.activities!!.any { it.name == original })
+  }
 
   @Test
   fun theAppWasInstalledByAdb() {

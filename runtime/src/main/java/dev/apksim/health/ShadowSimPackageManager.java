@@ -6,8 +6,11 @@ import android.content.pm.PackageManager;
 import android.content.pm.Signature;
 import android.content.pm.SigningDetails;
 import android.content.pm.SigningInfo;
+import android.os.Parcel;
 import android.os.Process;
 import dev.apksim.serve.ApkSigners;
+import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
 import java.nio.file.Path;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Implementation;
@@ -43,6 +46,41 @@ public class ShadowSimPackageManager extends ShadowApplicationPackageManager {
   private static String ownPackage() {
     android.app.Application app = application();
     return app != null ? app.getPackageName() : android.app.ActivityThread.currentPackageName();
+  }
+
+  // PackageInfo has no copy constructor. Include private state such as archive time but never the shadow.
+  private static final Field[] PACKAGE_FIELDS = java.util.Arrays.stream(PackageInfo.class.getDeclaredFields())
+      .filter(f -> !Modifier.isStatic(f.getModifiers()) && !Modifier.isTransient(f.getModifiers()))
+      .peek(f -> f.setAccessible(true)).toArray(Field[]::new);
+
+  /**
+   * Called from ShadowApplicationPackageManager by relocate-libs. Large apps have hundreds of components. Even
+   * a version check used to marshal them all, then discard all four arrays. Stage only what the caller will get.
+   * Never change the installed record or let the caller keep mutable references to it. The Parcel still performs
+   * Android's deep copy, and recycling it promptly releases ShadowParcel's buffer even if a Parcelable throws.
+   */
+  public static PackageInfo copyPackageInfo(PackageInfo installed, long flags) {
+    PackageInfo selected = new PackageInfo();
+    try {
+      for (Field field : PACKAGE_FIELDS) field.set(selected, field.get(installed));
+    } catch (IllegalAccessException e) {
+      throw new IllegalStateException(e);
+    }
+    // Robolectric returns an entry with no ApplicationInfo as-is, before applying any component flags.
+    if (selected.applicationInfo != null) {
+      if ((flags & PackageManager.GET_ACTIVITIES) == 0) selected.activities = null;
+      if ((flags & PackageManager.GET_SERVICES) == 0) selected.services = null;
+      if ((flags & PackageManager.GET_RECEIVERS) == 0) selected.receivers = null;
+      if ((flags & PackageManager.GET_PROVIDERS) == 0) selected.providers = null;
+    }
+    Parcel parcel = Parcel.obtain();
+    try {
+      selected.writeToParcel(parcel, 0);
+      parcel.setDataPosition(0);
+      return PackageInfo.CREATOR.createFromParcel(parcel);
+    } finally {
+      parcel.recycle();
+    }
   }
 
   @Implementation
