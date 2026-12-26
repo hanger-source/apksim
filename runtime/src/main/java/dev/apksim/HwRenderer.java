@@ -455,6 +455,7 @@ final class HwRenderer {
         surface.release();
         surface = null;
       }
+      SimWindow.trimSurfaces();
       surfaceTrimmed = true;
     } finally {
       idle.release();

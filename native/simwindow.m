@@ -984,15 +984,6 @@ JNIEXPORT void JNICALL Java_dev_apksim_SimWindow_nativeOpen(JNIEnv *env, jclass 
   devW = w;
   devH = h;
   deviceScale = openScale = scale;
-  for (int i = 0; i < SURFACES; i++) {
-    NSDictionary *props = @{
-      (id)kIOSurfaceWidth : @(w),
-      (id)kIOSurfaceHeight : @(h),
-      (id)kIOSurfaceBytesPerElement : @4,
-      (id)kIOSurfacePixelFormat : @((uint32_t)'BGRA'),
-    };
-    surfaces[i] = IOSurfaceCreate((__bridge CFDictionaryRef)props);
-  }
   const char *t = (*env)->GetStringUTFChars(env, title, NULL);
   NSString *ns = [NSString stringWithUTF8String:t];
   (*env)->ReleaseStringUTFChars(env, title, t);
@@ -1015,12 +1006,49 @@ static int titleLuma(const uint8_t *src, int w, int h, float scale) {
   return sum / (21 * 256);
 }
 
+static IOSurfaceRef screenSurface(void) {
+  @autoreleasepool {
+    NSDictionary *props = @{
+      (id)kIOSurfaceWidth : @(devW),
+      (id)kIOSurfaceHeight : @(devH),
+      (id)kIOSurfaceBytesPerElement : @4,
+      (id)kIOSurfacePixelFormat : @((uint32_t)'BGRA'),
+    };
+    return IOSurfaceCreate((__bridge CFDictionaryRef)props);
+  }
+}
+
+static IOSurfaceRef lastSurface(void) {
+  return surfaces[(nextSurface + SURFACES - 1) % SURFACES];
+}
+
+// The raster thread is idle. Keep the last picture for the window, screenshots and the start
+// of a recording. Let pending presentations on AppKit finish before releasing their surfaces.
+JNIEXPORT void JNICALL Java_dev_apksim_SimWindow_nativeTrimSurfaces(JNIEnv *env, jclass c) {
+  IOSurfaceRef shown = lastSurface();
+  for (int i = 0; i < SURFACES; i++) {
+    IOSurfaceRef spare = surfaces[i];
+    if (spare && spare != shown) {
+      surfaces[i] = NULL;
+      onMain(^{ CFRelease(spare); });
+    }
+  }
+}
+
 JNIEXPORT void JNICALL Java_dev_apksim_SimWindow_nativePresent(JNIEnv *env, jclass c, jobject buffer) {
   uint8_t *src = (*env)->GetDirectBufferAddress(env, buffer);
   // A stale or undersized frame must never be read past its direct buffer.
   if (!src || (*env)->GetDirectBufferCapacity(env, buffer) < (jlong)devW * devH * 4) return;
   int luma = integratedTitle && devW > 0 && devH > 0 ? titleLuma(src, devW, devH, deviceScale) : -1;
   IOSurfaceRef s = surfaces[nextSurface];
+  if (!s) {
+    s = screenSurface();
+    if (!s) {
+      fprintf(stderr, "[apksim] cannot allocate a %dx%d window surface\n", devW, devH);
+      return;
+    }
+    surfaces[nextSurface] = s;
+  }
   nextSurface = (nextSurface + 1) % SURFACES;
   IOSurfaceLock(s, 0, NULL);
   // Android bitmaps here are already BGRA: Skia's native 32-bit format on this platform.
@@ -1135,7 +1163,7 @@ JNIEXPORT jstring JNICALL Java_dev_apksim_SimWindow_nativeRecordStart(JNIEnv *en
   }
   pthread_mutex_unlock(&recLock);
   // The first frame: what is on screen now, so a still screen still records.
-  IOSurfaceRef shown = surfaces[(nextSurface + SURFACES - 1) % SURFACES];
+  IOSurfaceRef shown = lastSurface();
   if (!err && shown) recordFrame(shown);
   return err ? (*env)->NewStringUTF(env, err.UTF8String) : NULL;
 }
@@ -1144,7 +1172,7 @@ JNIEXPORT jstring JNICALL Java_dev_apksim_SimWindow_nativeRecordStart(JNIEnv *en
 JNIEXPORT jlong JNICALL Java_dev_apksim_SimWindow_nativeRecordStop(JNIEnv *env, jclass c) {
   // What is on screen now is the movie's last picture: recordFrame drops presents under 16 ms after the last one it
   // wrote, so the last frame written may be an earlier state. Ask for one past that limit.
-  IOSurfaceRef shown = surfaces[(nextSurface + SURFACES - 1) % SURFACES];
+  IOSurfaceRef shown = lastSurface();
   pthread_mutex_lock(&recLock);
   recLastNanos = 0;
   pthread_mutex_unlock(&recLock);
@@ -1410,13 +1438,7 @@ JNIEXPORT void JNICALL Java_dev_apksim_SimWindow_nativeResize(JNIEnv *env, jclas
   IOSurfaceRef old[SURFACES];
   for (int i = 0; i < SURFACES; i++) {
     old[i] = surfaces[i];
-    NSDictionary *props = @{
-      (id)kIOSurfaceWidth : @(w),
-      (id)kIOSurfaceHeight : @(h),
-      (id)kIOSurfaceBytesPerElement : @4,
-      (id)kIOSurfacePixelFormat : @((uint32_t)'BGRA'),
-    };
-    surfaces[i] = IOSurfaceCreate((__bridge CFDictionaryRef)props);
+    surfaces[i] = NULL;
   }
   nextSurface = 0;
   devW = w;
@@ -1437,7 +1459,7 @@ JNIEXPORT void JNICALL Java_dev_apksim_SimWindow_nativeResize(JNIEnv *env, jclas
     dispatch_semaphore_signal(done);
   });
   dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
-  // The layer no longer shows them; Core Animation keeps its own reference to any it still holds.
+  // The layer keeps its own reference to the pinned picture until the next presentation.
   for (int i = 0; i < SURFACES; i++) {
     if (old[i]) CFRelease(old[i]);
   }

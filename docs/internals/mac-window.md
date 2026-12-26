@@ -8,6 +8,11 @@ For a standalone Mac window, `SimWindow.windowExposure()` includes being entirel
 updates the cached state on focus and occlusion changes and wakes Host even if no input or animation is due.
 A visible sliver still needs pixels. Canvas previews and connected frame consumers keep their frames.
 
+The window allocates its three BGRA IOSurfaces as frames arrive. While the raster thread is idle in
+`HwRenderer.trimIdleSurface`, the window holds only the last picture. The two spare surfaces go
+after any pending presentations on the main run loop. The layer and the first frame of a recording
+can still use the last picture, and presentation fills the ring again on demand.
+
 `--window canvas` (default) stays an accessory app with its window ordered out. The first instance hosts one
 NSStatusItem (stack icon and count) and a transient NSPopover in `native/canvas.m`. Each CanvasRow is one
 button, with a CanvasClose beside it (a button inside a button is hidden from VoiceOver). Show brings that instance forward with its native menus and parks the others. Hide parks just that one,

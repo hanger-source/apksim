@@ -161,6 +161,11 @@ final class SimWindow {
     if (MjpegRecorder.recording()) MjpegRecorder.frame(rgba);
   }
 
+  /** While the raster thread is idle, release the spare window buffers. */
+  static void trimSurfaces() {
+    if (!headless) nativeTrimSurfaces();
+  }
+
   /** Read from the native queue by {@link #peek}, not yet taken by {@link #poll}. Host's thread only, as both are. */
   private static Event ahead;
   private static long aheadNanos;
@@ -461,6 +466,8 @@ final class SimWindow {
   private static native String nativeWindowState();
 
   private static native void nativePresent(ByteBuffer rgba);
+
+  private static native void nativeTrimSurfaces();
 
   private static native int nativePoll(float[] out);
 
