@@ -289,7 +289,8 @@ public class Host {
     long lastInput = 0;
     long last = System.nanoTime();
     boolean idlePacing = Boolean.getBoolean("apksim.idlePacing");
-    boolean pacingWorkers = false;
+    int workerPace = ElfLoader.WORKERS_FREE;
+    boolean wheelInput = false;
     long interactiveUntil = last;
     clockBaseMs = SystemClock.uptimeMillis();
     clockBaseNanos = last;
@@ -326,9 +327,18 @@ public class Host {
         // Opt-in for long-lived windows. Keep the regular cadence through launches, flings and video.
         boolean resting = idlePacing && exposure != SimWindow.EXPOSURE_NONE && start >= interactiveUntil && !controls.busy()
             && !dev.apksim.video.VideoSurfaces.videoPlaying();
-        if (resting != pacingWorkers) {
-          ElfLoader.paceWorkers(resting);
-          pacingWorkers = resting;
+        // A trackpad needs interactive vsyncs. A guest loop that was already using a core
+        // while idle need not take it back. The wheel mode never admits another worker.
+        int pace = resting ? ElfLoader.WORKERS_IDLE : ElfLoader.WORKERS_FREE;
+        if (!resting && workerPace != ElfLoader.WORKERS_FREE && replay == null && drag == null && touchTarget == null
+            && !watchingFrames() && !controls.busy() && !dev.apksim.video.VideoSurfaces.videoPlaying()) {
+          SimWindow.Event queued = pendingScript.peek();
+          if (queued == null && SimWindow.holdsEvent()) queued = SimWindow.peek();
+          if (queued != null ? queued.type() == SimWindow.WHEEL : wheelInput && start < interactiveUntil) pace = ElfLoader.WORKERS_WHEEL;
+        }
+        if (pace != workerPace) {
+          ElfLoader.paceWorkers(pace);
+          workerPace = pace;
         }
         int limit = unobserved ? 30 : 120;
         if (resting) limit = unobserved ? 5 : exposure == SimWindow.EXPOSURE_UNFOCUSED ? 15 : 30;
@@ -357,6 +367,11 @@ public class Host {
             Drag swipe = replayed == null && drag != null && !drag.hold ? drag : null;
             lastInput = start;
             interactiveUntil = start + 2_000_000_000L;
+            wheelInput = e.type() == SimWindow.WHEEL;
+            if (!wheelInput && workerPace != ElfLoader.WORKERS_FREE) {
+              workerPace = ElfLoader.WORKERS_FREE;
+              ElfLoader.paceWorkers(workerPace);
+            }
             if (scripted && cursorOn()) SimWindow.cursor(e);
             if (e.type() == SimWindow.COMMAND) {
               menuCommand((int) e.x());

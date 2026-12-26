@@ -1020,16 +1020,21 @@ static void make_exit_key(void) { pthread_key_create(&exit_key, thread_exiting);
 // A guest pthread can compute continuously without ever polling, reading a clock or awaiting a frame.
 // When Host opts into idle pacing, sample at calls returning memory to the host. This is outside the
 // allocator, on the worker itself, never a suspension of another thread or a wait on the UI thread.
-static _Atomic unsigned idle_epoch;
+// As in ElfLoader. Only idle can classify a worker. A wheel gesture can carry an
+// existing classification across the change of frame rate, until the worker pauses.
+enum { WORKERS_FREE = 0, WORKERS_IDLE = 1, WORKERS_WHEEL = 2, WORKER_MODE_MASK = 3 };
+static _Atomic unsigned worker_epoch;
 static mach_timebase_info_data_t idle_timebase;
 static __thread int guest_worker;
 static __thread int busy_worker;
 
-void bionic_pace_workers(int idle) {
-  unsigned epoch = atomic_load(&idle_epoch);
-  if ((epoch & 1) == !!idle) return;
-  if (idle && !idle_timebase.numer && mach_timebase_info(&idle_timebase) != KERN_SUCCESS) return;
-  atomic_store(&idle_epoch, epoch + 1);  // an odd number identifies one uninterrupted idle period
+void bionic_pace_workers(int mode) {
+  unsigned epoch = atomic_load(&worker_epoch);
+  if ((epoch & WORKER_MODE_MASK) == (unsigned)mode) return;
+  if (mode && !idle_timebase.numer && mach_timebase_info(&idle_timebase) != KERN_SUCCESS) return;
+  // Invalidate even a worker that made no calls during an interaction.
+  if (mode == WORKERS_FREE) epoch += WORKER_MODE_MASK + 1;
+  atomic_store(&worker_epoch, (epoch & ~WORKER_MODE_MASK) | mode);
 }
 
 static void pace_worker(unsigned epoch) {
@@ -1040,22 +1045,26 @@ static void pace_worker(unsigned epoch) {
   if (period == epoch && now - last < (busy_worker ? 50000 : 1000000)) return;
   uint64_t cpu = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
   uint64_t elapsed = now - start, used = cpu - cpu_start;
-  // A new interaction, a worker that went to sleep, or a burst shorter than a second costs no waits.
+  int wheel = (epoch & WORKER_MODE_MASK) == WORKERS_WHEEL;
+  int gap = now - last > (wheel ? 8000000 : 50000000);
   // Retest after a second outside our own waits. At 5% a wall second gives only 50 ms of
   // work, so one 13 ms scheduling delay could otherwise send a busy loop back to full speed.
-  if (period != epoch || now - last > 50000000 || elapsed - waited >= 1000000000) {
-    busy_worker = period == epoch && now - last <= 50000000 && used * 5 >= (elapsed - waited) * 4;
+  if (period != epoch || gap || elapsed - waited >= 1000000000) {
+    if (period == epoch) busy_worker = !gap && used * 5 >= (elapsed - waited) * 4;
+    else busy_worker = busy_worker && !gap && !((period ^ epoch) & ~WORKER_MODE_MASK);
     period = epoch;
     start = now;
     cpu_start = cpu;
     waited = used = elapsed = 0;
   }
   last = now;
-  if (!busy_worker || used * 20 <= elapsed) return;
-  // Aim for 5% of a core. Bound each voluntary yield to 2 ms even when behind, without
-  // introducing a pthread cancellation point. Exclude our own waits from the next busy test.
-  uint64_t ns = used * 20 - elapsed;
-  if (ns > 2000000) ns = 2000000;
+  if (!busy_worker) return;
+  // Leave more CPU to the worker during a wheel gesture and keep each yield under
+  // a quarter millisecond. A gap of one 120 Hz frame removes the limit altogether.
+  uint64_t target = used * (wheel ? 4 : 20);
+  if (target <= elapsed) return;
+  uint64_t ns = target - elapsed, limit = wheel ? 250000 : 2000000;
+  if (ns > limit) ns = limit;
   mach_wait_until(mach_absolute_time() + ns * idle_timebase.denom / idle_timebase.numer);
   last = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
   waited += last - now;
@@ -1064,8 +1073,9 @@ static void pace_worker(unsigned epoch) {
 static void s_free(void *p) {
   free(p);
   static __thread unsigned samples;
-  unsigned epoch = atomic_load_explicit(&idle_epoch, memory_order_acquire);
-  if (!(epoch & 1) || !guest_worker || (++samples & (busy_worker ? 3 : 63))) return;
+  unsigned epoch = atomic_load_explicit(&worker_epoch, memory_order_acquire);
+  unsigned mode = epoch & WORKER_MODE_MASK;
+  if (!mode || !guest_worker || (mode == WORKERS_WHEEL && !busy_worker) || (++samples & (busy_worker ? 3 : 63))) return;
   int saved = errno;
   pace_worker(epoch);
   errno = saved;

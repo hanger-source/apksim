@@ -248,9 +248,12 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   The worker targets 5% CPU. Both the duration of the next sample and its utilization exclude the
   worker's own waits. At 5%, a wall second left just 50 ms to sample and a short scheduling delay
   could send the same busy loop back to full speed every other second. Each wait requested
-  is at most 2 ms. Returning to interaction invalidates all samples from that idle period. This trades
-  throughput of sustained background computation for lower idle CPU. Workers that never free memory
-  have no such yield point. The UI thread and host services do not participate.
+  is at most 2 ms. During a wheel gesture only a worker already meeting that criterion at idle can
+  still yield. It gets 25% of a core, requests waits of at most 250 µs and stops yielding at the first
+  gap over 8 ms. The wheel never classifies a new worker. Touch, keys and other interactions invalidate
+  all samples, including on a thread that made no calls through the interaction. This trades throughput
+  of continuous computation for lower CPU. Workers that never free memory have no such yield point.
+  The UI thread and host services do not participate.
 - `setpriority` answers 0 and changes nothing on the Mac: macOS refuses a Linux tid with ESRCH, and Flutter's engine logs a
   failure for each thread it sets a priority on. On Linux it is the kernel's, but a raise a container's process may not make (EACCES, EPERM), which
   Android lets an app do, is 0 and changes nothing too. `loaderfixture.c` `priority` / `NativeLoaderTest.setpriorityOnOwnThreadsSucceeds`.

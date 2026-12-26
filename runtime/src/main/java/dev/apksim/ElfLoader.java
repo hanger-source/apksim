@@ -15,7 +15,9 @@ import java.util.zip.ZipFile;
 final class ElfLoader {
   private static final String ABI_DIR = "lib/" + HostOs.apkAbi() + "/";
   private static Path libDir;
-  private static boolean pacingWorkers;
+  // The low two bits of the worker epoch in bionic.c.
+  static final int WORKERS_FREE = 0, WORKERS_IDLE = 1, WORKERS_WHEEL = 2;
+  private static int workerPace;
   private static final StackWalker CALLER = StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE);
 
   private ElfLoader() {}
@@ -79,9 +81,9 @@ final class ElfLoader {
   }
 
   /** Host may go idle before the first System.loadLibrary in the app. */
-  static synchronized void paceWorkers(boolean idle) {
-    pacingWorkers = idle;
-    if (libDir != null) nativePaceWorkers(idle);
+  static synchronized void paceWorkers(int mode) {
+    workerPace = mode;
+    if (libDir != null && HostOs.MAC) nativePaceWorkers(mode);
   }
 
   private static synchronized Path extracted() throws IOException {
@@ -90,7 +92,7 @@ final class ElfLoader {
     System.load(HostOs.runtimeLib("libelfloader").toString());
     nativeSetScratch(Storage.scratch().toString());
     if (HostOs.MAC) {
-      if (pacingWorkers) nativePaceWorkers(true);
+      if (workerPace != WORKERS_FREE) nativePaceWorkers(workerPace);
       // Natives follow `network offline` too (native/bionic_net.c). Linux's shim has no network layer of its own.
       nativeSetOffline(dev.apksim.net.Net.offline());
       dev.apksim.net.Net.onOfflineChange(ElfLoader::nativeSetOffline);
@@ -460,7 +462,7 @@ final class ElfLoader {
   private static native long[] nativeLocalGroup(long handle);
 
   private static native void nativeSetOffline(boolean offline);
-  private static native void nativePaceWorkers(boolean idle);
+  private static native void nativePaceWorkers(int mode);
 
   /** The lines native code logged since the last call (AdbLog.nativeLines reads them), or null. */
   static native byte[] nativeTakeLog();
