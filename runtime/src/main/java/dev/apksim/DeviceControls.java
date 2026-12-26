@@ -136,6 +136,10 @@ final class DeviceControls {
     SystemBars.launchOptions();
   }
 
+  boolean recordingScreen() {
+    return recording != null;
+  }
+
   /** True while the app is behind the home screen or the lock screen: nothing to draw, a tap brings it back. */
   boolean hidden() {
     return hiddenBy != null && wearHome == null;

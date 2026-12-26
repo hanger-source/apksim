@@ -449,6 +449,13 @@ final class SimWindow {
 
   private static native void nativeWindowMode(int mode);
 
+  /** Ordered out, minimized or hidden by the user. A headless instance has its own pacing policy. */
+  static boolean windowHidden() {
+    return !headless && nativeWindowHidden();
+  }
+
+  private static native boolean nativeWindowHidden();
+
   private static native String nativeWindowState();
 
   private static native void nativePresent(ByteBuffer rgba);

@@ -312,6 +312,15 @@ public class Host {
           }
         }
         long start = System.nanoTime();
+        // A hidden window can otherwise keep rasterizing 120 full-screen pictures a second with no viewer.
+        // Keep app time running. Resume normal display pacing for gestures, streams and recordings.
+        if (Features.paceHiddenWindow(!firstFrame && SimWindow.windowHidden()
+            && drag == null && pendingScript.isEmpty() && start - lastInput > IDLE_AFTER_INPUT_NANOS
+            && replay == null && !controls.recordingScreen() && !FlightRecorder.screen
+            && !FrameStream.active() && !SharedSurface.active())) {
+          frameAtNanos = 0;
+          applyFrameDelay(firstFrame);
+        }
         // About one event per 8 ms: a gesture needs time and looper turns between its events, or the app's
         // gesture detectors see no movement. Real mouse input rarely hits this limit.
         // A timed drag's move goes out once a vsync (moveDue): while one runs the loop turns at each vsync (pace), and the
@@ -546,19 +555,21 @@ public class Host {
         lastFinished = null;  // only the exit line needs it, once nothing is left
         List<View> roots = rootViews();
         syncWindowPositions(roots);
-        // A frame is drawn at a vsync (the Choreographer's, which this turn ran) or when none is pending (a window dirtied
-        // outside a traversal: a TextureView's picture). Not on a turn between: input dispatched at a turn's start
-        // dirties the window at once, and drawing it then drew a frame the pending vsync drew again (a slow drag drew
-        // ~170 frames a second at 120 Hz, the rest replaced before the display showed them), as a device never does:
-        // its input is handled in the vsync's frame.
+        // Input dispatched at a turn's start can dirty a window before its traversal. Show it at the pending
+        // vsync. An image arriving outside a traversal can also dirty the window with no vsync pending at all.
+        // Give those updates one shared vsync too: otherwise a Flutter surface drew 200+ frames/s at 120 Hz,
+        // replacing nearly half before the display saw them. A lower cap already gates these in capAllowsFrame.
         boolean ranVsync = nativeVsync || vsyncDue != 0 && SystemClock.uptimeMillis() * 1_000_000L >= vsyncDue;
         if (ranVsync && dev.apksim.trace.PerfettoTracer.enabled) {
           dev.apksim.trace.PerfettoTracer.instant(null, "apksim", "Host.vsync");
         }
-        boolean offVsync = !firstFrame && !ranVsync && vsyncWanted();
         // Its display vsync is used: the next vsync asked for waits for the display's next one (above).
         if (ranVsync && !OFF_VSYNC_FRAMES) frameAtNanos = 0;
         boolean want = !controls.hidden() && (firstFrame ? laidOut(roots) : needsFrame(roots) && capAllowsFrame());
+        if (want && !firstFrame && !ranVsync && !boosting && !OFF_VSYNC_FRAMES && gridHz() >= 120 && !vsyncWanted()) {
+          NativeVsync.want();
+        }
+        boolean offVsync = !firstFrame && !ranVsync && vsyncWanted();
         if (want && offVsync && !OFF_VSYNC_FRAMES) heldForVsync++;
         else if (want) {
           if (offVsync) offVsyncFrames++;
@@ -4203,9 +4214,10 @@ public class Host {
         long ahead = SystemClock.uptimeMillis() - clockBaseMs - (System.nanoTime() - clockBaseNanos) / 1_000_000L;
         // footprintMb: the process as the system counts it (Footprint), which Java's heap figure is a fraction of.
         long fp = Footprint.bytes();
-        return String.format("frames=%d heapUsedMb=%d footprintMb=%d cpuMs=%d pid=%d data=%s clockAheadMs=%d lastDown=%s inputMerged=%d gpuFallbacks=%d", frames,
+        return String.format("frames=%d heapUsedMb=%d footprintMb=%d cpuMs=%d pid=%d data=%s clockAheadMs=%d lastDown=%s inputMerged=%d gpuFallbacks=%d heapCommittedMb=%d frameCap=%d", frames,
             (rt.totalMemory() - rt.freeMemory()) >> 20, fp < 0 ? -1 : fp >> 20, Footprint.cpuMs(),
-            ProcessHandle.current().pid(), dataDir, ahead, lastDown, inputMerged, GpuFallbacks.total());
+            ProcessHandle.current().pid(), dataDir, ahead, lastDown, inputMerged, GpuFallbacks.total(), rt.totalMemory() >> 20,
+            gridHz());
       }
       case "redraw" -> {
         // Draws a frame now even if nothing changed (a frame stream that just started needs the current screen).

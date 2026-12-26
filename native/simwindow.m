@@ -147,6 +147,13 @@ static CanvasLaunch *canvasLaunch;
 static BOOL restoreCanvasWindow, canvasPreview, shareCanvasPreview;
 static void presentCanvasSheets(void);
 static BOOL hideWhenDeminiaturized, minimizeWhenUnhidden;
+// The host loop must not dispatch synchronously to AppKit to ask this on every turn. Canvas windows
+// can supply a live preview even while ordered out. A covered window is still a visible window.
+static _Atomic BOOL hiddenWindow;
+static void updateHiddenWindow(void) {
+  hiddenWindow = launchMode != WIN_CANVAS && simWindow &&
+      (NSApp.hidden || !simWindow.visible || simWindow.miniaturized);
+}
 // The Dock tile is created when the application becomes regular. Setting
 // the icon before that transition leaves a command-line launcher with exec.
 static void updateDockIcon(void) {
@@ -209,6 +216,7 @@ static void applyWindowMode(int mode) {
       }
       break;
   }
+  updateHiddenWindow();
   if (launchMode == WIN_CANVAS) {
     if (mode != WIN_HIDDEN && mode != WIN_MINIMIZED) presentCanvasSheets();
     canvasChanged();
@@ -273,10 +281,11 @@ static void setZoom(int how);
     [launchedOver activateWithOptions:0];
   }
 }
-- (void)applicationDidHide:(NSNotification *)n { canvasChanged(); }
+- (void)applicationDidHide:(NSNotification *)n { updateHiddenWindow(); canvasChanged(); }
 - (void)applicationDidUnhide:(NSNotification *)n {
   if (minimizeWhenUnhidden) applyWindowMode(WIN_MINIMIZED);
   else if (launchMode == WIN_CANVAS) presentCanvasSheets();
+  updateHiddenWindow();
   canvasChanged();
 }
 // A click on the Dock icon brings back a window that was hidden or minimized (--window hidden|minimized).
@@ -737,10 +746,11 @@ static int androidMeta(NSEventModifierFlags f) {
   return YES;
 }
 - (void)windowWillClose:(NSNotification *)n { post(EV_CLOSE, 0, 0, 0); }
-- (void)windowDidMiniaturize:(NSNotification *)n { canvasChanged(); }
+- (void)windowDidMiniaturize:(NSNotification *)n { updateHiddenWindow(); canvasChanged(); }
 - (void)windowDidDeminiaturize:(NSNotification *)n {
   if (hideWhenDeminiaturized) applyWindowMode(WIN_HIDDEN);
   else if (launchMode == WIN_CANVAS) presentCanvasSheets();
+  updateHiddenWindow();
   canvasChanged();
   hideWhenDeminiaturized = NO;
 }
@@ -2817,6 +2827,10 @@ JNIEXPORT jint JNICALL Java_dev_apksim_SimWindow_nativePaste(JNIEnv *env, jclass
 
 JNIEXPORT void JNICALL Java_dev_apksim_SimWindow_nativeWindowMode(JNIEnv *env, jclass c, jint mode) {
   onMain(^{ applyWindowMode(mode); });
+}
+
+JNIEXPORT jboolean JNICALL Java_dev_apksim_SimWindow_nativeWindowHidden(JNIEnv *env, jclass c) {
+  return hiddenWindow;
 }
 
 // `window float on|off|toggle`: 1, 0, or -1 to toggle.

@@ -107,8 +107,8 @@ final class NativeVsync {
 
   // ---------------------------------------------------------------- any thread
 
-  /** Asks Host's loop for its next vsync. */
-  private static void want() {
+  /** Asks Host's loop for its next vsync, including a surface update with no Choreographer callback. */
+  static void want() {
     synchronized (NativeVsync.class) {
       if (dueMs != NONE) return;
       dueMs = Host.lineAfter(Math.max(servedMs, SystemClock.uptimeMillis()), Features.maxFps());
