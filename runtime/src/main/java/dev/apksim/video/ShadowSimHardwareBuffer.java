@@ -46,7 +46,7 @@ public class ShadowSimHardwareBuffer extends ShadowHardwareBuffer {
     if (frame == null) return 0;
     long handle = NEXT.incrementAndGet();
     FRAMES.put(handle, frame);
-    BY_ID.put(frame.id, new WeakReference<>(frame));
+    BY_ID.put(frame.id(), new WeakReference<>(frame));
     // The framework's registry tells the runtime what a buffer takes only with a free function (nGetNativeFinalizer).
     VMRuntime.getRuntime().registerNativeAllocation(GraphicFrame.size(frame.width, frame.height, frame.layers, frame.format));
     return handle;
@@ -65,7 +65,7 @@ public class ShadowSimHardwareBuffer extends ShadowHardwareBuffer {
     reflector(HardwareBufferReflector.class, real).close();
     GraphicFrame f = handle == 0 ? null : FRAMES.remove(handle);
     if (f == null) return;
-    if (!FRAMES.containsValue(f)) BY_ID.remove(f.id);
+    if (!FRAMES.containsValue(f)) BY_ID.remove(f.id());
     f.release();
   }
 
@@ -103,8 +103,9 @@ public class ShadowSimHardwareBuffer extends ShadowHardwareBuffer {
     dest.writeInt(f.format);
     dest.writeInt(f.layers);
     dest.writeInt((int) f.usage);
-    dest.writeInt((int) (f.id >>> 32));
-    dest.writeInt((int) f.id);
+    long id = f.id();
+    dest.writeInt((int) (id >>> 32));
+    dest.writeInt((int) id);
     dest.writeInt(0); // generation
     dest.writeInt(0); // native handle fds
     dest.writeInt(0); // native handle ints
@@ -164,7 +165,7 @@ public class ShadowSimHardwareBuffer extends ShadowHardwareBuffer {
 
   @Implementation
   protected static long nGetId(long handle) {
-    return at(handle).id;
+    return at(handle).id();
   }
 
   @Implementation

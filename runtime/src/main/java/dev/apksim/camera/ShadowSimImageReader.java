@@ -54,6 +54,7 @@ public class ShadowSimImageReader extends ShadowNativeImageReader {
   /** Images handed out and not closed: closing the reader invalidates them, as on a device. */
   private final java.util.Set<FakeImage> held = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
   private final ArrayDeque<ByteBuffer> freeBuffers = new ArrayDeque<>();
+  private GraphicFrame.DisplayBuffers display;
 
   // ImageFormat's and PixelFormat's values (the instrumented framework's constants are not compile-time constants).
   static final int YUV_420_888 = 0x23;
@@ -372,6 +373,12 @@ public class ShadowSimImageReader extends ShadowNativeImageReader {
   protected void initializeImageReader(int width, int height, int imageFormat, int maxImages, long usage,
       int hardwareBufferFormat, int dataSpace) {
     raster = Boolean.TRUE.equals(RASTER.get()) || madeByRobolectric();
+    // FlutterImageView keeps a live wrapper per id. Identify its own reader once at creation, never walk
+    // the stack in the draw loop. Other readers hand out independent snapshots.
+    if (!raster && imageFormat == RGBA_8888 && StackWalker.getInstance().walk(s -> s.limit(12).anyMatch(
+        f -> f.getClassName().equals("io.flutter.embedding.android.FlutterImageView")))) {
+      display = new GraphicFrame.DisplayBuffers();
+    }
     reflector(ImageReaderReflector.class, reader)
         .initializeImageReader(width, height, imageFormat, maxImages, usage, hardwareBufferFormat, dataSpace);
   }
@@ -555,7 +562,9 @@ public class ShadowSimImageReader extends ShadowNativeImageReader {
 
     @Override public HardwareBuffer getHardwareBuffer() {
       throwISEIfImageIsInvalid();
-      return frame == null ? null : frame.toHardwareBuffer();
+      if (frame == null) return null;
+      return frame.toHardwareBuffer(drawn && owner.display != null && android.os.Looper.getMainLooper().isCurrentThread()
+          ? owner.display : null);
     }
 
     /** Image is instrumented, and javac does not see its (synthetic) implementation of this. */

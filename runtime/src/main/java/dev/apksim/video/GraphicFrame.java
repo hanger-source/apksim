@@ -2,6 +2,7 @@ package dev.apksim.video;
 
 import android.graphics.Bitmap;
 import android.hardware.HardwareBuffer;
+import java.lang.ref.WeakReference;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayDeque;
@@ -13,9 +14,8 @@ import java.util.concurrent.atomic.AtomicLong;
  * (native/hwbuffer.c). Its memory goes back when the last of them lets go.
  *
  * <p>The pixels are as they came, in a Bitmap's byte order (blue first on a Mac), until something reads their bytes
- * ({@link #rgba}): a texture or a Bitmap made of them does not. A frame is never written again: the next one is another
- * buffer with another id, where a device has a few that take turns, so a consumer that keeps what it made of a buffer
- * by its id (Flutter's engine) does not show an old one.
+ * ({@link #rgba}): a texture or a Bitmap made of them does not. A frame's bytes are never written again. A display
+ * caching its Bitmap by hardware buffer id can take turns with a few buffers, as on a device (DisplayBuffers).
  */
 public final class GraphicFrame {
   // HardwareBuffer's formats (the instrumented framework's constants are not compile-time constants).
@@ -61,7 +61,9 @@ public final class GraphicFrame {
   /** A HardwareBuffer format (RGBA_8888 is PixelFormat's too). */
   public final int format;
   public final long usage;
-  public final long id = IDS.incrementAndGet();
+  // Chosen before the first handle escapes and stable through the last release, including parcel and NDK handles.
+  private long id;
+  private DisplayBuffer display;
 
   private final Memory memory;
   /** The memory's bytes, null once the last holder let go. */
@@ -170,6 +172,7 @@ public final class GraphicFrame {
       peer = 0;
     }
     if (native_ != 0) freePeer(native_);
+    if (display != null) display.busy = false;
     keep(memory);
   }
 
@@ -247,7 +250,13 @@ public final class GraphicFrame {
     };
     if (config == null || layers != 1) return null;
     Bitmap b = Bitmap.createBitmap(width, height, config);
-    if (config == Bitmap.Config.ARGB_8888 && bgra != VideoToolbox.BITMAP_BGRA) {
+    copyTo(b);
+    if (format == RGBX_8888) b.setHasAlpha(false);
+    return b;
+  }
+
+  private void copyTo(Bitmap b) {
+    if (b.getConfig() == Bitmap.Config.ARGB_8888 && bgra != VideoToolbox.BITMAP_BGRA) {
       Memory turned = memory(pixels.capacity());
       swap(pixels, turned.bytes);
       b.copyPixelsFromBuffer(turned.bytes);
@@ -255,8 +264,48 @@ public final class GraphicFrame {
     } else {
       b.copyPixelsFromBuffer(pixels.duplicate());
     }
-    if (format == RGBX_8888) b.setHasAlpha(false);
-    return b;
+  }
+
+  /** A display keeps a Bitmap by buffer id. Keep neither the display nor its Bitmaps alive on its behalf. */
+  private static final class DisplayBuffer {
+    final long id = IDS.incrementAndGet();
+    volatile boolean busy;
+    WeakReference<Bitmap> picture;
+  }
+
+  /**
+   * One reader's display buffers, selected on the drawing thread, never on an EGL producer. The two last
+   * display lists can still read their pictures, so rotate past both. A retained Image, HardwareBuffer or
+   * native handle prevents reuse even then. A resize, a recycled wrapper or a busy slot gets a fresh id.
+   */
+  public static final class DisplayBuffers {
+    private final DisplayBuffer[] slots = new DisplayBuffer[3];
+    private int next;
+
+    private DisplayBuffer take(GraphicFrame frame) {
+      int index = next;
+      next = (next + 1) % slots.length;
+      DisplayBuffer slot = slots[index];
+      Bitmap picture = slot == null || slot.busy || slot.picture == null ? null : slot.picture.get();
+      if (picture == null || picture.isRecycled() || picture.getWidth() != frame.width || picture.getHeight() != frame.height) {
+        slot = slots[index] = new DisplayBuffer();
+      } else {
+        // The display will find its wrapper by id without calling wrapHardwareBuffer again. On the host the
+        // wrapper has its own pixels, so refresh them before returning the buffer, including Skia's generation.
+        frame.copyTo(picture);
+      }
+      slot.busy = true;
+      return slot;
+    }
+  }
+
+  synchronized void wrapped(Bitmap picture) {
+    if (display != null) display.picture = new WeakReference<>(picture);
+  }
+
+  synchronized long id() {
+    if (id == 0) id = IDS.incrementAndGet();
+    return id;
   }
 
   /**
@@ -317,7 +366,7 @@ public final class GraphicFrame {
     out[3] = layers;
     out[4] = format;
     out[5] = usage;
-    out[6] = id;
+    out[6] = id();
     return this;
   }
 
@@ -340,6 +389,15 @@ public final class GraphicFrame {
 
   /** A HardwareBuffer of this frame, as Image.getHardwareBuffer gives: another holder, which its close lets go. */
   public HardwareBuffer toHardwareBuffer() {
+    return toHardwareBuffer(null);
+  }
+
+  public synchronized HardwareBuffer toHardwareBuffer(DisplayBuffers buffers) {
+    if (pixels == null) throw new IllegalStateException("a graphics buffer that was let go");
+    if (id == 0 && buffers != null && format == RGBA_8888 && layers == 1) {
+      display = buffers.take(this);
+      id = display.id;
+    }
     return ShadowSimHardwareBuffer.of(this);
   }
 }

@@ -36,6 +36,7 @@ public class ShadowSimBitmap extends ShadowNativeBitmap {
     if (copy == null) return null;
     if (colorSpace != null && copy.getConfig() != Bitmap.Config.RGBA_F16) copy.setColorSpace(colorSpace);
     reflector(BitmapReflector.class, copy).setImmutable();
+    frame.wrapped(copy);
     return copy;
   }
 
