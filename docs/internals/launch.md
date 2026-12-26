@@ -71,6 +71,12 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   the JVM turns compressed pointers off, and the startup cache (built with them) is refused altogether, ~1.1 s
   (Linux) to ~1.9 s (Mac) more on every cold launch; asked for, the JVM caps that default heap at ~30 GB. An
   `--jvm -Xmx` of 32 GB or more still loses the cache (the JVM warns "Max heap size too large for Compressed Oops").
+  An SDK that sets `APKSIM_NO_TRAIN` and starts in the runtime directory can ship `work/framework.jsa`
+  with its embedded JRE. This is a static CDS archive of host and framework classes. It uses the
+  launcher's relative class path with the flat framework and the same archive placement as local AOT.
+  The SDK builds it from the final jars, before installation and without launching an APK. Retain their
+  timestamps and order when packaging. A matching trained archive has priority. Beam and `APKSIM_NOCACHE`
+  leave it unused. For a selected archive, `-Xshare:on` makes the JVM report an inconsistent installation.
   Cold launches, standbys and test runs stop the JIT at C1 (`TieredStopAtLevel=1`), which shrinks the JVM's code cache to
   48 MB; the launcher reserves more (`-XX:ReservedCodeCacheSize=64m`, address space only; 240m, tiered's size, until
   0.92.0) and runs one C1 compiler thread (`-XX:CICompilerCount=1`): at 48 MB every ~7 MB of new code started a full

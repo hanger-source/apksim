@@ -168,6 +168,8 @@ find_java() {
 # Resolves LIBS (space-free symlink to work/runtime/lib) and base CP (without trailing colon).
 EXTRA_CP=""  # not from the environment: only opt-in experimental flags add jars
 build_base_cp() {
+  # Match the order of the SDK's archived class path in every locale.
+  if [[ -f "$ROOT/work/framework.jsa" ]]; then local LC_ALL=C; export LC_ALL; fi
   TMP="${TMPDIR:-/tmp}"
   LIBDIR="$ROOT/work/runtime/lib"
   LIBS="${TMP%/}/apksim-rt-$(printf '%s' "$ROOT" | { shasum 2>/dev/null || sha1sum; } | cut -c1-12)"
@@ -1790,6 +1792,12 @@ elif [[ "$AOT_ROOT" == "$ROOT" ]]; then
       fi
     fi
   fi
+elif [[ -n "${APKSIM_NO_TRAIN:-}" && -f "$ROOT/work/framework.jsa" && "$PWD" -ef "$ROOT" \
+        && -z "${APKSIM_NOCACHE:-}${APKSIM_BEAM_SANDBOX:-}" && "${APKSIM_FLAT_FRAMEWORK:-1}" != 0 ]]; then
+  # An embedded SDK can ship the framework's classes without training on an APK.
+  # Its class paths are relative to the SDK's runtime working directory.
+  AOT=(-Xshare:on "-XX:SharedArchiveFile=$ROOT/work/framework.jsa")
+  if [[ "${APKSIM_AOT_RELOCATE:-}" != 1 ]]; then AOT+=(-XX:ArchiveRelocationMode=0); fi
 elif [[ -n "$AOT_ROOT" && ! -f "$ROOT/work/release" ]]; then
   echo "[apksim] the startup cache was built in another folder; run scripts/train.sh once for faster launches" >&2
 fi
