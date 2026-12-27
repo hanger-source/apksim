@@ -67,10 +67,11 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   Host uses 5 fps when hidden, 15 when visible in the background and 30 in the key window. These are ceilings
   on the user's `maxfps`. Input restores the interactive rate, including bringing forward a pending native
   vsync. The idle policy waits three seconds after the first frame and two after input, and stays out of
-  gestures, prompts, replay, active video and frame consumers. A touch, a wheel gesture, Back and
-  `stream` restore the interactive frame rate. They can keep a worker already identified at idle on
-  a separate CPU budget until the worker pauses. This includes clients opening a JPEG stream for
-  just one frame. See native.md for the worker policy.
+  gestures, prompts, replay, active video and frame consumers. A touch, a wheel gesture, Back,
+  active playback and `stream` restore the interactive frame rate. A worker identified as busy
+  at idle keeps a separate interactive CPU budget until it pauses. Starting a codec does not
+  lift the limit on unrelated continuous work. New workers run unrestricted. See native.md
+  for the worker policy.
   Off-screen display-list updates alone need no idle pixel buffers. Canvas and headless keep their own policies.
 
   `Host.Memory`: once the screen has been still for 2 s and the footprint has grown by

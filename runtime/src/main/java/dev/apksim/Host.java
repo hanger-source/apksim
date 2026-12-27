@@ -325,17 +325,19 @@ public class Host {
         int exposure = passive ? SimWindow.windowExposure() : SimWindow.EXPOSURE_NONE;
         unobserved = exposure == SimWindow.EXPOSURE_HIDDEN;
         // Opt-in for long-lived windows. Keep the regular cadence through launches, flings and video.
+        boolean playingVideo = idlePacing && dev.apksim.video.VideoSurfaces.videoPlaying();
         boolean resting = idlePacing && exposure != SimWindow.EXPOSURE_NONE && start >= interactiveUntil && !controls.busy()
-            && !dev.apksim.video.VideoSurfaces.videoPlaying();
-        // Touch, wheel, Back and frame readers (including a single JPEG) need full-rate
-        // vsyncs. Only a worker already busy at idle can keep its separate CPU budget.
+            && !playingVideo;
+        // Video, navigation and frame readers need full-rate vsyncs. Carry the interactive
+        // budget only for a guest worker that was already busy before playback or input.
+        // New threads run unrestricted. The native sampler drops the budget after a 50 ms gap.
         int pace = resting ? ElfLoader.WORKERS_IDLE : ElfLoader.WORKERS_FREE;
         if (!resting && workerPace != ElfLoader.WORKERS_FREE && replay == null
-            && !recordingOrSharing() && !controls.busy() && !dev.apksim.video.VideoSurfaces.videoPlaying()) {
+            && !recordingOrSharing() && !controls.busy()) {
           SimWindow.Event queued = pendingScript.peek();
           if (queued == null && SimWindow.holdsEvent()) queued = SimWindow.peek();
           if (drag != null || (queued != null ? navigation(queued)
-              : FrameStream.active() || navigationInput && (touchTarget != null || start < interactiveUntil))) {
+              : playingVideo || FrameStream.active() || navigationInput && (touchTarget != null || start < interactiveUntil))) {
             pace = ElfLoader.WORKERS_ACTIVE;
           }
         }
