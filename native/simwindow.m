@@ -1,5 +1,5 @@
 // Native host window: a plain Cocoa window whose layer shows IOSurface frames, so a frame reaches the
-// compositor with one memcpy and no toolkit in between. Input goes into a queue the Java side polls.
+// compositor with one copy of the changed pixels. Input goes into a queue the Java side polls.
 #import <Cocoa/Cocoa.h>
 #import <QuartzCore/QuartzCore.h>
 #import <IOSurface/IOSurface.h>
@@ -1035,32 +1035,56 @@ JNIEXPORT void JNICALL Java_dev_apksim_SimWindow_nativeTrimSurfaces(JNIEnv *env,
   }
 }
 
-JNIEXPORT void JNICALL Java_dev_apksim_SimWindow_nativePresent(JNIEnv *env, jclass c, jobject buffer) {
-  uint8_t *src = (*env)->GetDirectBufferAddress(env, buffer);
-  // A stale or undersized frame must never be read past its direct buffer.
-  if (!src || (*env)->GetDirectBufferCapacity(env, buffer) < (jlong)devW * devH * 4) return;
-  int luma = integratedTitle && devW > 0 && devH > 0 ? titleLuma(src, devW, devH, deviceScale) : -1;
+// Each surface is behind by the changes since *it* was displayed. A placeholder or test viewer
+// (damage == 0) is not a previous HWUI frame. It also needs a full copy on its next turn.
+static CGRect pendingDamage[SURFACES];
+
+static size_t copyToSurface(const uint8_t *src, uint64_t damage) {
+  int l = damage >> 48, t = (damage >> 32) & 65535, r = (damage >> 16) & 65535, b = damage & 65535;
+  CGRect full = CGRectMake(0, 0, devW, devH);
+  CGRect change = l < r && t < b && r <= devW && b <= devH ? CGRectMake(l, t, r - l, b - t) : full;
+  for (int i = 0; i < SURFACES; i++) {
+    CGRect pending = pendingDamage[i];
+    if (!surfaces[i] || !src) pendingDamage[i] = full;
+    else pendingDamage[i] = CGRectIsEmpty(pending) ? change : CGRectUnion(pending, change);
+  }
+  if (!src) return 0;
   IOSurfaceRef s = surfaces[nextSurface];
   if (!s) {
     s = screenSurface();
     if (!s) {
       fprintf(stderr, "[apksim] cannot allocate a %dx%d window surface\n", devW, devH);
-      return;
+      return 0;
     }
     surfaces[nextSurface] = s;
   }
-  nextSurface = (nextSurface + 1) % SURFACES;
-  IOSurfaceLock(s, 0, NULL);
+  if (IOSurfaceLock(s, 0, NULL) != kIOReturnSuccess) return 0;
   // Android bitmaps here are already BGRA: Skia's native 32-bit format on this platform.
-  uint8_t *dst = IOSurfaceGetBaseAddress(s);
-  size_t stride = IOSurfaceGetBytesPerRow(s);
-  size_t row = devW * 4;
-  if (stride == row) {
-    memcpy(dst, src, row * devH);
+  CGRect box = pendingDamage[nextSurface];
+  size_t row = (size_t)devW * 4, stride = IOSurfaceGetBytesPerRow(s);
+  size_t width = (size_t)box.size.width * 4, height = (size_t)box.size.height;
+  size_t x = (size_t)box.origin.x * 4, y = (size_t)box.origin.y;
+  uint8_t *dst = (uint8_t *)IOSurfaceGetBaseAddress(s) + y * stride + x;
+  src += y * row + x;
+  if (stride == row && width == row) {
+    memcpy(dst, src, row * height);
   } else {
-    for (int y = 0; y < devH; y++) memcpy(dst + y * stride, src + y * row, row);
+    for (size_t i = 0; i < height; i++) memcpy(dst + i * stride, src + i * row, width);
   }
-  IOSurfaceUnlock(s, 0, NULL);
+  if (IOSurfaceUnlock(s, 0, NULL) != kIOReturnSuccess) return 0;
+  pendingDamage[nextSurface] = damage ? CGRectZero : full;
+  nextSurface = (nextSurface + 1) % SURFACES;
+  return width * height;
+}
+
+JNIEXPORT jlong JNICALL Java_dev_apksim_SimWindow_nativePresent(JNIEnv *env, jclass c, jobject buffer, jlong damage) {
+  // A stale or undersized frame must never be read past its direct buffer.
+  const uint8_t *src = (*env)->GetDirectBufferAddress(env, buffer);
+  if (src && (*env)->GetDirectBufferCapacity(env, buffer) < (jlong)devW * devH * 4) src = NULL;
+  size_t copied = copyToSurface(src, damage);
+  if (!copied) return 0;
+  IOSurfaceRef s = lastSurface();
+  int luma = integratedTitle && devW > 0 && devH > 0 ? titleLuma(src, devW, devH, deviceScale) : -1;
   if (recWriter) recordFrame(s);
   onMain(^{
     [CATransaction begin];
@@ -1089,6 +1113,7 @@ JNIEXPORT void JNICALL Java_dev_apksim_SimWindow_nativePresent(JNIEnv *env, jcla
     [CATransaction flush];
     commits++;
   });
+  return copied;
 }
 
 // ---------------------------------------------------------------- screen recording

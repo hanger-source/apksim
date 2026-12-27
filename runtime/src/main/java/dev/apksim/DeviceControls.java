@@ -1181,7 +1181,7 @@ final class DeviceControls {
     ByteBuffer screen = placeholder(why);
     // A stream shows where the app went (a touch there brings it back, as in the window).
     if (FrameStream.active()) FrameStream.placeholder(screen, w, h);
-    SimWindow.present(screen);
+    SimWindow.present(screen, 0);
     return "ok";
   }
 

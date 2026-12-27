@@ -6,6 +6,7 @@
 // points to. The layouts below are read from that one build's code, so any other build of it is left as it is: LIBRARY is
 // the build they were checked against (scripts/hwui-patch-check.py says when Robolectric brings another).
 #include <jni.h>
+#include <math.h>
 #include <stdbool.h>
 #include <stdatomic.h>
 #include <stdint.h>
@@ -32,11 +33,12 @@ static const char *const NAMES[] = {
     "__Z" PIPELINE "10getSurfaceEv",
     "_ANativeWindow_fromSurface",
     "_ANativeWindow_release",
+    "__Z" PIPELINE "11swapBuffersERKNS0_12renderthread5FrameERNS3_15IRenderPipeline10DrawResultERK6SkRectPNS0_9FrameInfoEPb",
 };
 // Its LC_UUID, which the linker makes from the contents.
 static const uint8_t LIBRARY[16] = {0x4C, 0x4C, 0x44, 0xAA, 0x55, 0x55, 0x31, 0x44, 0xA1, 0x43, 0x5C, 0x91, 0xFE, 0xA9, 0x0A, 0x43};
 enum { PIPELINE_VTABLE, RENDER_LAYERS, CLEAR_QUEUE, BLUR_VTABLE, FILTER_MASK, ALLOC_IMAGE,
-       GET_FRAME, GET_SURFACE, FROM_SURFACE, RELEASE_WINDOW, COUNT };
+       GET_FRAME, GET_SURFACE, FROM_SURFACE, RELEASE_WINDOW, SWAP_BUFFERS, COUNT };
 
 // ---- Window damage. SkiaCpuPipeline::setSurface wraps a single HostBufferQueue buffer for the life of
 // the surface, but getFrame reports its contents lost. For HwRenderer's own surface the previous pixels
@@ -58,10 +60,36 @@ static Frame retained_frame(void *pipeline) {
   return frame;
 }
 
+// The CPU renderer hands the damage in screen pixels to swapBuffers. Zero asks for a full copy.
+// Require one successful swap between handoffs: a missing or extra frame cannot be matched by age.
+static bool (*swap_buffers)(void *, const Frame *, void *, const float *, void *, bool *);
+static _Atomic uint64_t screen_damage;
+
+static bool record_damage(void *pipeline, const Frame *frame, void *draw, const float *rect, void *info, bool *swap) {
+  bool ok = swap_buffers(pipeline, frame, draw, rect, info, swap);
+  void *window = atomic_load(&screen);
+  if (window && window == get_surface(pipeline)) {
+    uint64_t box = 0;
+    if (ok && *swap && rect[0] >= 0 && rect[1] >= 0 && rect[0] < rect[2] && rect[1] < rect[3]
+        && rect[2] <= UINT16_MAX && rect[3] <= UINT16_MAX) {
+      box = (uint64_t)rect[0] << 48 | (uint64_t)rect[1] << 32 | (uint64_t)ceilf(rect[2]) << 16 | (uint64_t)ceilf(rect[3]);
+    }
+    uint64_t empty = UINT64_MAX;
+    if (!atomic_compare_exchange_strong(&screen_damage, &empty, box)) atomic_store(&screen_damage, 0);
+  }
+  return ok;
+}
+
+JNIEXPORT jlong JNICALL Java_dev_apksim_HwuiPatch_nativeTakeDamage(JNIEnv *env, jclass cls) {
+  uint64_t damage = atomic_exchange(&screen_damage, UINT64_MAX);
+  return damage == UINT64_MAX ? 0 : (jlong)damage;
+}
+
 // ANativeWindow_fromSurface acquires a reference. Drop it at replacement, idle trim and close.
 JNIEXPORT void JNICALL Java_dev_apksim_HwuiPatch_nativeWindow(JNIEnv *env, jclass cls, jobject surface) {
   void *window = surface ? from_surface(env, surface) : NULL;
   void *old = atomic_exchange(&screen, window);
+  atomic_store(&screen_damage, 0);
   if (old) release_window(old);
 }
 
@@ -318,10 +346,12 @@ static jint install(void) {
   release_window = (void (*)(void *))found[RELEASE_WINDOW];
   if (get_surface && from_surface && release_window
       && replace(found[PIPELINE_VTABLE], found[GET_FRAME], retained_frame)) done |= 4;
+  swap_buffers = (typeof(swap_buffers))found[SWAP_BUFFERS];
+  if ((done & 4) && replace(found[PIPELINE_VTABLE], found[SWAP_BUFFERS], record_damage)) done |= 8;
   return done;
 }
 
-// Once: bit 0 for the layer queue, bit 1 for blurred masks, bit 2 for window damage.
+// Once: bit 0 for the layer queue, bit 1 for blurred masks, bit 2 for window damage, bit 3 for presentation.
 JNIEXPORT jint JNICALL Java_dev_apksim_HwuiPatch_nativeInstall(JNIEnv *env, jclass cls) { return install(); }
 
 // Blurs answered from the kept masks, blurs computed, and the kept masks' bytes.

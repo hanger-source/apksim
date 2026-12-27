@@ -8,6 +8,8 @@ run, one with HWUI as Robolectric ships it (-Dapksim.hwui=stock), and each kind 
  - as a path, reuse the kept masks when a full redraw is requested;
  - in a hardware layer, not be drawn at all once the layer is, and cost about what a layer without shadows does.
 
+The window check then reads the composited Mac display across a trip to Home and back, with the same dot moving.
+
     scripts/shadow-check.py [--stock]     macOS; about half a minute. --stock checks HWUI as shipped, which fails"""
 from pathlib import Path
 import os
@@ -23,13 +25,14 @@ SHADOWS = ("none", "elevation", "roundrect", "path")
 
 
 class Instance:
-    def __init__(self, name, *options):
+    def __init__(self, name, *options, window=False):
         self.log = OUT / f"{name}.log"
         env = dict(os.environ, APKSIM_HOME=str(OUT / name))
         self.shots = OUT / name / "tmp"
         self.shots.mkdir(parents=True, exist_ok=True)
+        mode = ["--window", "canvas"] if window else ["--headless"]
         with self.log.open("w") as f:
-            self.app = subprocess.Popen([str(ROOT / "apksim"), "--no-defaults", "--headless", "--control", "auto", *options, str(APK)],
+            self.app = subprocess.Popen([str(ROOT / "apksim"), "--no-defaults", *mode, "--control", "auto", *options, str(APK)],
                                         stdout=f, stderr=subprocess.STDOUT, env=env)
         end = time.time() + 90
         while time.time() < end and self.app.poll() is None and "first-frame" not in self.text():
@@ -51,11 +54,14 @@ class Instance:
         self.ask("open", f"shadowfixture://show?shadow={shadow}&layer={str(layer).lower()}")
         time.sleep(1)
 
+    def stats(self):
+        return {k: int(v) for k, v in re.findall(r"(\w+)=(\d+)", self.ask("stats"))}
+
     def counts(self):
         """Frames, CPU ms, blurs from the kept masks and blurs computed (None where HWUI is not patched)."""
-        stats = dict(re.findall(r"(\w+)=(\d+)", self.ask("stats")))
+        stats = self.stats()
         blurs = re.search(r"blurred masks: (\d+) kept, (\d+) computed", self.ask("shaders"))
-        return int(stats["frames"]), int(stats["cpuMs"]), int(blurs[1]) if blurs else None, int(blurs[2]) if blurs else None
+        return stats["frames"], stats["cpuMs"], int(blurs[1]) if blurs else None, int(blurs[2]) if blurs else None
 
     def quit(self):
         self.ask("quit")
@@ -89,7 +95,8 @@ def check(ok, what):
 
 OUT.mkdir(parents=True, exist_ok=True)
 stock = Instance("stock", "--jvm", "-Dapksim.hwui=stock")
-ours = Instance("ours", *(["--jvm", "-Dapksim.hwui=stock"] if "--stock" in sys.argv else []))
+options = ["--jvm", "-Dapksim.hwui=stock"] if "--stock" in sys.argv else []
+ours = Instance("ours", *options)
 try:
     cost = {}
     for layer in (False, True):
@@ -132,5 +139,31 @@ try:
 finally:
     stock.quit()
     ours.quit()
+
+# A plain shot comes from HWUI, before the IOSurface copy. The display includes the window layers.
+window = Instance("window", *options, window=True)
+try:
+    window.show("path", False)
+    a = window.stats()
+    time.sleep(1)
+    b = window.stats()
+    frames = b["rasters"] - a["rasters"]
+    copied = b["windowCopyBytes"] - a["windowCopyBytes"]
+    pictures = []
+    for i in range(4):
+        if i == 2:
+            check(window.ask("home").strip() == "ok" and window.ask("resume").strip() == "ok", "Home and resume")
+        time.sleep(0.15)
+        shot = window.shots / f"screen-{i}.png"
+        window.ask("shot", "--display", str(shot))
+        pictures.append(pixels(shot))
+    # After scaling the layer to the display, the edges of a 48-pixel square may be blended.
+    check(all(cards == pictures[0][0] and 46 * 46 <= dot.count(bytes.fromhex("e03d6a")) <= 48 * 48
+              for cards, dot in pictures) and pictures[0][1] != pictures[1][1] and pictures[2][1] != pictures[3][1],
+          "one moving dot over unchanged cards on the Mac display before and after Home")
+    check(frames > 10 and 0 < copied < frames * len(pictures[0][0]) // 4,
+          f"the moving dot copied {copied} bytes in {frames} frames, a fraction of the display")
+finally:
+    window.quit()
 print(f"shadow-check: {failed} failed" if failed else "shadow-check: ok")
 sys.exit(1 if failed else 0)

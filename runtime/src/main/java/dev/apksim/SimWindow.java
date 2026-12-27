@@ -153,12 +153,21 @@ final class SimWindow {
     // Nothing else reads the window's events in a test run: drain them. The window cannot be resized by its edges
     // (nativeOpenFixed), and its menu's zoom is Cocoa's alone, so nothing here waits on Cocoa.
     while (nativePoll(SLOT) != 0) {}
-    nativePresent(viewerPixels);
+    nativePresent(viewerPixels, 0);
   }
 
-  static void present(ByteBuffer rgba) {
-    if (!headless) nativePresent(rgba);
+  // The raster thread and a lock or home placeholder must update the surface ring in order.
+  private static final Object presentation = new Object();
+
+  static long present(ByteBuffer rgba, long damage) {
+    long copied = 0;
+    if (!headless) {
+      synchronized (presentation) {
+        copied = nativePresent(rgba, damage);
+      }
+    }
     if (MjpegRecorder.recording()) MjpegRecorder.frame(rgba);
+    return copied;
   }
 
   /** While the raster thread is idle, release the spare window buffers. */
@@ -465,7 +474,7 @@ final class SimWindow {
 
   private static native String nativeWindowState();
 
-  private static native void nativePresent(ByteBuffer rgba);
+  private static native long nativePresent(ByteBuffer rgba, long damage);
 
   private static native void nativeTrimSurfaces();
 

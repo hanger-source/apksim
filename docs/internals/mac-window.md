@@ -13,6 +13,13 @@ The window allocates its three BGRA IOSurfaces as frames arrive. While the raste
 after any pending presentations on the main run loop. The layer and the first frame of a recording
 can still use the last picture, and presentation fills the ring again on demand.
 
+Each IOSurface needs the union of the screen changes since that surface was last shown. The raster thread
+copies that rectangle from the current complete BGRA buffer, accounting for the IOSurface's row stride.
+New surfaces always get a full frame. Home and lock placeholders replace the whole picture, so all three
+surfaces need a complete app frame again on resume. `stats` reports the cumulative `windowCopyBytes` from
+HWUI to the window, excluding placeholders, recording and streaming. For a fixed display size, compare
+its increase with `4 × width × height × change in rasters` over the same interval.
+
 `--window canvas` (default) stays an accessory app with its window ordered out. The first instance hosts one
 NSStatusItem (stack icon and count) and a transient NSPopover in `native/canvas.m`. Each CanvasRow is one
 button, with a CanvasClose beside it (a button inside a button is hidden from VoiceOver). Show brings that instance forward with its native menus and parks the others. Hide parks just that one,

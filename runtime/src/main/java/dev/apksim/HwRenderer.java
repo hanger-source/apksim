@@ -44,6 +44,7 @@ final class HwRenderer {
   volatile long presentNanos;
   volatile long syncWaitNanos;
   volatile long presented;
+  volatile long windowCopyBytes;
   volatile long overBudget;
 
   private static final long BUDGET_NANOS = 1_000_000_000L / 120;
@@ -119,7 +120,8 @@ final class HwRenderer {
         main.postAtFrontOfQueue(() -> commits.forEach(Runnable::run));
       }
       if (next != null) {
-        SimWindow.present(next.getPlanes()[0].getBuffer());
+        long damage = partial && SimWindow.displayAvailable() ? HwuiPatch.takeDamage() : 0;
+        windowCopyBytes += SimWindow.present(next.getPlanes()[0].getBuffer(), damage);
         if (FrameStream.active()) FrameStream.frame(next.getPlanes()[0].getBuffer(), next.getWidth(), next.getHeight());
         if (SharedSurface.active()) SharedSurface.frame(next.getPlanes()[0].getBuffer(), next.getWidth(), next.getHeight());
         if (FlightRecorder.screen) FlightRecorder.frame(next.getPlanes()[0].getBuffer(), next.getWidth(), next.getHeight());

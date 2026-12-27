@@ -7,7 +7,9 @@ package dev.apksim;
  */
 final class HwuiPatch {
   private static final int WINDOW_DAMAGE = 4;
-  private static final int ALL = 3 | WINDOW_DAMAGE;
+  private static final int PRESENT_DAMAGE = 8;
+  private static final int ALL = 3 | WINDOW_DAMAGE | PRESENT_DAMAGE;
+  private static boolean presentDamage;
   private static boolean damage;
   private static boolean done;
   private static boolean loaded;
@@ -24,6 +26,7 @@ final class HwuiPatch {
       loaded = true;
       int got = nativeInstall();
       damage = (got & WINDOW_DAMAGE) != 0;
+      presentDamage = (got & PRESENT_DAMAGE) != 0;
       if (got != ALL) System.err.println("[apksim] HWUI is not patched as expected (" + got + " of " + ALL + "): slower, not wrong");
     } catch (UnsatisfiedLinkError e) {
       // a runtime folder built before this: frames are drawn as they were
@@ -47,5 +50,10 @@ final class HwuiPatch {
 
   private static native void nativeWindow(android.view.Surface surface);
 
+  static long takeDamage() {
+    return presentDamage ? nativeTakeDamage() : 0;
+  }
+
+  private static native long nativeTakeDamage();
   private static native long[] nativeBlurs();
 }

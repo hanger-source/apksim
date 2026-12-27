@@ -95,7 +95,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
 
 ## What HWUI's CPU pipeline drew again
 
-`HwuiPatch` (`native/hwuipatch.c`, `libhwuipatch`, macOS) replaces three entries of the library's C++ vtables, each
+`HwuiPatch` (`native/hwuipatch.c`, `libhwuipatch`, macOS) replaces four entries of the library's C++ vtables, each
 found by the function it points to. `-Dapksim.hwui=stock` leaves the library as it is.
 
 - **Window damage.** `SkiaCpuPipeline::setSurface` keeps one buffer from the host queue, but `getFrame` reports age
@@ -109,6 +109,11 @@ found by the function it points to. `-Dapksim.hwui=stock` leaves the library as 
   `HwRenderer` updates the view tree on each draw and reuses the outer command to draw that node while its ID, offset
   and background coverage stay the same. Composing several windows or a dim layer records the outer list again.
   A view that records a screen-sized display list each frame can still damage the whole screen.
+- **Window presentation.** On that same surface, `SkiaCpuPipeline::swapBuffers` receives the screen damage.
+  The raster thread takes the rectangle with the image after `syncAndDraw`. The four 16-bit pixel coordinates
+  in one `long` are left, top, right and bottom, rounded outwards. A missing or extra swap, a failed draw or
+  a surface change requests a full copy. The three IOSurfaces each accumulate the changes since their own
+  last use. Screenshots, the recorder and frame consumers still see complete pictures. See [mac-window.md](mac-window.md).
 - **The layer queue.** `CanvasContext` queues each hardware layer whose content changed, and the pipeline draws the queued
   layers before the frame. `SkiaOpenGLPipeline::draw` and `SkiaVulkanPipeline::draw` then clear the queue;
   `SkiaCpuPipeline::draw` does not (hwui-gpu-spike.md "Two bugs in the shipped library"), so a layer that changed once was
@@ -125,7 +130,8 @@ found by the function it points to. `-Dapksim.hwui=stock` leaves the library as 
 
 `scripts/shadow-check.py` (testapks/shadow-fixture) compares the still cards with stock HWUI pixel for pixel. The dot
 must move without trails or any blur calls on the cards. An explicit redraw must reuse the blurred masks.
-The layout of `renderthread::Frame`, the CPU pipeline's buffer lifetime and the fields read in `filterMask`
+The check also measures bytes copied to the Mac window and checks the dot on the display after Home and resume.
+The layout of `renderthread::Frame`, the CPU pipeline's buffer lifetime and swap rectangle, and the fields read in `filterMask`
 (sigma, style and matrix flag at 12, 16 and 20 and the fields of `SkMask`) depend on the shipped library.
 Only that build is patched, known by its `LC_UUID`. With
 another, HWUI stays as shipped and a line says `HWUI is not patched as expected`; `scripts/hwui-patch-check.py` (a quick
