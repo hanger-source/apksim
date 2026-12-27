@@ -2,11 +2,13 @@ package dev.apksim;
 
 /**
  * Keeps HWUI's CPU pipeline from doing an earlier frame's work again (macOS; native/hwuipatch.c): a hardware layer is
- * drawn when it changed, not in every frame after that, and the blur of a path's shadow is kept while frames ask for it.
+ * drawn when it changed, a path's blurred shadow is kept while in use and the window can redraw just its damaged area.
  * rendering.md "What HWUI's CPU pipeline drew again". {@code -Dapksim.hwui=stock} leaves HWUI as Robolectric ships it.
  */
 final class HwuiPatch {
-  private static final int ALL = 3;
+  private static final int WINDOW_DAMAGE = 4;
+  private static final int ALL = 3 | WINDOW_DAMAGE;
+  private static boolean damage;
   private static boolean done;
   private static boolean loaded;
 
@@ -21,6 +23,7 @@ final class HwuiPatch {
       System.load(HostOs.runtimeLib("libhwuipatch").toString());
       loaded = true;
       int got = nativeInstall();
+      damage = (got & WINDOW_DAMAGE) != 0;
       if (got != ALL) System.err.println("[apksim] HWUI is not patched as expected (" + got + " of " + ALL + "): slower, not wrong");
     } catch (UnsatisfiedLinkError e) {
       // a runtime folder built before this: frames are drawn as they were
@@ -35,6 +38,14 @@ final class HwuiPatch {
   }
 
   private static native int nativeInstall();
+
+  /** Only the host's single-buffer window may reuse the previous frame. Null unregisters it. */
+  static boolean window(android.view.Surface surface) {
+    if (damage) nativeWindow(surface);
+    return damage;
+  }
+
+  private static native void nativeWindow(android.view.Surface surface);
 
   private static native long[] nativeBlurs();
 }

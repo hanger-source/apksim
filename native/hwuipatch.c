@@ -1,4 +1,4 @@
-// Two places where HWUI's CPU pipeline does the work of an earlier frame again (HwuiPatch.java; docs/internals/rendering.md
+// Places where HWUI's CPU pipeline does the work of an earlier frame again (HwuiPatch.java; docs/internals/rendering.md
 // "What HWUI's CPU pipeline drew again"). Each is a virtual method of the library Robolectric ships, whose entry in the
 // class's vtable is replaced by a function here that calls the original.
 //
@@ -7,6 +7,7 @@
 // the build they were checked against (scripts/hwui-patch-check.py says when Robolectric brings another).
 #include <jni.h>
 #include <stdbool.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -27,10 +28,42 @@ static const char *const NAMES[] = {
     "__ZTV" BLUR,
     "__ZNK" BLUR "10filterMaskEP13SkMaskBuilderRK6SkMaskRK8SkMatrixP8SkIPoint",
     "__ZN13SkMaskBuilder10AllocImageEmNS_9AllocTypeE",
+    "__Z" PIPELINE "8getFrameEv",
+    "__Z" PIPELINE "10getSurfaceEv",
+    "_ANativeWindow_fromSurface",
+    "_ANativeWindow_release",
 };
 // Its LC_UUID, which the linker makes from the contents.
 static const uint8_t LIBRARY[16] = {0x4C, 0x4C, 0x44, 0xAA, 0x55, 0x55, 0x31, 0x44, 0xA1, 0x43, 0x5C, 0x91, 0xFE, 0xA9, 0x0A, 0x43};
-enum { PIPELINE_VTABLE, RENDER_LAYERS, CLEAR_QUEUE, BLUR_VTABLE, FILTER_MASK, ALLOC_IMAGE, COUNT };
+enum { PIPELINE_VTABLE, RENDER_LAYERS, CLEAR_QUEUE, BLUR_VTABLE, FILTER_MASK, ALLOC_IMAGE,
+       GET_FRAME, GET_SURFACE, FROM_SURFACE, RELEASE_WINDOW, COUNT };
+
+// ---- Window damage. SkiaCpuPipeline::setSurface wraps a single HostBufferQueue buffer for the life of
+// the surface, but getFrame reports its contents lost. For HwRenderer's own surface the previous pixels
+// are still there. CanvasContext forces full damage on a new surface or a size change regardless of age.
+typedef struct {  // renderthread/Frame.h
+  int32_t width, height, age;
+  void *surface;
+} Frame;
+static Frame (*get_frame)(void *);
+static void *(*get_surface)(void *);
+static void *(*from_surface)(JNIEnv *, jobject);
+static void (*release_window)(void *);
+static _Atomic(void *) screen;
+
+static Frame retained_frame(void *pipeline) {
+  Frame frame = get_frame(pipeline);
+  void *window = atomic_load(&screen);
+  if (window && window == get_surface(pipeline)) frame.age = 1;
+  return frame;
+}
+
+// ANativeWindow_fromSurface acquires a reference. Drop it at replacement, idle trim and close.
+JNIEXPORT void JNICALL Java_dev_apksim_HwuiPatch_nativeWindow(JNIEnv *env, jclass cls, jobject surface) {
+  void *window = surface ? from_surface(env, surface) : NULL;
+  void *old = atomic_exchange(&screen, window);
+  if (old) release_window(old);
+}
 
 // ---- The layer queue. CanvasContext queues each hardware layer whose content changed, and the pipeline draws the queued
 // layers before the frame. The OpenGL and Vulkan pipelines then clear the queue; SkiaCpuPipeline.cpp does not
@@ -279,10 +312,16 @@ static jint install(void) {
   filter_mask = (bool (*)(const void *, Mask *, const Mask *, const float *, int32_t *))found[FILTER_MASK];
   alloc_image = (uint8_t *(*)(size_t, int))found[ALLOC_IMAGE];
   if (alloc_image && replace(found[BLUR_VTABLE], found[FILTER_MASK], filter_mask_once)) done |= 2;
+  get_frame = (Frame (*)(void *))found[GET_FRAME];
+  get_surface = (void *(*)(void *))found[GET_SURFACE];
+  from_surface = (void *(*)(JNIEnv *, jobject))found[FROM_SURFACE];
+  release_window = (void (*)(void *))found[RELEASE_WINDOW];
+  if (get_surface && from_surface && release_window
+      && replace(found[PIPELINE_VTABLE], found[GET_FRAME], retained_frame)) done |= 4;
   return done;
 }
 
-// Once: bit 0 when the layer queue is cleared, bit 1 when blurred masks are kept.
+// Once: bit 0 for the layer queue, bit 1 for blurred masks, bit 2 for window damage.
 JNIEXPORT jint JNICALL Java_dev_apksim_HwuiPatch_nativeInstall(JNIEnv *env, jclass cls) { return install(); }
 
 // Blurs answered from the kept masks, blurs computed, and the kept masks' bytes.

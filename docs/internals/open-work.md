@@ -64,15 +64,9 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   0.12 ms a frame on the Shader tab, and Robolectric exposes no pixel address); HWUI rendering into the window's
   IOSurface (its buffers belong to Robolectric's ImageReader and CPU pipeline; the copy is 0.25-0.4 ms on the raster
   thread, which is not the limit).
-- **Partial (damage-rect) redraw: tried 2026-11-03, no gain for Compose apps, not kept.** Robolectric's
-  `SkiaCpuPipeline` draws into one buffer it keeps, but `getFrame()` reports buffer age 0 and `swapBuffers()` is a
-  `return false` stub, so `CanvasContext` never clears `mHaveNewSurface` and redraws everything. Swapping vtable slots
-  3 (getFrame: age 1) and 5 (swapBuffers: set `*requireSwap`, return true) of
-  `__ZTVN7android10uirenderer12skiapipeline15SkiaCpuPipelineE` made HWUI honour damage (checked in lldb on
-  `CanvasContext::computeDirtyRect`: age 1, flag 0), and HwRenderer skipped re-recording its root when the windows
-  had not changed. But the damage HWUI collects was the whole screen on every frame of the test app (taps, typing,
-  caret, fling): Compose draws everything outside a `graphicsLayer` into the full-screen `AndroidComposeView`'s own
-  display list, so any change re-records it. Only layer-property animations would get smaller damage.
+- **Partial redraw in Compose.** The macOS host window reuses its buffer and tracks HWUI damage
+  ([rendering.md](rendering.md#what-hwuis-cpu-pipeline-drew-again)). Changes outside a `graphicsLayer` can re-record
+  the full-screen `AndroidComposeView` display list. In that case even a blinking caret can damage the whole screen.
 - AGSL drawn as a paint with `uniform shader` inputs runs on Metal when every input is an image BitmapShader (CLAMP,
   linear filter, no local matrix): the bitmaps are bound as textures sampled with clamped edges (self-test
   "input shaders"). Other inputs (gradients, nested runtime shaders) stay on

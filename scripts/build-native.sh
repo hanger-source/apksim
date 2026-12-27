@@ -47,7 +47,7 @@ cc clang -O2 -fobjc-arc -dynamiclib -I"$JDK/include" -I"$JDK/include/darwin" -fr
   -o "$ROOT/work/runtime/libsharedsurface.dylib.new" "$ROOT/native/sharedsurface.m"
 # The scheduling class of the threads a launch waits for (ThreadQos.java).
 cc clang -O2 -dynamiclib -I"$JDK/include" -I"$JDK/include/darwin" -o "$ROOT/work/runtime/libthreadqos.dylib.new" "$ROOT/native/threadqos.c"
-# Hardware layers and blurred shadows that did not change are not drawn again (HwuiPatch.java).
+# Reuse unchanged window pixels, hardware layers and blurred shadows (HwuiPatch.java).
 cc clang -O2 -Wall -dynamiclib -I"$JDK/include" -I"$JDK/include/darwin" -o "$ROOT/work/runtime/libhwuipatch.dylib.new" "$ROOT/native/hwuipatch.c"
 # --no-network: Java's IPv4 loopback connects over IPv4 sockets, which the sandbox allows (loopback.c).
 cc clang -O2 -dynamiclib -o "$ROOT/work/runtime/libloopback.dylib.new" "$ROOT/native/loopback.c"

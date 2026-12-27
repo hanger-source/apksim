@@ -1,5 +1,7 @@
 package dev.apksim;
 
+import static org.robolectric.util.reflector.Reflector.reflector;
+
 import android.content.Context;
 import android.content.res.TypedArray;
 import android.graphics.HardwareRenderer;
@@ -8,6 +10,7 @@ import android.graphics.RenderNode;
 import android.media.Image;
 import android.media.ImageReader;
 import android.util.DisplayMetrics;
+import android.view.ThreadedRenderer;
 import android.view.View;
 import android.view.ViewTreeObserver;
 import android.view.WindowManager;
@@ -18,6 +21,8 @@ import java.util.List;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import org.robolectric.util.reflector.Accessor;
+import org.robolectric.util.reflector.ForType;
 
 /**
  * Draws through Android's real render pipeline (HWUI display lists on its render thread), which is what
@@ -49,6 +54,10 @@ final class HwRenderer {
   private android.view.Surface surface;
   private final HardwareRenderer renderer = new HardwareRenderer();
   private final RenderNode rootNode = RenderNode.create("apksim-root", null);
+  private boolean partial;
+  private long singleWindowId = -1;
+  private boolean singleCovered;
+  private int singleX, singleY;
   private final Semaphore idle = new Semaphore(1);
   private final Semaphore go = new Semaphore(0);
   private final Semaphore synced = new Semaphore(0);
@@ -73,7 +82,7 @@ final class HwRenderer {
     height = h;
     reader = dev.apksim.camera.ShadowSimImageReader.raster(w, h, 2);
     surface = reader.getSurface();
-    renderer.setSurface(surface);
+    setSurface(surface);
     rootNode.setPosition(0, 0, w, h);
     renderer.setContentRoot(rootNode);
     this.context = context;
@@ -82,6 +91,12 @@ final class HwRenderer {
     worker.setDaemon(true);
     worker.setPriority(Thread.MAX_PRIORITY);
     worker.start();
+  }
+
+  private void setSurface(android.view.Surface target) {
+    renderer.setSurface(target);
+    partial = HwuiPatch.window(target);
+    singleWindowId = -1;
   }
 
   private void signalSynced() {
@@ -226,9 +241,24 @@ final class HwRenderer {
    */
   private final java.util.Map<View, RenderNode> softwareNodes = new java.util.WeakHashMap<>();
 
+  @ForType(ThreadedRenderer.class)
+  interface WindowRenderer {
+    void updateViewTreeDisplayList(View root);
+  }
+
+  @ForType(View.class)
+  interface WindowView {
+    @Accessor("mRenderNode") RenderNode getRenderNode();
+  }
+
   /** The window's display list: its own (hardware accelerated), or recorded here from View.draw (software). */
   RenderNode displayList(View root) {
-    if (root.isHardwareAccelerated()) return root.updateDisplayListIfDirty();
+    if (root.isHardwareAccelerated()) {
+      // ThreadedRenderer consumes PFLAG_INVALIDATED and resets mRecreateDisplayList after drawing.
+      // Calling updateDisplayListIfDirty alone leaves the root re-recording on every child change.
+      reflector(WindowRenderer.class, root.getThreadedRenderer()).updateViewTreeDisplayList(root);
+      return reflector(WindowView.class, root).getRenderNode();
+    }
     RenderNode node = softwareNodes.get(root);
     if (node == null) {
       node = RenderNode.create("apksim-software-window", null);
@@ -297,25 +327,42 @@ final class HwRenderer {
     return result;
   }
 
-  /** Records the windows bottom-to-top and starts rasterizing them; returns once HWUI has synced. */
-  void draw(List<View> roots, Placer placer, ArrayList<Runnable> commits) {
-    boolean tracing = dev.apksim.trace.PerfettoTracer.enabled;
-    if (tracing) dev.apksim.trace.PerfettoTracer.beginSection("gfx", "HwRenderer.draw");
-    try {
-    long t0 = System.nanoTime();
-    RecordingCanvas c = rootNode.beginRecording(width, height);
-    // An opaque first window covers everything, so clearing first would only waste a full-screen fill. The first one
-    // drawn: hidden and unsized windows below it (an app's empty overlay, a stopped activity's) draw nothing.
-    View first = roots.stream().filter(HwRenderer::drawn).findFirst().orElse(null);
-    boolean covered = first != null && first.isOpaque() && first.getWidth() >= width && first.getHeight() >= height;
-    if (!covered) c.drawColor(0xff000000);
+  private void compose(List<View> roots, Placer placer) {
+    View first = null;
+    int visible = 0;
     // One dim layer, as the window manager's Dimmer keeps: beneath the top-most drawn window with FLAG_DIM_BEHIND, at
     // its dimAmount. Dims of lower windows do not stack on it (issue 507).
     View dimmer = null;
     for (View root : roots) {
-      if (drawn(root) && root.getLayoutParams() instanceof WindowManager.LayoutParams lp
+      if (!drawn(root)) continue;
+      if (first == null) first = root;
+      visible++;
+      if (root.getLayoutParams() instanceof WindowManager.LayoutParams lp
           && (lp.flags & WindowManager.LayoutParams.FLAG_DIM_BEHIND) != 0) dimmer = root;
     }
+    boolean covered = first != null && first.isOpaque() && first.getWidth() >= width && first.getHeight() >= height;
+    // Always update the window's own tree. Replacing the identical outer display list would damage
+    // the whole screen. Remember the node's id, not a reference that could keep a removed View alive.
+    if (partial && visible == 1 && dimmer == null && first.isHardwareAccelerated()) {
+      int[] at = placer.position(first);
+      RenderNode node = recording(first);
+      long id = node.getUniqueId();
+      if (singleWindowId == id && covered == singleCovered && at[0] == singleX && at[1] == singleY
+          && rootNode.hasDisplayList()) return;
+      RecordingCanvas c = rootNode.beginRecording(width, height);
+      if (!covered) c.drawColor(0xff000000);
+      c.translate(at[0], at[1]);
+      c.drawRenderNode(node);
+      rootNode.endRecording();
+      singleWindowId = id;
+      singleCovered = covered;
+      singleX = at[0];
+      singleY = at[1];
+      return;
+    }
+    singleWindowId = -1;
+    RecordingCanvas c = rootNode.beginRecording(width, height);
+    if (!covered) c.drawColor(0xff000000);
     for (View root : roots) {
       if (!drawn(root)) continue;
       int save = c.save();
@@ -328,6 +375,15 @@ final class HwRenderer {
       c.restoreToCount(save);
     }
     rootNode.endRecording();
+  }
+
+  /** Records the windows bottom-to-top and starts rasterizing them; returns once HWUI has synced. */
+  void draw(List<View> roots, Placer placer, ArrayList<Runnable> commits) {
+    boolean tracing = dev.apksim.trace.PerfettoTracer.enabled;
+    if (tracing) dev.apksim.trace.PerfettoTracer.beginSection("gfx", "HwRenderer.draw");
+    try {
+    long t0 = System.nanoTime();
+    compose(roots, placer);
     recorded.clear();
     // Layers with a runtime-shader RenderEffect over their content: rasterize that content and run the shader
     // on Metal now, so HWUI only draws the result (see GpuRenderNode).
@@ -340,7 +396,7 @@ final class HwRenderer {
     if (reader == null) {
       reader = dev.apksim.camera.ShadowSimImageReader.raster(width, height, 2);
       surface = reader.getSurface();
-      renderer.setSurface(surface);
+      setSurface(surface);
       surfaceTrimmed = false;
     }
     syncSignalled.set(false);
@@ -416,7 +472,7 @@ final class HwRenderer {
       android.view.Surface oldSurface = surface;
       reader = dev.apksim.camera.ShadowSimImageReader.raster(w, h, 2);
       surface = reader.getSurface();
-      renderer.setSurface(surface);
+      setSurface(surface);
       surfaceTrimmed = false;
       rootNode.setPosition(0, 0, w, h);
       width = w;
@@ -443,7 +499,7 @@ final class HwRenderer {
     idle.acquireUninterruptibly();
     try {
       if (reader == null) return;
-      renderer.setSurface(null);
+      setSurface(null);
       synchronized (frameLock) {
         if (current != null) current.close();
         current = null;
@@ -476,7 +532,7 @@ final class HwRenderer {
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
     }
-    renderer.setSurface(null);
+    setSurface(null);
     renderer.destroy();
     rootNode.discardDisplayList();
     synchronized (frameLock) {

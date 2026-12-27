@@ -4,7 +4,8 @@ again"), on testapks/shadow-fixture: twelve cards that never change, and a dot t
 run, one with HWUI as Robolectric ships it (-Dapksim.hwui=stock), and each kind of shadow, in a hardware layer and not, must
 
  - look the same in both, to the pixel (below the dot);
- - as a path, be blurred once and then taken from the kept masks;
+ - stay outside the damage from the moving dot, which must move without leaving a trail;
+ - as a path, reuse the kept masks when a full redraw is requested;
  - in a hardware layer, not be drawn at all once the layer is, and cost about what a layer without shadows does.
 
     scripts/shadow-check.py [--stock]     macOS; about half a minute. --stock checks HWUI as shipped, which fails"""
@@ -65,14 +66,16 @@ class Instance:
 
 
 def pixels(path):
-    """The picture below the dot's strip, as sips writes a BMP: rows from the bottom, so the end is the strip."""
+    """Separate the still cards from the strip containing the moving dot, for either BMP row order."""
     bmp = path.with_suffix(".bmp")
     subprocess.run(["sips", "-s", "format", "bmp", str(path), "--out", str(bmp)], check=True, capture_output=True)
     data = bmp.read_bytes()
     start, width, height, bits = (int.from_bytes(data[a:a + n], "little", signed=True) for a, n in ((10, 4), (18, 4), (22, 4), (28, 2)))
     row = (width * bits // 8 + 3) // 4 * 4
     strip = 180  # px: the dot is above 80 dp at density 2
-    return data[start:start + row * (height - strip)] if height > 0 else data[start + row * strip:start + row * -height]
+    image = data[start:start + row * abs(height)]
+    cut = row * strip
+    return (image[:-cut], image[-cut:]) if height > 0 else (image[cut:], image[:cut])
 
 
 failed = 0
@@ -104,15 +107,26 @@ try:
                 shot = i.shots / (name.replace(" ", "-") + ".png")
                 i.ask("shot", str(shot))
                 shots.append(pixels(shot))
-            check(shots[0] == shots[1] and len(shots[0]) > 1 << 20, f"{name}: the same picture as stock HWUI draws")
+            reference, moving = shots
+            check(reference[0] == moving[0] and len(reference[0]) > 1 << 20, f"{name}: the same cards as stock HWUI draws")
             if frames < 60:
                 check(False, f"{name}: {frames} frames in 1.5 s")
             elif shadow == "path":
                 kept, computed = (None, None) if b[2] is None else (b[2] - a[2], b[3] - a[3])
-                if layer:
-                    check((kept, computed) == (0, 0), f"{name}: no blur in {frames} frames, got {kept} kept and {computed} computed")
-                else:
-                    check(computed == 0 and kept >= 11 * frames, f"{name}: {frames} frames took every blur from the kept masks, got {kept} kept and {computed} computed")
+                check((kept, computed) == (0, 0), f"{name}: no blur in {frames} frames, got {kept} kept and {computed} computed")
+                time.sleep(0.3)
+                later = ours.shots / (name.replace(" ", "-") + "-later.png")
+                ours.ask("shot", str(later))
+                cards, dot = pixels(later)
+                purple = bytes.fromhex("e03d6a")  # the fixture's 24 dp square, in BGR
+                check(cards == reference[0] and dot != moving[1] and
+                      all(47 * 48 <= strip.count(purple) <= 48 * 48 for strip in (dot, moving[1])),
+                      f"{name}: only one moving dot and no trails")
+                if not layer and b[2] is not None:
+                    ours.ask("redraw")
+                    ours.ask("shot", str(ours.shots / "redraw.png"))
+                    c = ours.counts()
+                    check(c[2] - b[2] >= 11 and c[3] == b[3], f"{name}: full redraw reused the blurred masks")
     ratio = cost["path in a layer"] / cost["none in a layer"]
     check(ratio < 1.45, f"a layer with shadows costs {cost['path in a layer']:.1f} ms of CPU a frame, one without {cost['none in a layer']:.1f}: {ratio:.2f} times")
 finally:
