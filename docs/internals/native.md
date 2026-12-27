@@ -257,6 +257,10 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
 - `setpriority` answers 0 and changes nothing on the Mac: macOS refuses a Linux tid with ESRCH, and Flutter's engine logs a
   failure for each thread it sets a priority on. On Linux it is the kernel's, but a raise a container's process may not make (EACCES, EPERM), which
   Android lets an app do, is 0 and changes nothing too. `loaderfixture.c` `priority` / `NativeLoaderTest.setpriorityOnOwnThreadsSucceeds`.
+- On macOS, `vmmap -summary -wide PID` shows private anonymous mappings made through the Android
+  `mmap` and `mmap64` shims under `App-Specific Tag 1`. This includes arenas that native libraries reserve
+  for their own allocators. Check dirty and swapped pages separately from virtual size. File mappings,
+  shared buffers, allocations served by the host malloc and the Java heap are outside this group.
 - `madvise(MADV_DONTNEED)` on Linux leaves the pages alone that hold bytes of a loaded library's file: on a device they come from the file again, here they
   are an anonymous copy (`load_segment`), which the kernel would leave zeroed. Dart's debug VM does it to the snapshot in `libflutter.so`'s data once it
   has read it, so every Flutter debug build aborted as it started. A library's `.bss` past those pages is zeroed, as on a device (an allocator with a static

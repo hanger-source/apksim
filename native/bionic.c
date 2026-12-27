@@ -1464,7 +1464,11 @@ static void *map_file(void *addr, size_t len, int prot, int flags, int fd, off_t
     }
     pthread_mutex_unlock(&g_dual_mu);
   }
-  void *p = mmap(addr, len, prot, d, flags & 0x20 ? -1 : fd, off);
+  // Let vmmap separate the Android libraries' private anonymous pages from HotSpot and the host.
+  // On Darwin only MAP_ANON takes a VM tag in place of the descriptor.
+  int backing = fd;
+  if (d & MAP_ANON) backing = (d & MAP_PRIVATE) ? VM_MAKE_TAG((unsigned)VM_MEMORY_APPLICATION_SPECIFIC_1) : -1;
+  void *p = mmap(addr, len, prot, d, backing, off);
   if (p == MAP_FAILED && (flags & 0x20) && (prot & PROT_WRITE) && (prot & PROT_EXEC)) {
     // macOS refuses RWX anonymous mmap with EINVAL/ENOMEM; Linux/SELinux returns EACCES, which libffi checks before
     // falling back to dual-mapped (RX + RW) closures.
