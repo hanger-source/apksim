@@ -158,6 +158,12 @@ final class Control {
           out.println(answer(decision, Answers.isFailed(decision), checked));
           continue;
         }
+        if (args.length > 1 && args[0].equals("memory") && args[1].equals("objects")) {
+          // A VM operation. It needs neither an Android callback nor a responsive main looper.
+          String reply = HeapHistogram.command(args);
+          out.println(answer(reply, Answers.isFailed(reply), checked));
+          continue;
+        }
         if (args[0].equals("tabshell")) {
           // tabshell: an adb shell line from a browser tab (TabShell), run here: its commands wait for Host's loop.
           String reply = TabShell.run(args);

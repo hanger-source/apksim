@@ -555,6 +555,14 @@ is answered `ok`, so a client may always send it. `scripts/drive.py` reads `APKS
 
 ## Shared control and agent feedback
 
+- `memory objects [live]` (control socket, `HeapHistogram`) runs HotSpot's class histogram in the VM, after
+  authentication and the write lease gate. No external attach, heap file or periodic sampling. Both forms pause
+  Java threads during the heap walk. The default includes unreachable objects and VM fillers (`-all`).
+  Only `live` requests a full collection first. Neither sends an Android memory warning.
+  The JSON reply has `pid`, JVM `startedMs` (epoch), `uptimeMs`, `live`, `elapsedMs`, `totalInstances`,
+  `totalBytes` and `classes` rows of `[className, instances, shallowBytes]`. Separate class loaders can
+  give multiple rows with the same name. Compare like modes from one process. These sizes exclude native
+  allocations and do not measure retained graphs. An overlapping or incomplete scan returns an error.
 - `claim [status|release|--force|use ID]` (`WriteLease`) runs after authentication, before
   tabshell, network rules, UI inspection or Host's queue. Streams (including relaywatch and fwdwatch)
   and the immediate reply to an outstanding provider request pass first. Otherwise a lease can block the

@@ -13,7 +13,7 @@ import java.nio.file.Path;
  * Checks who the control channel lets in (scripts/check-control-auth.sh, on a plain JVM): an HTTP request is never
  * read as commands, and with `--control-token-file` a connection must present the token first. Also what the log
  * shows of a command: typed text by its length, whichever command types it, and the text of `clipboard set` and an `auth`
- * token too. Only the gate and the log line are exercised: commands themselves need Host's loop.
+ * token too. Heap statistics are served here even without Host's loop.
  */
 final class ControlCheck {
   private static int failed;
@@ -38,6 +38,25 @@ final class ControlCheck {
 
   private static String logged(String command) {
     return CommandLog.shown(command.split(" "));
+  }
+
+  private static final class Marker {}
+
+  private static void histogram(int port, String token) throws Exception {
+    Marker[] held = {new Marker(), new Marker(), new Marker()};
+    String name = "[\"" + Marker.class.getName() + "\",3,";
+    try (Socket s = new Socket(InetAddress.getLoopbackAddress(), port)) {
+      s.setSoTimeout(10000);
+      BufferedReader in = new BufferedReader(new InputStreamReader(s.getInputStream()));
+      String script = "auth " + token + "\nchecked memory objects wrong\nchecked memory objects\nchecked memory objects live\n";
+      s.getOutputStream().write(script.getBytes(StandardCharsets.UTF_8));
+      expect("histogram: authenticated", "ok".equals(in.readLine()));
+      expect("histogram: bad options fail on the same connection", in.readLine().startsWith("failed error: usage:"));
+      String all = in.readLine(), live = in.readLine();
+      expect("histogram: held objects counted", all.startsWith("ok {") && all.contains(name) && all.contains("\"live\":false"));
+      expect("histogram: held objects survive collection", live.startsWith("ok {") && live.contains(name) && live.contains("\"live\":true"));
+      java.lang.ref.Reference.reachabilityFence(held);
+    }
   }
 
   private static void log() {
@@ -128,6 +147,7 @@ final class ControlCheck {
 
     Control.start(0, file.toString());
     int port = Integer.parseInt(Files.readString(dir.resolve("control.port")).strip());
+    histogram(port, token);
     expect("over the socket: the token is answered ok", "ok".equals(say(port, "auth " + token + "\n")));
     expect("over the socket: after the token, a stream command is served, not refused",
         "ok".equals(say(port, "auth " + token + "\nrelaywatch\n")));
