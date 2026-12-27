@@ -278,6 +278,11 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   dismissing it after a failed pixel copy used to crash text selection. Checked by `apksim://exit?kind=magnifier`.
 - `ShadowFastRipple`: forces the SOLID ripple with software animation. The patterned ripple's per-pixel shader
   cost ~15 ms a frame, and its render-thread animation never finished, because there is no native looper.
+- In the flattened framework, `ViewGroup.addDisappearingView` clears a removed child's animation when both
+  the group and the child are detached and no explicit view transition owns the child. A timer can continue
+  replacing children after detach. No draw pass then reaches `finishAnimatingView`, so `mDisappearingChildren`
+  would hold every old subtree and its native render nodes. Attached views keep the usual drawing path.
+  `startViewTransition` and `endViewTransition` still own explicit transitions even off-window.
 - `ShadowUiThreadVectorAnimations` (running instances only): an AnimatedVectorDrawable (a framework indeterminate
   ProgressBar's spinner, checkbox and switch transitions) animates on AOSP's UI-thread animator, as the framework
   does for a software canvas. Its render-thread animator advanced only in frames the main thread drew anyway (HWUI

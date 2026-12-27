@@ -55,6 +55,8 @@ and DomainVerificationDebug. State is per package and host, only for hosts the m
 tests too, and is not kept across a relaunch. It does not change which app a link opens in. Errors print as on a device;
 their exit status reaches only a client that asks for `shell,v2`. Not done: `verify-app-links` and
 `get-app-link-owners` (nothing verifies here), and the looser host picking for apps that target below 31.
+Running apps disable ShadowLog's unbounded test history in `SimRunner` before application startup.
+Instrumentation tests keep that history for assertions. Both still write to `ShadowLog.stream`.
 `adb logcat` reads `AdbLog`: ShadowLog.stream is replaced by a
 tee that timestamps lines into a 20k-line ring and still passes them on (`logcat on` keeps working; a watcher puts the
 tee back when the stream is reassigned); supports `-d -c -t N|TIME -T N|TIME -s -e`, `TAG:LEVEL` and `*:S`.

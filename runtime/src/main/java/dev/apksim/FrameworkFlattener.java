@@ -91,7 +91,7 @@ public final class FrameworkFlattener {
   private static final String FOR_TYPE_DESC = "Lorg/robolectric/util/reflector/ForType;";
   private static final String DIRECT_DESC = "Lorg/robolectric/util/reflector/Direct;";
   private static final String WITH_NAME_DESC = "Lorg/robolectric/util/reflector/WithType;";
-  private static final String VERSION = "b2-v21";
+  private static final String VERSION = "b2-v22";
   /** Classes whose static fields live in {@code X$ApksimStatics} (see the class comment). */
   private static final Set<String> STATICS_APART = Set.of("org/ccil/cowan/tagsoup/HTMLScanner");
   private static final String STATICS_SUFFIX = "$ApksimStatics";
@@ -1159,6 +1159,10 @@ public final class FrameworkFlattener {
     if ("android/app/Activity".equals(cls) && addActivityUiContextOverrides(cn)) {
       modified[0] = true;
     }
+    if ("android/view/ViewGroup".equals(cls)) {
+      skipDetachedExitAnimation(cn);
+      modified[0] = true;
+    }
     if (XML_FACTORIES.contains(cls)) {
       addXIncludeRefusal(cn);
       modified[0] = true;
@@ -1167,6 +1171,36 @@ public final class FrameworkFlattener {
     ClassWriter cw = new ClassWriter(0);
     cn.accept(cw);
     return cw.toByteArray();
+  }
+
+  /**
+   * A removed child's legacy animation normally ends in View.draw, which removes it from
+   * mDisappearingChildren. A detached carousel can still replace children on a timer. There is no
+   * draw pass to finish those animations, and its detach cleanup has already run. Keep explicit
+   * transitions (endViewTransition owns them) and all attached children on the framework path.
+   */
+  private static void skipDetachedExitAnimation(org.objectweb.asm.tree.ClassNode group) {
+    var add = group.methods.stream()
+        .filter(m -> m.name.equals("addDisappearingView") && m.desc.equals("(Landroid/view/View;)V"))
+        .findFirst().orElseThrow(() -> new IllegalStateException("ViewGroup.addDisappearingView missing"));
+    var guard = new org.objectweb.asm.tree.MethodNode(ASM);
+    var keep = new org.objectweb.asm.Label();
+    for (int slot = 0; slot <= 1; slot++) {  // parent, child
+      guard.visitVarInsn(Opcodes.ALOAD, slot);
+      guard.visitFieldInsn(Opcodes.GETFIELD, "android/view/View", "mAttachInfo", "Landroid/view/View$AttachInfo;");
+      guard.visitJumpInsn(Opcodes.IFNONNULL, keep);
+    }
+    guard.visitVarInsn(Opcodes.ALOAD, 0);
+    guard.visitVarInsn(Opcodes.ALOAD, 1);
+    guard.visitMethodInsn(Opcodes.INVOKEVIRTUAL, group.name, "isViewTransitioning", "(Landroid/view/View;)Z", false);
+    guard.visitJumpInsn(Opcodes.IFNE, keep);
+    guard.visitVarInsn(Opcodes.ALOAD, 1);
+    guard.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "android/view/View", "clearAnimation", "()V", false);
+    guard.visitInsn(Opcodes.RETURN);
+    guard.visitLabel(keep);
+    guard.visitFrame(Opcodes.F_SAME, 0, null, 0, null);
+    add.instructions.insert(guard.instructions);
+    add.maxStack = Math.max(add.maxStack, 2);
   }
 
   /**

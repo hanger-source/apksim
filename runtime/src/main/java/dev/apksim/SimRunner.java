@@ -369,6 +369,9 @@ public class SimRunner extends RobolectricTestRunner {
       if (System.getProperty("apksim.instrument") == null) {
         untracedDevice();
         realViewAnimations();
+        // ShadowLog streams to logcat before keeping each message and Throwable for test assertions.
+        // A running app never resets those two unbounded queues. Keep the stream and AdbLog's ring only.
+        org.robolectric.shadows.ShadowLog.setCaptureLogsEnabled(false);
       }
       if (TestActivities.testRun()) SystemLimits.testStarting(testName);
       // SystemClock's shadow reads it; super publishes it again.
