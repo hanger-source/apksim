@@ -16,7 +16,7 @@ final class ElfLoader {
   private static final String ABI_DIR = "lib/" + HostOs.apkAbi() + "/";
   private static Path libDir;
   // The low two bits of the worker epoch in bionic.c.
-  static final int WORKERS_FREE = 0, WORKERS_IDLE = 1, WORKERS_WHEEL = 2;
+  static final int WORKERS_FREE = 0, WORKERS_IDLE = 1, WORKERS_ACTIVE = 2;
   private static int workerPace;
   private static final StackWalker CALLER = StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE);
 

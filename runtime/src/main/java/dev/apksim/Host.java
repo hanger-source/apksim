@@ -290,7 +290,7 @@ public class Host {
     long last = System.nanoTime();
     boolean idlePacing = Boolean.getBoolean("apksim.idlePacing");
     int workerPace = ElfLoader.WORKERS_FREE;
-    boolean wheelInput = false;
+    boolean navigationInput = false;
     long interactiveUntil = last;
     clockBaseMs = SystemClock.uptimeMillis();
     clockBaseNanos = last;
@@ -327,14 +327,17 @@ public class Host {
         // Opt-in for long-lived windows. Keep the regular cadence through launches, flings and video.
         boolean resting = idlePacing && exposure != SimWindow.EXPOSURE_NONE && start >= interactiveUntil && !controls.busy()
             && !dev.apksim.video.VideoSurfaces.videoPlaying();
-        // A trackpad needs interactive vsyncs. A guest loop that was already using a core
-        // while idle need not take it back. The wheel mode never admits another worker.
+        // Touch, wheel, Back and frame readers (including a single JPEG) need full-rate
+        // vsyncs. Only a worker already busy at idle can keep its separate CPU budget.
         int pace = resting ? ElfLoader.WORKERS_IDLE : ElfLoader.WORKERS_FREE;
-        if (!resting && workerPace != ElfLoader.WORKERS_FREE && replay == null && drag == null && touchTarget == null
-            && !watchingFrames() && !controls.busy() && !dev.apksim.video.VideoSurfaces.videoPlaying()) {
+        if (!resting && workerPace != ElfLoader.WORKERS_FREE && replay == null
+            && !recordingOrSharing() && !controls.busy() && !dev.apksim.video.VideoSurfaces.videoPlaying()) {
           SimWindow.Event queued = pendingScript.peek();
           if (queued == null && SimWindow.holdsEvent()) queued = SimWindow.peek();
-          if (queued != null ? queued.type() == SimWindow.WHEEL : wheelInput && start < interactiveUntil) pace = ElfLoader.WORKERS_WHEEL;
+          if (drag != null || (queued != null ? navigation(queued)
+              : FrameStream.active() || navigationInput && (touchTarget != null || start < interactiveUntil))) {
+            pace = ElfLoader.WORKERS_ACTIVE;
+          }
         }
         if (pace != workerPace) {
           ElfLoader.paceWorkers(pace);
@@ -367,10 +370,14 @@ public class Host {
             Drag swipe = replayed == null && drag != null && !drag.hold ? drag : null;
             lastInput = start;
             interactiveUntil = start + 2_000_000_000L;
-            wheelInput = e.type() == SimWindow.WHEEL;
-            if (!wheelInput && workerPace != ElfLoader.WORKERS_FREE) {
-              workerPace = ElfLoader.WORKERS_FREE;
-              ElfLoader.paceWorkers(workerPace);
+            navigationInput = navigation(e);
+            // A window event can arrive after peek(). Switch before dispatching it.
+            if (workerPace != ElfLoader.WORKERS_FREE) {
+              int inputPace = navigationInput ? ElfLoader.WORKERS_ACTIVE : ElfLoader.WORKERS_FREE;
+              if (inputPace != workerPace) {
+                workerPace = inputPace;
+                ElfLoader.paceWorkers(workerPace);
+              }
             }
             if (scripted && cursorOn()) SimWindow.cursor(e);
             if (e.type() == SimWindow.COMMAND) {
@@ -1664,6 +1671,14 @@ public class Host {
     });
     settledTreeRev = -1;
     if (gridHz() < 120) postInputFrames = 4;
+  }
+
+  /** Input that can keep an already busy worker on the interactive budget. */
+  private static boolean navigation(SimWindow.Event event) {
+    return switch (event.type()) {
+      case DRAG, SimWindow.DOWN, SimWindow.MOVE, SimWindow.UP, SimWindow.WHEEL, SimWindow.BACK -> true;
+      default -> false;
+    };
   }
 
   /** The next input to dispatch: a timed drag's, else scripted input, else the window's. */
@@ -3492,8 +3507,12 @@ public class Host {
     return capAllowsFrame(lastRenderMs);
   }
 
+  private boolean recordingOrSharing() {
+    return controls.recordingScreen() || FlightRecorder.screen || SharedSurface.active();
+  }
+
   private boolean watchingFrames() {
-    return controls.recordingScreen() || FlightRecorder.screen || FrameStream.active() || SharedSurface.active();
+    return recordingOrSharing() || FrameStream.active();
   }
 
   private boolean deferRaster() {

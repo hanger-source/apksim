@@ -248,12 +248,15 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   The worker targets 5% CPU. Both the duration of the next sample and its utilization exclude the
   worker's own waits. At 5%, a wall second left just 50 ms to sample and a short scheduling delay
   could send the same busy loop back to full speed every other second. Each wait requested
-  is at most 2 ms. During a wheel gesture only a worker already meeting that criterion at idle can
-  still yield. It gets 25% of a core, requests waits of at most 250 µs and stops yielding at the first
-  gap over 8 ms. The wheel never classifies a new worker. Touch, keys and other interactions invalidate
-  all samples, including on a thread that made no calls through the interaction. This trades throughput
-  of continuous computation for lower CPU. Workers that never free memory have no such yield point.
-  The UI thread and host services do not participate.
+  is at most 2 ms. Single-finger touches, swipes, wheel input, Back and `stream` let only a worker
+  already identified at idle keep yielding. Its budget rises to 25% of a core, with each requested
+  wait at most 250 µs. A page transition can deschedule a continuously computing thread for 12–15 ms.
+  This time reduces the next wait. As at idle a gap over 50 ms releases the worker. Keys, replay,
+  prompts, video playback, recording and shared-surface delivery invalidate the samples, even on a
+  worker that made no calls through the interaction. The UI thread, host services and workers that
+  never free memory have no such waits. Continuous computation on a qualifying thread can take longer.
+  Set `APKSIM_TRACE_WORKERS=1` before launch to log policy transitions (0 unrestricted, 1 idle,
+  2 interactive), classification changes, gaps and sampled CPU time. Only idle can admit a new worker.
 - `setpriority` answers 0 and changes nothing on the Mac: macOS refuses a Linux tid with ESRCH, and Flutter's engine logs a
   failure for each thread it sets a priority on. On Linux it is the kernel's, but a raise a container's process may not make (EACCES, EPERM), which
   Android lets an app do, is 0 and changes nothing too. `loaderfixture.c` `priority` / `NativeLoaderTest.setpriorityOnOwnThreadsSucceeds`.

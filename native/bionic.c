@@ -1020,9 +1020,9 @@ static void make_exit_key(void) { pthread_key_create(&exit_key, thread_exiting);
 // A guest pthread can compute continuously without ever polling, reading a clock or awaiting a frame.
 // When Host opts into idle pacing, sample at calls returning memory to the host. This is outside the
 // allocator, on the worker itself, never a suspension of another thread or a wait on the UI thread.
-// As in ElfLoader. Only idle can classify a worker. A wheel gesture can carry an
+// As in ElfLoader. Only idle can classify a worker. Navigation and streaming can carry an
 // existing classification across the change of frame rate, until the worker pauses.
-enum { WORKERS_FREE = 0, WORKERS_IDLE = 1, WORKERS_WHEEL = 2, WORKER_MODE_MASK = 3 };
+enum { WORKERS_FREE = 0, WORKERS_IDLE = 1, WORKERS_ACTIVE = 2, WORKER_MODE_MASK = 3 };
 static _Atomic unsigned worker_epoch;
 static mach_timebase_info_data_t idle_timebase;
 static __thread int guest_worker;
@@ -1035,6 +1035,9 @@ void bionic_pace_workers(int mode) {
   // Invalidate even a worker that made no calls during an interaction.
   if (mode == WORKERS_FREE) epoch += WORKER_MODE_MASK + 1;
   atomic_store(&worker_epoch, (epoch & ~WORKER_MODE_MASK) | mode);
+  if (getenv("APKSIM_TRACE_WORKERS")) {
+    fprintf(stderr, "[apksim] worker pace %.3f mode=%d\n", clock_gettime_nsec_np(CLOCK_REALTIME) / 1e9, mode);
+  }
 }
 
 static void pace_worker(unsigned epoch) {
@@ -1045,13 +1048,21 @@ static void pace_worker(unsigned epoch) {
   if (period == epoch && now - last < (busy_worker ? 50000 : 1000000)) return;
   uint64_t cpu = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
   uint64_t elapsed = now - start, used = cpu - cpu_start;
-  int wheel = (epoch & WORKER_MODE_MASK) == WORKERS_WHEEL;
-  int gap = now - last > (wheel ? 8000000 : 50000000);
+  int active = (epoch & WORKER_MODE_MASK) == WORKERS_ACTIVE;
+  // A runnable thread can be descheduled for more than one frame during a transition.
+  // Count that time against its next wait. As at idle, a 50 ms break drops the limit.
+  int gap = now - last > 50000000;
   // Retest after a second outside our own waits. At 5% a wall second gives only 50 ms of
   // work, so one 13 ms scheduling delay could otherwise send a busy loop back to full speed.
   if (period != epoch || gap || elapsed - waited >= 1000000000) {
+    int was_busy = busy_worker;
     if (period == epoch) busy_worker = !gap && used * 5 >= (elapsed - waited) * 4;
     else busy_worker = busy_worker && !gap && !((period ^ epoch) & ~WORKER_MODE_MASK);
+    if (was_busy != busy_worker && getenv("APKSIM_TRACE_WORKERS")) {
+      fprintf(stderr, "[apksim] worker pace %.3f busy=%d mode=%u gap=%.3fms work=%.1fms cpu=%.1fms\n",
+          clock_gettime_nsec_np(CLOCK_REALTIME) / 1e9, busy_worker, epoch & WORKER_MODE_MASK, (now - last) / 1e6,
+          (elapsed - waited) / 1e6, used / 1e6);
+    }
     period = epoch;
     start = now;
     cpu_start = cpu;
@@ -1059,11 +1070,10 @@ static void pace_worker(unsigned epoch) {
   }
   last = now;
   if (!busy_worker) return;
-  // Leave more CPU to the worker during a wheel gesture and keep each yield under
-  // a quarter millisecond. A gap of one 120 Hz frame removes the limit altogether.
-  uint64_t target = used * (wheel ? 4 : 20);
+  // Leave more CPU to the worker during interaction and keep each yield short.
+  uint64_t target = used * (active ? 4 : 20);
   if (target <= elapsed) return;
-  uint64_t ns = target - elapsed, limit = wheel ? 250000 : 2000000;
+  uint64_t ns = target - elapsed, limit = active ? 250000 : 2000000;
   if (ns > limit) ns = limit;
   mach_wait_until(mach_absolute_time() + ns * idle_timebase.denom / idle_timebase.numer);
   last = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
@@ -1075,7 +1085,7 @@ static void s_free(void *p) {
   static __thread unsigned samples;
   unsigned epoch = atomic_load_explicit(&worker_epoch, memory_order_acquire);
   unsigned mode = epoch & WORKER_MODE_MASK;
-  if (!mode || !guest_worker || (mode == WORKERS_WHEEL && !busy_worker) || (++samples & (busy_worker ? 3 : 63))) return;
+  if (!mode || !guest_worker || (mode == WORKERS_ACTIVE && !busy_worker) || (++samples & (busy_worker ? 3 : 63))) return;
   int saved = errno;
   pace_worker(epoch);
   errno = saved;
