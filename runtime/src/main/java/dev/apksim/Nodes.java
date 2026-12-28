@@ -1,5 +1,6 @@
 package dev.apksim;
 
+import android.content.res.Resources;
 import android.graphics.Rect;
 import android.os.Bundle;
 import android.view.View;
@@ -155,11 +156,12 @@ final class Nodes {
     listItem(v, info);
     // A View reports its id only to a service that asked for ids (FLAG_REPORT_VIEW_IDS): given here, as UiAutomator
     // would get it, so `nodes` and journeys can find an unlabelled button by its id.
-    if (info.getViewIdResourceName() == null && v.getId() != View.NO_ID && v.getId() > 0) {
+    int id = v.getId();
+    if (info.getViewIdResourceName() == null && id != View.NO_ID && Resources.resourceHasPackage(id)) {
       try {
-        info.setViewIdResourceName(v.getResources().getResourceName(v.getId()));
+        info.setViewIdResourceName(v.getResources().getResourceName(id));
       } catch (RuntimeException e) {
-        // a generated id with no resource name
+        // The package may not be loaded in this view's Resources.
       }
     }
     visit.accept(new Node(v, AccessibilityNodeProvider.HOST_VIEW_ID, info), depth);

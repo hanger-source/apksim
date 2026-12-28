@@ -137,14 +137,16 @@ final class InspectTree {
   static String idName(View v) {
     int id = v.getId();
     if (id == View.NO_ID) return null;
+    // View.generateViewId() has no package. Keep the number, never cache it as a resource.
+    if (!Resources.resourceHasPackage(id)) return "0x" + Integer.toHexString(id);
     String n = ID_NAMES.get(id);
     if (n == null) {
       try {
-        n = id > 0 ? v.getResources().getResourceName(id) : null;
+        n = v.getResources().getResourceName(id);
       } catch (Resources.NotFoundException | NullPointerException e) {
         n = null;
       }
-      if (n == null) n = "0x" + Integer.toHexString(id);  // a generated id (View.generateViewId) has no name
+      if (n == null) n = "0x" + Integer.toHexString(id);
       ID_NAMES.put(id, n);
     }
     return n;

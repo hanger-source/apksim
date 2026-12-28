@@ -157,11 +157,14 @@ final class ViewTree {
   private static String idName(View v) {
     int id = v.getId();
     if (id == View.NO_ID) return null;
-    try {
-      return v.getResources().getResourceEntryName(id);
-    } catch (Resources.NotFoundException | NullPointerException e) {
-      return "0x" + Integer.toHexString(id);
+    if (Resources.resourceHasPackage(id)) {
+      try {
+        return v.getResources().getResourceEntryName(id);
+      } catch (Resources.NotFoundException | NullPointerException e) {
+        // A resource from another package can also have no name here.
+      }
     }
+    return "0x" + Integer.toHexString(id);
   }
 
   private static String visibility(View v) {
