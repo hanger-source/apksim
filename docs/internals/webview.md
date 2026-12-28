@@ -15,10 +15,25 @@ Message ports are missing without a word ("Not done" below).
 
 Set `APKSIM_OPENJFX` to the directory of Linux JavaFX modules at build and launch. The separate
 `runtime/src/linux/java` sources compile against JavaFX 26 on JDK 24. The Mac class path is unchanged.
-Glass runs headless with software Prism. `FxPage` hosts a WebView on the JavaFX thread. Its unmanaged
-node has the Android viewport size independent of the tiny Stage, so a tall phone is not clipped to
-Glass's virtual screen. Only one frame can be waiting for Android. `LinuxWebView` hands it to the Android
-canvas, forwards input and dispatches client callbacks. The normal frame encoder captures the composed display.
+Glass runs headless with software Prism. `FxPage` hosts a WebView on the JavaFX thread.
+`AndroidSurface` implements OpenJFX's embedding interface. Its `EmbeddedWindow` uses the Android
+viewport size independently of the virtual desktop. WebView zoom accounts for Android density.
+The build and launcher grant only the `javafx.web` module access to JavaFX's internal embedding,
+stage and cursor packages. Check these interfaces when upgrading OpenJFX.
+
+The embedded scene signals changes with `repaint` on the renderer. The host reads premultiplied
+pixels here while the scene already holds its render lock. Reading them later on the FX thread
+could block input for another full paint. At most two reusable buffers are needed. While
+`LinuxWebView` copies one into an Android bitmap, further repaints replace the pending frame.
+Android receives the newest frame even if the page then goes idle. Hiding a page releases its
+window peer and buffers. The normal encoder captures the composed Android display.
+
+For static PNG and WebP, `AndroidImages` registers image loaders with JavaFX. `WebImages`
+uses Android's native `BitmapFactory` for bounds and pixels. It reports dimensions as bytes
+arrive and waits for complete image data before decoding pixels. WebKit can ask for the same
+image when probing its dimensions and again when painting. A 32 MiB in-process LRU counts
+both compressed bytes and decoded pixels. Hiding the view clears it. Other formats use
+the default JavaFX loaders.
 
 `LinuxWebView` converts pointer wheel notches with Android's scroll factors. A drag starts at touch slop
 and keeps its initial hit point. Both go to `FxPage` as JavaFX scroll events in view pixels so WebKit

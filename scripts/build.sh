@@ -22,13 +22,15 @@ if [[ -n "${APKSIM_OPENJFX:-}" ]]; then
   # into the JDK 24 headless WebKit provider without changing Android's class path.
   fx="$ROOT/runtime/src/linux/javafx"
   out="$ROOT/work/javafx-web"
+  # Keep OpenJFX's internal embedding API accessible to the host module only.
+  embed=(--add-exports=javafx.graphics/com.sun.javafx.{cursor,embed,stage}=javafx.web)
   "$JDK/bin/javac" --release 24 --module-path "$APKSIM_OPENJFX" --patch-module "javafx.web=$fx" \
-    -d "$out" "$fx"/javafx/scene/web/AndroidNavigation.java
+    "${embed[@]}" -d "$out" "$fx"/javafx/scene/web/*.java
   "$JDK/bin/java" -cp "$CP" "$ROOT/scripts/openjfx-navigation.java" "$APKSIM_OPENJFX"/javafx-web-*-linux.jar "$out"
   "$JDK/bin/jar" cf "$out.jar.new" -C "$out" .
   mv -f "$out.jar.new" "$out.jar"
   "$JDK/bin/javac" -nowarn -Xlint:none --release 24 --module-path "$APKSIM_OPENJFX" --add-modules javafx.web \
-    --patch-module "javafx.web=$out.jar" \
+    --patch-module "javafx.web=$out.jar" "${embed[@]}" \
     -cp "$ROOT/work/classes:$CP" -d "$ROOT/work/classes" "$ROOT"/runtime/src/linux/java/dev/apksim/webview/*.java
 fi
 cp -R "$ROOT/runtime/src/main/resources/." "$ROOT/work/classes/"

@@ -4,34 +4,28 @@ import android.webkit.ValueCallback;
 import java.io.File;
 import java.lang.ref.WeakReference;
 import java.util.ArrayDeque;
-import java.util.Arrays;
 import java.util.Map;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
-import javafx.animation.AnimationTimer;
 import javafx.application.Platform;
-import javafx.scene.Group;
-import javafx.scene.Scene;
-import javafx.scene.image.PixelFormat;
-import javafx.scene.image.WritableImage;
 import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyEvent;
 import javafx.scene.input.MouseButton;
 import javafx.scene.input.MouseEvent;
 import javafx.scene.input.PickResult;
 import javafx.scene.input.ScrollEvent;
+import javafx.scene.web.AndroidImages;
 import javafx.scene.web.AndroidNavigation;
+import javafx.scene.web.AndroidSurface;
 import javafx.scene.web.WebEngine;
 import javafx.scene.web.WebView;
-import javafx.stage.Stage;
-import javafx.stage.StageStyle;
 import org.json.JSONObject;
 
 /**
  * One JavaFX WebKit page. The Glass headless platform never opens a desktop surface.
- * Snapshot work stops with visibility. A displayed page keeps only a weak reference
+ * Frame delivery stops with visibility. A displayed page keeps only a weak reference
  * back to Android so a dropped WebView can be cleaned even without destroy().
  */
 final class FxPage implements Runnable {
@@ -46,14 +40,9 @@ final class FxPage implements Runnable {
   private final float density;
   private WebView view;
   private WebEngine engine;
-  private Stage stage;
-  private AnimationTimer timer;
-  private WritableImage snapshot;
-  private int[] latest, scratch;
+  private AndroidSurface surface;
   private int width, height, generation;
   private boolean visible, closed, inline, committed, reported;
-  private volatile boolean inFlight;
-  private long nextFrame, activeUntil;
   private String base, script;
   private int pageWidth, pageHeight, field;
 
@@ -94,6 +83,7 @@ final class FxPage implements Runnable {
   private void create(int w, int h, File data) {
     if (unavailable != null) return;
     try {
+      AndroidImages.install(WebImages::decode);
       view = new WebView();
       view.setContextMenuEnabled(false);
       view.setZoom(density);
@@ -128,7 +118,7 @@ final class FxPage implements Runnable {
         if (title != null) post(app -> app.title(title));
       });
       engine.documentProperty().addListener((o, old, doc) -> {
-        if (doc != null) { installBridge(); wake(); }
+        if (doc != null) installBridge();
       });
       var worker = engine.getLoadWorker();
       worker.progressProperty().addListener((o, old, fraction) -> {
@@ -160,23 +150,12 @@ final class FxPage implements Runnable {
           case CANCELLED -> AndroidNavigation.clear(engine);
           default -> {}
         }
-        wake();
       });
-      timer = new AnimationTimer() {
-        @Override public void handle(long now) {
-          if (!closed && visible && !inFlight && now >= nextFrame) draw(now);
-        }
-      };
-      // The headless Glass screen is only 1000 x 1000. A full-size phone Stage
-      // overflows its pixel buffer. Only the scene needs a visible pulse source:
-      // snapshot the full, independently sized WebView node, never the Stage.
-      view.setManaged(false);
-      stage = new Stage(StageStyle.UNDECORATED);
-      stage.setScene(new Scene(new Group(view), 1, 1));
       size(w, h);
+      surface = new AndroidSurface(view, width, height, this::draw);
     } catch (Exception | LinkageError e) {
       System.err.println("[apksim] webview: WebKit initialization failed: " + e.getClass().getName());
-      if (stage != null) stage.close();
+      if (surface != null) surface.hide();
       engine = null;
     }
   }
@@ -197,7 +176,6 @@ final class FxPage implements Runnable {
       if (closed || engine == null) return;
       try {
         action.run();
-        wake();
       } catch (RuntimeException | LinkageError e) {
         System.err.println("[apksim] webview: page action failed: " + e.getClass().getSimpleName());
       }
@@ -214,7 +192,7 @@ final class FxPage implements Runnable {
       base = to;
       inline = data != null;
       committed = reported = false;
-      latest = null;
+      surface.discard();
       script = js ? bridge : null;
       try {
         engine.setJavaScriptEnabled(js);
@@ -225,7 +203,6 @@ final class FxPage implements Runnable {
           String content = "text/html".equalsIgnoreCase(type) ? document(to, data, script) : data;
           engine.loadContent(content, type);
         }
-        wake();
       } catch (RuntimeException e) {
         AndroidNavigation.clear(engine);
         post(app -> app.failed(to, e.getClass().getSimpleName()));
@@ -263,7 +240,6 @@ final class FxPage implements Runnable {
         try {
           Object value = engine.executeScript("JSON.stringify((0,eval)(" + JSONObject.quote(source) + "))");
           if (value instanceof String s && !s.equals("undefined")) answer = s;
-          wake();
         } catch (RuntimeException e) {
           System.err.println("[apksim] webview: evaluation failed: " + e.getClass().getSimpleName());
         }
@@ -273,50 +249,34 @@ final class FxPage implements Runnable {
     });
   }
 
-  private void wake() { activeUntil = System.nanoTime() + 450_000_000L; nextFrame = 0; }
   void resize(int width, int height) { submit(() -> size(width, height)); }
 
   private void size(int w, int h) {
     width = Math.clamp(w, 1, 8192);
     height = Math.clamp(h, 1, Math.min(8192, (8 << 20) / width));
-    view.resize(width, height);
-    latest = scratch = null;
-    snapshot = null;
+    if (surface != null) surface.resize(width, height);
   }
 
   void visible(boolean show) {
     submit(() -> {
       if (visible == show) return;
       visible = show;
-      if (show) { stage.show(); timer.start(); }
+      if (show) surface.show();
       else {
-        timer.stop();
-        stage.hide();
-        latest = scratch = null;
-        snapshot = null;
+        surface.hide();
+        WebImages.clear();
       }
     });
   }
 
-  private void draw(long now) {
-    nextFrame = now + (System.nanoTime() < activeUntil ? 33_000_000 : 300_000_000);
+  private void draw(int[] pixels, Runnable consumed) {
     LinuxWebView app = owner.get();
-    if (app == null) { release(); return; }
-    if (snapshot == null) snapshot = new WritableImage(width, height);
-    if (scratch == null) scratch = new int[width * height];
-    view.snapshot(null, snapshot);
-    snapshot.getPixelReader().getPixels(0, 0, width, height, PixelFormat.getIntArgbInstance(), scratch, 0, width);
-    if (Arrays.equals(scratch, latest)) return;
+    if (app == null) { consumed.run(); release(); return; }
     if (!reported) {
       System.err.println("[apksim] webview: Linux frame " + width + "x" + height);
       reported = true;
     }
-    int[] sent = scratch;
-    scratch = latest;
-    latest = sent;
-    inFlight = true;
-    app.frame(generation, width, height, sent, () -> inFlight = false);
-    activeUntil = System.nanoTime() + 150_000_000L;
+    app.frame(generation, width, height, pixels, consumed);
     inspectLayout();
   }
 
@@ -391,17 +351,15 @@ final class FxPage implements Runnable {
   private void release() {
     if (closed) return;
     closed = true;
-    if (timer != null) timer.stop();
     if (engine != null) {
+      surface.hide();
+      if (visible) WebImages.clear();
       AndroidNavigation.clear(engine);
       engine.getLoadWorker().cancel();
       engine.load(null);
     }
-    if (stage != null) stage.close();
-    latest = scratch = null;
-    snapshot = null;
     engine = null;
     view = null;
-    stage = null;
+    surface = null;
   }
 }

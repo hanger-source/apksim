@@ -20,6 +20,7 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import java.lang.ref.Cleaner;
+import java.nio.IntBuffer;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.regex.Pattern;
@@ -258,7 +259,10 @@ final class LinuxWebView {
           if (spare != null) spare.recycle();
           spare = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
         }
-        spare.setPixels(pixels, 0, width, 0, 0, width, height);
+        // The WebKit software surface is premultiplied ARGB. Keep Skia's native
+        // channel order, just as the host renderer does for other native images.
+        WebImages.convertChannels(pixels);
+        spare.copyPixelsFromBuffer(IntBuffer.wrap(pixels));
         Bitmap b = front;
         front = spare;
         spare = b;
