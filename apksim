@@ -1445,9 +1445,8 @@ fi
 # (The JVM below is the instance: what an app's restart handed this launch is its -Dapksim.restart now, and nothing it
 # starts, a standby or its own restart, takes it from the environment.)
 unset APKSIM_RESTART APKSIM_RELAUNCH
-# macOS's date has no milliseconds; there Timing takes this process's start time instead (exec keeps the PID), which
-# spares starting python3 just to read the clock.
-[[ "$OS" == Darwin ]] || export APKSIM_T0=${APKSIM_T0:-$(date +%s%3N)}
+# Cold launches keep this PID through exec, so Timing can use its start instant on both hosts.
+# A restart supplies its own APKSIM_T0. External date implementations disagree on %3N units.
 # This launch may start the next standby (Standby.spawnNext), which inherits its sandbox.
 # Not a beamed one: what it starts would inherit its sandbox, whose rules name this process (the agent starts them).
 [[ -n "$WARM_OK" && "$FLAGS" != *b* ]] && EXTRA+=("-Dapksim.spawnStandby=$FLAGS")
