@@ -117,8 +117,34 @@ and after the untraced run: mode 0 loop only 0.33/0.33 ns, 1 two gettid calls 73
 2 block and restore 852/852 ns, 3 all four in order 1597/1598 ns. The control uses a separate
 process. This cost comparison does not predict the exact saving of a bridge change.
 
-An optimization belongs at the thread-local lookup in the bridge. Reuse a fully attached thread
-before entering the protected attach path and validate the current JNIEnv and function table before
-reusing a binding. Preserve signal protection during attachment and account for reentrancy, detach,
-thread exit and fork reset. Recheck the per-call counts and untraced latency independently.
-This workload covers steady-state Java-to-guest calls on one thread only.
+## Optimized bridge comparison
+
+On the same Linux x86_64 host with the same engine, test APK 4973208c561f and compiler,
+compare Droiduin 1c205a27fd6f against 285f311fdd0a (including JNI change 84397d0).
+Digitalis 8d41ecf7, clang 23.1.7, baseline runtime/bridge 76cfd34ee173/0951a182629b,
+candidate 17cba758cdd3/694beb97a3ad. Each column is one independent launch with seven
+untraced batches per case. Units are median thread CPU ns/op.
+
+| Input | ARM64 baseline | ARM64 candidate | Native x86_64 |
+| --- | ---: | ---: | ---: |
+| Tiny JNI | 1783.14 | 97.13 | 7.44 |
+| CRC32 before round trip | 3951.29 | 96.88 | 93.67 |
+| CRC32 after round trip | 474.96 | 96.85 | 94.02 |
+| compress2 | 17409.11 | 2460.93 | 2438.85 |
+| uncompress | 5268.73 | 345.20 | 319.91 |
+| UTF-8 to UTF-16 | 12564.25 | 2577.54 | unavailable |
+| sin | 42.77 | 30.95 | 9.76 |
+
+The JNI-only build measured 99.24 ns on the earlier APK. Separate strace runs on that build
+and on the final candidate both showed zero gettid and rt_sigprocmask calls in all seven
+131072-call windows. This measures repeated Java-to-guest calls on one JVM worker.
+First attachment still uses the protected path. The JNI table lookup remains live.
+
+A separate sample of the candidate with the original APK attributed 86/89 pre-compression CRC
+samples and 139/151 decompression samples to host zlib-ng. ICU 78.3 took 156/158 conversion
+samples. For sin, 43/115 were in host libm and 67/115 in the translated benchmark loop.
+The updated APK also checks a short output buffer, a corrupt checksum, ICU preflight,
+supplementary characters, invalid UTF-8 and the replacement count. Expect ROUNDTRIP 51 on
+the baseline and 55 with this host zlib. Compare decoded bytes, not encoded length.
+Run report.py separately across different zlib implementations. Stream state, allocator
+callbacks, guest mutexes and ICU objects remain guest-owned. No other ICU major was tested.

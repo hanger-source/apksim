@@ -32,6 +32,28 @@ static unsigned short text[4096];
 typedef unsigned short *(*convert_fn)(unsigned short *, int, int *, const char *, int, int *);
 static convert_fn convert;
 
+static int check_conversion(void *lib) {
+  typedef unsigned short *(*with_sub_fn)(unsigned short *, int, int *, const char *, int,
+                                         int, int *, int *);
+  with_sub_fn sub = (with_sub_fn)dlsym(lib, "u_strFromUTF8WithSub_78");
+  if (!sub) return -10;
+  int status = 0, len = 0, count = 0;
+  unsigned short buf[4] = {0, 0, 0, 0x1234};
+  convert(0, 0, &len, "A\xf0\x9f\x98\x80", 5, &status);
+  if (status != 15 || len != 3) return -11; // U_BUFFER_OVERFLOW_ERROR
+  status = 0;
+  convert(buf, 4, &len, "A\xf0\x9f\x98\x80", 5, &status);
+  if (status || len != 3 || buf[0] != 'A' || buf[1] != 0xd83d || buf[2] != 0xde00 || buf[3])
+    return -12;
+  convert(buf, 4, &len, "a\xff", 2, &status);
+  if (status != 10) return -13; // U_INVALID_CHAR_FOUND
+  status = 0;
+  sub(buf, 4, &len, "a\xff", 2, 0xfffd, &count, &status);
+  if (status || len != 2 || count != 1 || buf[0] != 'a' || buf[1] != 0xfffd || buf[2])
+    return -14;
+  return 0;
+}
+
 long Java_dev_apksim_adapterfixture_ProfileActivity_run(void *env, void *cls, int id, int n) {
   if (id == -1) return now(1);
   if (id == -2) return now(3);
@@ -104,6 +126,8 @@ long Java_dev_apksim_adapterfixture_ProfileActivity_run(void *env, void *cls, in
       if (!convert) {
         void *lib = dlopen("libicuuc.so", 2);
         if (!lib || !(convert = (convert_fn)dlsym(lib, "u_strFromUTF8_78"))) return -5;
+        int error = check_conversion(lib);
+        if (error) return error;
       }
       for (int i = 0; i < n; i++) {
         int status = 0, len = 0;
@@ -133,6 +157,12 @@ long Java_dev_apksim_adapterfixture_ProfileActivity_run(void *env, void *cls, in
       if (compress2(dest, &size, input, 4096, 1) || uncompress(restored, &len, dest, size)
           || len != 4096) return -8;
       for (int i = 0; i < 4096; i++) if (restored[i] != input[i]) return -9;
+      len = 4095;
+      restored[4095] = 42;
+      if (uncompress(restored, &len, dest, size) != -5 || restored[4095] != 42) return -15;
+      dest[size - 1] ^= 1; // Corrupt the Adler checksum, expect Z_DATA_ERROR.
+      len = sizeof restored;
+      if (uncompress(restored, &len, dest, size) != -3) return -16;
       return size;
     }
     default: return -1;
