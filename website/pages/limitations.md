@@ -65,6 +65,8 @@ The supported answer today is one process per app. An app whose processes keep s
 
 `android:isolatedProcess` services run in that process too, and `Process.isIsolated()` is false. `android:sharedUserId` is ignored: no other app shares this one's user id or files.
 
+On macOS, a native library that needs to read `/proc/self/maps` can use `APKSIM_SELF_MAPS=1` at launch. Enable it only for a trusted app. Each open exposes a read-only snapshot of its host process, including JVM mappings and host file paths. Libraries loaded into anonymous memory appear as anonymous regions. Other processes' maps and `smaps` remain unavailable.
+
 ## Recording and media sources
 
 With `--camera fake`, use Camera2 and `MediaRecorder.VideoSource.SURFACE` to record the simulated

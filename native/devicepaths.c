@@ -340,8 +340,7 @@ static char *const *fts_paths(char *const *argv, char **store, char (*bufs)[PATH
 // ("Threads" and "Open files" below). Asking about a file (stat, access, opendir)
 // reaches an empty one, as long as a device says they are. Nothing there can be written, made, renamed or deleted
 // (proc_refuses). Everything else under /proc is not found on a Mac, among it what a device refuses an app (/proc/stat,
-// uptime, loadavg: SELinux), and /proc/self/maps and smaps, which native hooking libraries would patch code by
-// (storage-and-device.md says why there is no true one).
+// uptime, loadavg: SELinux). The host's own mappings are opt-in (self_maps below).
 //
 // Two clocks: Java's SystemClock is Robolectric's, the app's native code reads the host's. The start is on the clock of
 // whoever opens the file, the JDK's file calls or anybody else (from_java). So on Linux only the JDK's opens are served:
@@ -356,6 +355,7 @@ static int app_uid;
 static long long proc_start_native;  // the same moment on the clock the app's native code reads (bionic.c clock_a2d)
 static long long mem_total_kb, mem_available_kb, mem_free_kb;
 static int proc_cpus;                // Runtime.availableProcessors()
+static int proc_maps;                // APKSIM_SELF_MAPS=1 at process start, Mac only
 static volatile uint64_t main_thread;  // macOS's id of the Android main thread, whose Linux id is the process's
 #endif
 #define PROC_MAX 32768
@@ -429,7 +429,7 @@ __attribute__((visibility("default"))) long apksim_thread_id_of(pthread_t t) {
 #endif
 
 // P_OWN_STAT: /proc/TID/stat, which has the thread's id, name and state with the process's times, as /proc/self/task/TID/stat has not.
-enum { P_NONE, P_STAT, P_OWN_STAT, P_STATUS, P_COMM, P_STATM, P_CMDLINE, P_MEMINFO, P_CPUINFO, P_LIMITS, P_IO };
+enum { P_NONE, P_STAT, P_OWN_STAT, P_STATUS, P_COMM, P_STATM, P_CMDLINE, P_MEMINFO, P_CPUINFO, P_LIMITS, P_IO, P_MAPS };
 
 #ifdef __APPLE__
 /** [s] as a number written the way the kernel names a folder by it, up to its end or a '/' ([rest]); -1 when it is none. */
@@ -522,6 +522,7 @@ static int proc_file(const char *p, long long *tid) {
     if (!strcmp(r, "comm")) return P_COMM;
 #ifdef __APPLE__
     if (!strcmp(r, "statm")) return P_STATM;
+    if (proc_maps && !*tid && !strcmp(r, "maps")) return P_MAPS;
     if (!strcmp(r, "cmdline")) return P_CMDLINE;
     if (!strcmp(r, "limits")) return P_LIMITS;
     if (!strcmp(r, "io")) return P_IO;
@@ -701,7 +702,7 @@ static int proc_folder(void) {
   static int made;
   pthread_mutex_lock(&proc_lock);
   if (!made) {
-    static const char *const OWN[] = {"task", "fd", "stat", "status", "comm", "statm", "cmdline", "limits", "io"};
+    static const char *const OWN[] = {"task", "fd", "stat", "status", "comm", "statm", "cmdline", "limits", "io", "maps"};
     char d[PATH_MAX + 64], f[PATH_MAX + 96], me[16];
     snprintf(me, sizeof me, "%d", (int)getpid());
     mkdir(proc_root, 0700);
@@ -716,6 +717,7 @@ static int proc_folder(void) {
     snprintf(d, sizeof d, "%s/proc/%s", proc_root, me);
     mkdir(d, 0755);
     for (size_t i = 0; i < sizeof OWN / sizeof OWN[0]; i++) {
+      if (!proc_maps && !strcmp(OWN[i], "maps")) continue;
       snprintf(f, sizeof f, "%s/%s", d, OWN[i]);
       if (i > 1) close(open(f, O_CREAT | O_WRONLY, 0444));
       else if (mkdir(f, 0755) && errno == EEXIST) empty_folder(f, 1);
@@ -1144,11 +1146,54 @@ static int proc_unwritable(int at, const char *p) {
   return fd >= 0 && !rest[0] && fd_writable(fd) ? 0 : proc_refuses_at(at, p);
 }
 
+// A read-only snapshot of this process, including the JVM. Report the kernel's actual backing files,
+// never infer an ELF file offset for anonymous pages copied by the loader. Larger than proc_buf.
+static int self_maps(int flags) {
+  char *bytes = NULL;
+  size_t size = 0;
+  FILE *out = open_memstream(&bytes, &size);
+  if (!out) return -1;
+  uint64_t at = 0;
+  int ok = 1;
+  for (;;) {
+    struct proc_regionwithpathinfo region = {0};
+    if (proc_pidinfo(getpid(), PROC_PIDREGIONPATHINFO, at, &region, sizeof region) != sizeof region) break;
+    const struct proc_regioninfo *r = &region.prp_prinfo;
+    const struct vinfo_stat *st = &region.prp_vip.vip_vi.vi_stat;
+    uint64_t end = r->pri_address + r->pri_size;
+    if (end <= at || !r->pri_size) break;
+    at = end;
+    int prot = r->pri_protection;
+    int shared = r->pri_share_mode == SM_SHARED || r->pri_share_mode == SM_TRUESHARED || r->pri_share_mode == SM_SHARED_ALIASED;
+    if (fprintf(out, "%08llx-%08llx %c%c%c%c %08llx %02x:%02x %-10llu ",
+                (unsigned long long)r->pri_address, (unsigned long long)end, prot & VM_PROT_READ ? 'r' : '-',
+                prot & VM_PROT_WRITE ? 'w' : '-', prot & VM_PROT_EXECUTE ? 'x' : '-', shared ? 's' : 'p',
+                (unsigned long long)r->pri_offset, major(st->vst_dev), minor(st->vst_dev), (unsigned long long)st->vst_ino) < 0) {
+      ok = 0;
+      break;
+    }
+    const char *name = region.prp_vip.vip_path;
+    for (size_t i = 0; i < sizeof region.prp_vip.vip_path && name[i]; i++) {
+      if (name[i] == '\n') fputs("\\012", out);
+      else fputc(name[i], out);
+    }
+    if (fputc('\n', out) == EOF || ferror(out)) {
+      ok = 0;
+      break;
+    }
+  }
+  if (fclose(out)) ok = 0;
+  int fd = ok && size ? text_fd(bytes, size, flags) : -1;
+  free(bytes);
+  return fd;
+}
+
 /** A descriptor on the text of [p] if it is a served file opened to be read; -1 for the call to go on. */
 static int proc_open(const char *p, int flags, const void *caller) {
   long long tid;
   int file = proc_file(p, &tid);
   if (!file || (flags & O_ACCMODE) != O_RDONLY || (flags & O_DIRECTORY) || !proc_folder()) return -1;
+  if (file == P_MAPS) return self_maps(flags);
   int java = from_java(caller);
   pthread_mutex_lock(&proc_lock);
   size_t n = proc_text(file, tid, java, proc_buf);
@@ -2071,6 +2116,8 @@ JNIEXPORT void JNICALL Java_dev_apksim_DevicePaths_nativeProcess(JNIEnv *env, jc
     mem_total_kb = total >> 10, mem_available_kb = available >> 10, mem_free_kb = mfree >> 10;
     proc_cpus = cpus;
     if (!proc_root_len && strlen(f) + 64 < PATH_MAX) {
+      const char *maps = getenv("APKSIM_SELF_MAPS");
+      proc_maps = maps && !strcmp(maps, "1");
       snprintf(proc_root, sizeof proc_root, "%s", f);
       proc_root_len = strlen(proc_root);
     }

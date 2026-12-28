@@ -247,7 +247,7 @@ final class AppCallbacks {
 
   /**
    * Records who registers Application callbacks (test runs only; otherwise the framework's calls, unchanged), and names
-   * the process before the Application has its context.
+   * the process and binds its storage before the Application has its context.
    */
   @Implements(Application.class)
   public static class ShadowSimApplication extends ShadowApplication {
@@ -267,6 +267,16 @@ final class AppCallbacks {
         DevicePaths.processIs(process, context.getApplicationInfo());
       } else if ("android".equals(context.getPackageName())) {
         DevicePaths.foldersAreMade();
+      }
+      // Application.attachBaseContext can already open databases, map files and cache file descriptors.
+      // Swapping the data folder at onCreate would unlink those files under the running app.
+      String pkg = System.getProperty("apksim.package");
+      if (pkg != null && !TestActivities.testRun() && pkg.equals(context.getPackageName())) {
+        try {
+          Host.usePersistentDataDir(pkg);
+        } catch (Exception e) {
+          throw new IllegalStateException("app data slot", e);
+        }
       }
       super.callAttach(context);
     }

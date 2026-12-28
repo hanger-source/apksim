@@ -282,6 +282,7 @@ static uint32_t native_fields(uint32_t op) {
   const uint32_t d = 1, n = 1 << 5, a = 1 << 10, m = 1 << 16;
   switch (op >> 24) {
     case 0x90: case 0xb0: case 0xd0: case 0xf0: return d; // ADRP
+    case 0x13: case 0x93: return (op & (1u << 23)) ? d|n|m : d|n;  // EXTR reads Rm as well as Rn
     case 0x28: case 0x29: return d|n|a;
     case 0x5a: return d|n|m;
     case 0x7a: case 0xfa: // CCMP: Rn and either an immediate or Rm

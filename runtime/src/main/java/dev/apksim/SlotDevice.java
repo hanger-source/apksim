@@ -66,12 +66,21 @@ final class SlotDevice {
     return slot.resolveSibling(slot.getFileName() + ".device");
   }
 
-  /** Before Application.onCreate (Host.usePersistentDataDir): external storage and settings from the slot. */
-  static synchronized void take(Path slot, boolean fresh, android.app.Application app) throws IOException {
+  /** The files must be in place before Application.attachBaseContext can open them. */
+  static void prepareFiles(Path slot, boolean fresh) throws IOException {
     Path d = dirFor(slot);
     if (fresh && Files.isDirectory(d)) Storage.clearDataDir(d);
     Path sd = d.resolve("sdcard");
     Files.createDirectories(sd);
+    if (!Restarts.restarted()) seedFiles(sd);
+    // --data-file also applies at a restart (issue 752). Restore, update and force-stop keep the last writes.
+    if (Restarts.restoreId() == null && !Updates.justInstalled() && !Restarts.stopped()) seedDataFiles(slot);
+  }
+
+  /** AppOpsManager and settings require an attached Application. Set them up before its onCreate. */
+  static synchronized void take(Path slot, android.app.Application app) throws IOException {
+    Path d = dirFor(slot);
+    Path sd = d.resolve("sdcard");
     // What the app is told: /storage/emulated/0, as on a device, while native/devicepaths.c sends file calls on it to sd
     // (DevicePaths); else sd itself, as before. Everything below the app reads uses it; seeds are written to sd.
     Path shown = DevicePaths.map(sd) ? Path.of(DevicePaths.ROOT) : sd;
@@ -81,20 +90,13 @@ final class SlotDevice {
     ShadowEnvironment.setExternalStoragePublicDirectory(shown);
     mount(shown, app);
 
-    // The launch's seeds set the device up once: an app that restarted its process (Restarts) finds /sdcard and the
-    // settings as it left them.
-    boolean restarted = Restarts.restarted();
-    if (!restarted) seedFiles(sd);
-    // --data-file is written at every launch, a restarted app's too (issue 752): it says how this app starts.
-    // (a task restore, an update adb installed and `am force-stop` keep the app’s latest writes)
-    if (Restarts.restoreId() == null && !Updates.justInstalled() && !Restarts.stopped()) seedDataFiles(slot);
     defaults = snapshot();
     Map<String, String> stored = read(d.resolve(SETTINGS));
     stored.forEach((k, v) -> {
       if (!DeviceSettings.LIVE.contains(k.startsWith(DELETED) ? k.substring(DELETED.length()) : k)) apply(k, v);
     });
     // A restarted app has its --setting values in the slot, but for the LIVE ones, which no slot keeps.
-    applySeeds(app, restarted);
+    applySeeds(app, Restarts.restarted());
     dir = d;
     saved = stored;
     flush();
@@ -136,7 +138,7 @@ final class SlotDevice {
 
   /**
    * Writes the launch's {@code --sdcard-file} seeds into the slot's /sdcard, over what the slot had (the option always
-   * wins), before Application.onCreate (after the Application is constructed and attached, as the slot's settings). Never through a link the app left in the slot: a seed whose path
+   * wins), before Application.attachBaseContext. Never through a link the app left in the slot: a seed whose path
    * runs through one is refused.
    */
   static void seedFiles(Path sd) throws IOException {

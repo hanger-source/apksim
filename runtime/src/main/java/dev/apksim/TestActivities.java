@@ -1582,15 +1582,16 @@ public final class TestActivities {
     @Implementation
     protected void callApplicationOnCreate(android.app.Application app) {
       initJniConstants();
-      // A running instance takes its data slot first (not a standby's warm-up, which has no APK yet), and with
-      // APKSIM_LOGCAT the app's log reaches stderr from onCreate on, not from Host.run (after it).
+      // The app's own attachBaseContext has run with its slot already. A standby's warm-up has no APK.
       if (testRun()) AppCallbacks.adopt(app);  // the process's Application callbacks, before its providers and onCreate
       boolean instance = !testRun() && System.getProperty("apksim.package") != null;
       if (instance) {
         if (Boolean.getBoolean("apksim.logcat")) org.robolectric.shadows.ShadowLog.stream = System.err;
+        if (Host.dataDir() == null) throw new IllegalStateException("Application attached without its data slot");
         try {
-          Host.usePersistentDataDir(app);
-        } catch (Exception e) {
+          SlotDevice.take(Host.dataDir(), app);
+          SysFiles.seed();
+        } catch (java.io.IOException e) {
           throw new IllegalStateException("app data slot", e);
         }
       }
