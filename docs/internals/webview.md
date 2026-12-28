@@ -26,9 +26,10 @@ stage and cursor packages. Check these interfaces when upgrading OpenJFX.
 
 Both WebKit's page fill and the embedded scene must remain transparent for an Android
 overlay to expose the view below it. An opaque default filled the unused part of a page
-with white. `scripts/openjfx-surface-check.java` waits for a red CSS rectangle to render,
-then reads another pixel on the same frame. That pixel was opaque white before the change
-and transparent black afterwards. Run from the checkout with the built JavaFX patch.
+with white. `scripts/openjfx-surface-check.java` checks a transparent pixel outside a CSS
+rectangle. It holds the red frame through a blue repaint, returns the blue frame immediately,
+then lets the page go idle between bursts. The borrowed pixels must remain red and a fixed
+viewport must reuse at most two arrays. Run from the checkout with the built JavaFX patch.
 
 ```bash
 "$JAVA_HOME/bin/java" --module-path "$APKSIM_OPENJFX" --add-modules javafx.web \
@@ -42,6 +43,8 @@ The embedded scene signals changes with `repaint` on the renderer. The host read
 pixels here while the scene already holds its render lock. Reading them later on the FX thread
 could block input for another full paint. At most two reusable buffers are needed. While
 `LinuxWebView` copies one into an Android bitmap, further repaints replace the pending frame.
+When a burst ends both arrays stay available. Losing one of them after each burst used to
+allocate another full frame (5.59 MiB at 822 × 1782) when the next burst arrived.
 Android receives the newest frame even if the page then goes idle. Hiding a page releases its
 window peer and buffers. The normal encoder captures the composed Android display.
 
