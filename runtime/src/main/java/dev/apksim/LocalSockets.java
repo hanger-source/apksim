@@ -387,6 +387,11 @@ public final class LocalSockets {
   public static class ShadowSimLinux extends ShadowLinux {
     @org.robolectric.annotation.RealObject private Object self;
 
+    @Implementation
+    protected android.system.StructUtsname uname() {
+      return DeviceIdentity.uname();
+    }
+
     /** Os.getpid: as Process.myPid (it answered 0). */
     @Implementation
     protected int getpid() {
