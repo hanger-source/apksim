@@ -1,0 +1,141 @@
+// LP64 Android imports. No SDK headers or host C runtime linked into the APK.
+typedef unsigned long word;
+struct instant { long sec, ns; };
+extern int clock_gettime(int, struct instant *);
+extern int gettid(void);
+extern void *memcpy(void *, const void *, word);
+extern word strlen(const char *);
+extern void *malloc(word);
+extern void free(void *);
+extern int pthread_mutex_lock(void *);
+extern int pthread_mutex_unlock(void *);
+extern double sin(double);
+extern word crc32(word, const void *, unsigned);
+extern int compress2(void *, word *, const void *, word, int);
+extern int uncompress(void *, word *, const void *, word);
+extern int eglGetError(void);
+extern int glGetError(void);
+extern void *dlopen(const char *, int);
+extern void *dlsym(void *, const char *);
+
+static long now(int clock) {
+  struct instant t;
+  return clock_gettime(clock, &t) ? -1 : t.sec * 1000000000L + t.ns;
+}
+
+// One worker. All zeroes is PTHREAD_MUTEX_INITIALIZER on Android LP64.
+static word mutex[8];
+static char input[4096], dest[8192];
+static char crc_input[4][8192] __attribute__((aligned(4096)));
+static const unsigned offsets[] = {0, 8, 32, 1};
+static unsigned short text[4096];
+typedef unsigned short *(*convert_fn)(unsigned short *, int, int *, const char *, int, int *);
+static convert_fn convert;
+
+long Java_dev_apksim_adapterfixture_ProfileActivity_run(void *env, void *cls, int id, int n) {
+  if (id == -1) return now(1);
+  if (id == -2) return now(3);
+  if (id == -3) return gettid();
+  if (id == -4) return n & 255;
+  if (!input[0]) {
+    for (int i = 0; i < 4095; i++) input[i] = "abc\xe4\xb8\xad"[i % 6];
+    input[4095] = 0;
+    for (int i = 0; i < 4; i++) memcpy(crc_input[i] + offsets[i], input, 4096);
+  }
+  word sum = 0;
+  switch (id) {
+    case 0:
+      for (int i = 0; i < n; i++) sum = (sum * 33 + i) & 0x7fffffff;
+      break;
+    case 1: case 2: {
+      word len = id == 1 ? 64 : 4096;
+      for (int i = 0; i < n; i++) {
+        memcpy(dest, input, len);
+        sum += (unsigned char)dest[i & (len - 1)];
+      }
+      break;
+    }
+    case 3:
+      for (int i = 0; i < n; i++) sum += strlen(input);
+      break;
+    case 4:
+      for (int i = 0; i < n; i++) {
+        char *p = malloc(64);
+        if (!p) return -2;
+        p[i & 63] = 'x';
+        sum += p[i & 63];
+        free(p);
+      }
+      break;
+    case 5:
+      for (int i = 0; i < n; i++) {
+        if (pthread_mutex_lock(mutex) || pthread_mutex_unlock(mutex)) return -3;
+        sum++;
+      }
+      break;
+    case 6: {
+      struct instant t;
+      for (int i = 0; i < n; i++) sum += clock_gettime(1, &t) == 0;
+      break;
+    }
+    case 7:
+      for (int i = 0; i < n; i++) sum += (word)(sin((i & 255) * .01) * 10000);
+      break;
+    case 8: case 15: case 16: case 17: {
+      int index = id == 8 ? 0 : id - 14;
+      const char *src = crc_input[index] + offsets[index];
+      for (int i = 0; i < n; i++) sum += crc32(0, src, 4096);
+      break;
+    }
+    case 9:
+      for (int i = 0; i < n; i++) {
+        word size = sizeof dest;
+        if (compress2(dest, &size, input, 4096, 1)) return -4;
+        sum += size;
+      }
+      break;
+    case 10:
+      for (int i = 0; i < n; i++) sum += eglGetError();
+      break;
+    case 11:
+      for (int i = 0; i < n; i++) sum += glGetError();
+      break;
+    case 12:
+      if (!convert) {
+        void *lib = dlopen("libicuuc.so", 2);
+        if (!lib || !(convert = (convert_fn)dlsym(lib, "u_strFromUTF8_78"))) return -5;
+      }
+      for (int i = 0; i < n; i++) {
+        int status = 0, len = 0;
+        convert(text, 4096, &len, input, 4095, &status);
+        if (status || len != 2731) return -6;
+        sum += len;
+      }
+      break;
+    case 14: {
+      // Identical deflate stream on both ABIs, produced by host zlib-ng at level 1.
+      static const unsigned char stream[] =
+        "\x78\x01\x4b\x4c\x4a\x7e\xb2\x63\xed\x28\x39\x1a\x02\xa3\x21\x30"
+        "\x1a\x02\xa3\x21\x30\x1a\x02\xa3\x21\x30\x1a\x02\xa3\x21\x30"
+        "\x1a\x02\xa3\x21\x30\x1a\x02\xa3\x21\x30\x1a\x02\xa3\x21\x30"
+        "\x8c\x43\x80\x01\x00\xef\x08\x27\x64";
+      for (int i = 0; i < n; i++) {
+        word size = sizeof dest;
+        if (uncompress(dest, &size, stream, sizeof stream - 1) || size != 4096) return -7;
+        sum += size;
+      }
+      break;
+    }
+    case -5: {
+      word size = sizeof dest;
+      char restored[4096];
+      word len = sizeof restored;
+      if (compress2(dest, &size, input, 4096, 1) || uncompress(restored, &len, dest, size)
+          || len != 4096) return -8;
+      for (int i = 0; i < 4096; i++) if (restored[i] != input[i]) return -9;
+      return size;
+    }
+    default: return -1;
+  }
+  return sum;
+}

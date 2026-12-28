@@ -1,5 +1,7 @@
 # Adapter regression APK
 
+For Linux native call timings and guest instruction samples see the [performance variant](perf/README.md).
+
 From the checkout run `python3 -B scripts/adapter-check.py`. The two unsigned APKs need no SDK at run time.
 Use Python 3.9+ and an assembled apksim engine. Pass `--engine /path/to/apksim` to test another build.
 A run creates a private temporary directory, prints its path and writes `results.json`. Each scenario gets
