@@ -1,0 +1,66 @@
+# Adapter regression APK
+
+From the checkout run `python3 -B scripts/adapter-check.py`. The two unsigned APKs need no SDK at run time.
+Use Python 3.9+ and an assembled apksim engine. Pass `--engine /path/to/apksim` to test another build.
+A run creates a private temporary directory, prints its path and writes `results.json`. Each scenario gets
+a fresh process, control channel, APKSIM_HOME, engine.log, commands.log and, for pages, frame captures.
+Keep the report and relevant failure logs before recycling the directory. Never publish raw logs or control keys.
+
+## Choose the launch, then the check
+
+| Scenario | Host | APK | Expected execution |
+| --- | --- | --- | --- |
+| native.dual | all supported | dual | Host ABI, no bridge |
+| native.arm | ARM64 | arm | ARM64, no bridge |
+| bridge.arm | Linux x86_64 | arm | ARM64 via translation |
+| bridge.dual | Linux x86_64 | dual | Explicit translation selects ARM64 despite x86_64 being present |
+| web.headless | all supported | dual | Native, Android capture |
+| bridge.web | Linux x86_64 | arm | Translated launch, host WebKit, Android capture |
+| bridge.web.window | Linux x86_64 | arm | Translated launch, host WebKit and SDL captures |
+| web.window | all supported | dual | Native background window, Android and desktop captures |
+
+Select one or several with `--only native.dual web.headless`. On Linux set JAVA_HOME to the engine JDK,
+APKSIM_OPENJFX to its JavaFX module directory and pass `--bridge /path/to/arm64` for translated runs
+(bubblewrap required). For SDL compare the default with `SDL_RENDER_DRIVER=software` on web.window
+and bridge.web.window. The renderer check reads the actual SDL backend in engine.log. Run Windows x64 coverage inside WSL2 with WSLg and record that
+environment separately. A generic Linux pass says nothing about WSLg.
+
+* **abi, uname, marker, negative** compare Android Build and uname with the expected process ABI, load an
+  ABI-specific library and require UnsatisfiedLinkError for an absent name and the other ABI's marker.
+* **deps, register** reuse loader-fixture/depjavafixture.c. A single parent load must call the child's
+  JNI_OnLoad, resolve 10/20/30 through two dependency levels and prefer the parent's 1 over 2.
+  RegisterNatives must give 200 before and after loading the dependent returning 201.
+* **relro, media** execute pagefixture.c's 4 KiB relocation checks and load missingfixture.c with its
+  NDK imports. The latter checks linking only. NativeLoaderTest covers the individual APIs.
+* **font, input, resume** require ICU NFC, a CJK glyph, typed EditText content and an observed stop/resume
+  with retained text. **initial, clicked, restored** sample two interior rows on each side of an inline
+  WebView. Only the left half changes from red to green after a tap. The transparent half must show
+  Android blue throughout. Each stage checks shot and, when windowed, wshot independently. The latter
+  observes the window backend, not monitor scanout. Allow 12 levels per channel, 36 for the Mac desktop
+  capture because of display profile conversion. Control input exercises Android dispatch, not a physical mouse.
+  The page is self-contained. Linux WebKit requires INTERNET even to render inline HTML.
+
+Exit 0 means all selected scenarios passed. Exit 2 includes missing prerequisites (BLOCKED) or bad arguments.
+Exit 1 includes a behavioral mismatch (FAIL) or a launch, transport or observation error (ERROR).
+Inspect the last command and engine exit before attributing an error to the runtime. NOT_RUN never counts as coverage.
+
+## Add a reproducer
+
+Reduce the incident to a local input and one externally observable difference. Reuse a scenario when
+the process ABI, renderer and startup state match. Isolate a new launch when the failure can abort the
+process or needs different startup options. For JNI add a named probe in NativeActivity and its expected
+value in NATIVE. Keep JNI class names in sync with the C exports, independent of the manifest package.
+For UI add an interaction and observation to exercise and list the check ID alongside its peers.
+Use a stable ID, document the affected row and expected values above, and retain the failing artifact
+hash and first divergent observation. Replay the same scenario on the fix and a relevant unaffected host.
+
+Rebuild with JDK 21, Android platform 36 and build-tools 36.0.0 (ANDROID_HOME, or BUILD_TOOLS and ANDROID_JAR).
+The prebuilt libraries are from composeapp/app/src/main/jniLibs. No NDK rebuild is needed.
+
+```bash
+scratch=$(mktemp -d)
+bash testapks/adapter-fixture/build.sh "$scratch/apks"
+python3 -B scripts/adapter-check.py "$scratch/apks"
+```
+
+Review changed APK contents before replacing the checked-in pair. Do not include local SDKs or runtime data.

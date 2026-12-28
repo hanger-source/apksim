@@ -1,0 +1,256 @@
+#!/usr/bin/env python3
+"""Run adapter-fixture against one engine. See testapks/adapter-fixture/README.md."""
+import argparse
+import hashlib
+import json
+import os
+import platform
+import re
+import secrets
+import shutil
+import socket
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+
+from png_pixels import read_png
+
+LINUX = platform.system() == "Linux"
+X64 = platform.machine() == "x86_64"
+NATIVE = {"negative": "ok", "deps": "true/10/20/30/1/ok", "register": "200/201/200/ok",
+          "relro": "ok/ok", "media": "ok"}
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
+
+
+def wait_for(read, ready, seconds=8):
+    deadline = time.monotonic() + seconds
+    while True:
+        value = read()
+        if ready(value) or time.monotonic() >= deadline:
+            return value
+        time.sleep(.15)
+
+
+def window_pixels(path):
+    data = path.read_bytes()
+    header = re.match(rb"P6\s+(\d+)\s+(\d+)\s+255\s", data)
+    if not header:
+        raise ValueError("invalid wshot header")
+    w, h = map(int, header.groups())
+    rgb = data[header.end():]
+    if len(rgb) != w*h*3:
+        raise ValueError("short wshot")
+    return w, h, lambda x, y: tuple(rgb[3*(y*w+x):3*(y*w+x)+3])
+
+
+def frames(cmd, folder, stage, window, check):
+    expected = [(224, 64, 48) if stage == "initial" else (32, 176, 96), (24, 72, 120)]
+    for layer in (["shot", "wshot"] if window else ["shot"]):
+        path = folder / (stage + (".png" if layer == "shot" else ".ppm"))
+
+        def sample():
+            cmd(f"{layer} {path}")
+            w, h, pixel = (read_png if layer == "shot" else window_pixels)(path)
+            return [pixel(w*x//100, h*y//100)[:3] for y in (42, 76) for x in (25, 75)]
+
+        def matches(colors):
+            # Mac window capture goes through the display RGB profile. Keep shot strict.
+            tolerance = 36 if layer == "wshot" and not LINUX else 12
+            return all(abs(a-b) <= tolerance for rgb, ref in zip(colors, expected*2)
+                       for a, b in zip(rgb, ref))
+
+        colors = wait_for(sample, matches, 3)
+        check(stage + "." + layer, matches(colors), f"expected {expected*2}, got {colors}")
+
+
+def exercise(cmd, folder, page, window, arm, check):
+    if not page:
+        nodes = wait_for(lambda: cmd("nodes"), lambda n: "DONE" in n)
+        abi = "build=arm64-v8a" if arm else "build=x86_64"
+        check("abi", abi in nodes, "expected " + abi)
+        uname = "uname=aarch64/ok" if arm else "uname=x86_64/ok"
+        check("uname", uname in nodes, "expected " + uname)
+        marker = "marker=arm64-v8a/ok" if arm else "marker=x86_64/ok"
+        check("marker", marker in nodes, "expected " + marker)
+        for name, value in NATIVE.items():
+            check(name, name + "=" + value in nodes, "expected " + name + "=" + value)
+        return
+    nodes = wait_for(lambda: cmd("nodes"), lambda n: "glyph=" in n)
+    check("font", "中文 Café glyph=true" in nodes, "expected NFC and CJK glyph")
+    frames(cmd, folder, "initial", window, check)
+    cmd("tap 120 150")
+    cmd("type Tap42")
+    typed = wait_for(lambda: cmd("nodes"), lambda n: "Tap42" in n, 2)
+    check("input", "Tap42" in typed, "EditText did not receive Tap42")
+    cmd("tap 120 400")
+    frames(cmd, folder, "clicked", window, check)
+    cmd("home")
+    stopped = cmd("stack")
+    cmd("resume")
+    nodes = wait_for(lambda: cmd("nodes"), lambda n: "RESUMED" in n)
+    check("resume", "stopped" in stopped and "RESUMED" in nodes and "Tap42" in nodes,
+          "expected onStop, onResume and retained text")
+    frames(cmd, folder, "restored", window, check)
+
+
+def launch(args, folder, apk, guest, page, window, check):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("APKSIM_") or
+           k in ("APKSIM_JAVA", "APKSIM_OPENJFX", "APKSIM_GLES_DIR")}
+    state = folder / "state"
+    state.mkdir()
+    env.update(APKSIM_HOME=str(state), APKSIM_STANDBY="0", APKSIM_NO_TRAIN="1",
+               APKSIM_NO_CORE="1", XDG_CACHE_HOME=str(state / "cache-home"))
+    if guest:
+        env["APKSIM_ARM64_BRIDGE"] = str(args.bridge)
+    if not page:
+        env.pop("APKSIM_OPENJFX", None)
+    token = secrets.token_hex(20)
+    key = folder / "control.key"
+    key.write_text(token)
+    argv = [str(args.engine), "--control", "auto", "--control-token-file", str(key),
+            "--device", "480x800px@160dpi", "--status-bar", "off", "--nav-bar", "off",
+            "--no-autofill", "--timeout", "60", "--jvm", "-Duser.home=" + str(state)]
+    argv += ["--window", "background"] if window else ["--headless"]
+    if page:
+        argv += ["--activity", "dev.apksim.adapterfixture/.PageActivity"]
+    argv.append(str(apk))
+    log = folder / "engine.log"
+    with log.open("w") as out, (folder / "commands.log").open("w") as trace:
+        print(argv, file=trace, flush=True)
+        app = subprocess.Popen(argv, env=env, cwd=folder, stdout=out, stderr=subprocess.STDOUT)
+        try:
+            port = wait_for(lambda: re.search(r"\[apksim\] control port (\d+)", log.read_text(errors="replace")),
+                            lambda m: m or app.poll() is not None, 30)
+            if not port:
+                raise RuntimeError(f"no control port, exit={app.poll()}")
+            with socket.create_connection(("127.0.0.1", int(port[1])), timeout=12) as sock, \
+                    sock.makefile("rw", encoding="utf-8") as channel:
+                channel.write("auth " + token + "\n")
+                channel.flush()
+                if channel.readline().strip() != "ok":
+                    raise RuntimeError("control authentication failed")
+
+                def cmd(line):
+                    print(">", line, file=trace, flush=True)
+                    channel.write(line + "\n")
+                    channel.flush()
+                    raw = channel.readline()
+                    reply = raw.strip()
+                    print(reply, file=trace, flush=True)
+                    if not raw or reply.startswith("error:"):
+                        raise RuntimeError(f"{line}: {reply or 'EOF'}")
+                    return reply
+
+                try:
+                    exercise(cmd, folder, page, window, guest or not X64, check)
+                finally:
+                    if app.poll() is None:
+                        try:
+                            cmd("quit")
+                        except (OSError, RuntimeError):
+                            pass
+            check("exit", app.wait(timeout=8) == 0, f"exit={app.returncode}")
+        finally:
+            if app.poll() is None:
+                app.terminate()
+                try:
+                    app.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    app.kill()
+                    app.wait()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("apks", type=Path, nargs="?",
+                        default=Path(__file__).resolve().parents[1] / "testapks/adapter-fixture")
+    parser.add_argument("--engine", type=Path, default=Path(__file__).resolve().parents[1] / "apksim")
+    parser.add_argument("--bridge", type=Path)
+    parser.add_argument("--only", nargs="+", help="scenario IDs, e.g. native.dual web.window")
+    args = parser.parse_args()
+    args.engine = args.engine.resolve()
+    args.apks = args.apks.resolve()
+    if args.bridge:
+        args.bridge = args.bridge.resolve()
+    if not ((LINUX and platform.machine() in ("x86_64", "aarch64")) or
+            (platform.system(), platform.machine()) == ("Darwin", "arm64")):
+        parser.error("unsupported host")
+    scenarios = ["native.dual"]
+    if X64:
+        scenarios += ["bridge.arm", "bridge.dual", "bridge.web", "bridge.web.window"]
+    else:
+        scenarios += ["native.arm"]
+    scenarios += ["web.headless", "web.window"]
+    if args.only and not set(args.only) <= set(scenarios):
+        parser.error("available here: " + " ".join(scenarios))
+    root = Path(tempfile.mkdtemp(prefix="adapter-check-")).resolve()
+    print(root, flush=True)
+    work = args.engine.parent / "work"
+    binaries = [args.engine, work / "apksim.jar", work / "javafx-web.jar",
+                args.apks / "arm.apk", args.apks / "dual.apk"]
+    binaries += sorted((work / "runtime").glob("lib*.*"))
+    if args.bridge:
+        binaries += [args.bridge / "lib/libdroiduin_arm64_bridge.so"]
+    results = {name: {"status": "NOT_RUN"} for name in scenarios}
+    report = dict(os=platform.system(), cpu=platform.machine(), kernel=platform.release(),
+                  requested_renderer=os.getenv("SDL_RENDER_DRIVER", "default"),
+                  sha256={p.name: digest(p) for p in binaries}, scenarios=results)
+    selected = args.only or scenarios
+    for name in dict.fromkeys(selected):
+        folder = root / name
+        folder.mkdir()
+        guest = name.startswith("bridge.")
+        page = "web" in name
+        window = name.endswith(".window")
+        apk = args.apks / ("arm.apk" if name.endswith(".arm") or (guest and page) else "dual.apk")
+        missing = [p.name for p in (apk, args.engine, work / "apksim.jar") if not p.is_file()]
+        if guest and (not args.bridge or not (args.bridge / "lib/libdroiduin_arm64_bridge.so").is_file()
+                      or not (args.bridge / "system/bin/arm64/linker64").is_file()
+                      or not shutil.which("bwrap")):
+            missing.append("ARM64 bridge or bwrap")
+        if page and LINUX and (not any(Path(os.getenv("APKSIM_OPENJFX", "/nonexistent")).glob("javafx*web*.jar"))
+                               or not (work / "javafx-web.jar").is_file()):
+            missing.append("OpenJFX")
+        if window and LINUX and not (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")):
+            missing.append("display")
+        ids = ["abi", "uname", "marker", *NATIVE] if not page else [
+            "font", "input", "resume",
+            *(stage + "." + layer for stage in ("initial", "clicked", "restored")
+              for layer in (["shot", "wshot"] if window else ["shot"]))]
+        cases = dict.fromkeys([*ids, "exit"], "NOT_RUN")
+        if window and LINUX:
+            cases["renderer"] = "NOT_RUN"
+        row = results[name] = dict(apk=apk.name, translated=guest, window=window, checks=cases)
+
+        def check(case, passed, reason):
+            cases[case] = "PASS" if passed else "FAIL: " + reason
+            print(name, case, cases[case], flush=True)
+
+        if missing:
+            row.update(status="BLOCKED", detail=missing)
+        else:
+            try:
+                launch(args, folder, apk, guest, page, window, check)
+                log = (folder / "engine.log").read_text(errors="replace")
+                if window and LINUX:
+                    backend = re.search(r"desktop: SDL (\S+) renderer=(\S+)", log)
+                    if backend:
+                        row.update(display=backend[1], renderer=backend[2])
+                    requested = os.getenv("SDL_RENDER_DRIVER")
+                    check("renderer", backend and (not requested or backend[2] in requested.split(",")),
+                          f"requested {requested or 'SDL'}, observed {row.get('renderer')}")
+                row["status"] = "PASS" if all(v == "PASS" for v in cases.values()) else "FAIL"
+            except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired, AssertionError) as e:
+                row.update(status="ERROR", detail=str(e))
+        print(name, row["status"], row.get("detail", ""), flush=True)
+        (root / "results.json").write_text(json.dumps(report, indent=2) + "\n")
+    states = {results[name]["status"] for name in selected}
+    return 1 if states & {"FAIL", "ERROR"} else 2 if "BLOCKED" in states else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
