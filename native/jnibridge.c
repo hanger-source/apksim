@@ -491,16 +491,7 @@ JNIEXPORT jlong JNICALL Java_dev_apksim_ElfLoader_nativeLoad(JNIEnv *env, jclass
 JNIEXPORT void JNICALL Java_dev_apksim_ElfLoader_nativeOnLoad(JNIEnv *env, jclass c, jlong handle, jobject loader) {
   if (!jt_alt_ready) jt_alt_install();
   Module *m = (Module *)handle;
-  if (!m->jni_onload_done) {
-    m->jni_onload_done = 1;
-    jint (*onload)(JavaVM *, void *) = elf_find_in_group(m, "JNI_OnLoad");
-    if (onload) {
-      jobject outer = onload_loader;
-      onload_loader = loader;
-      onload(vm, NULL);
-      onload_loader = outer;
-    }
-  }
+  jni_on_load(env, vm, loader, elf_find_in_group(m, "JNI_OnLoad"));
 }
 
 // The module and its transitive DT_NEEDED dependencies, breadth first, for binding exported Java_* symbols.

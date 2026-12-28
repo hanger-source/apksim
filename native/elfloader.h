@@ -73,9 +73,6 @@ typedef struct Module {
   uint32_t called_count;
   char **missing_seen;  // every distinct name, to count each once
   int missing_cap;
-  // JNI_OnLoad, its own or the first one among its DT_NEEDEDs, has run: at the app's first System.load/loadLibrary of
-  // this library, as ART runs it, whether or not it was already in the process as another's DT_NEEDED (the linker never runs it).
-  int jni_onload_done;
 } Module;
 
 // Bounds of the address range all loaded ELF code lives in; read by the JNI bridge's assembly.
@@ -132,7 +129,8 @@ void bionic_set_errno(int host);       // errno, and the copy Android code reads
 int bionic_log(int priority, const char *tag, const char *message);  // a line of Android's log: stderr and logcat; 1
 #if defined(__linux__) && defined(__x86_64__)
 int bionic_is_go_asking(const char *name, const void *caller);  // linux/bionic_linux.c: dlsym then answers NULL
-extern FILE *_Atomic bionic_log_output;  // where the log goes instead of stderr, once a Go library is loaded; or NULL
+int bionic_keep_log_output(void);        // before guest code can redirect stderr into Android's log
+extern FILE *_Atomic bionic_log_output;  // a private duplicate of the process's stderr, or NULL
 int bionic_log_fd(void);                 // its descriptor, or stderr's: for what the loader and the shim say themselves
 #else
 static inline int bionic_log_fd(void) { return 2; }

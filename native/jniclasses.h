@@ -9,6 +9,20 @@
 // The loader of the library whose JNI_OnLoad this thread runs, NULL when it runs none (nativeOnLoad sets it).
 static __thread jobject onload_loader;
 
+// ElfLoader owns initialization per module handle. This dynamic scope supplies
+// the loader for FindClass, including nested loads by a library initializer.
+static void jni_on_load(JNIEnv *env, JavaVM *vm, jobject loader, jint (*onload)(JavaVM *, void *)) {
+  if (!onload) return;
+  jobject outer = onload_loader;
+  onload_loader = loader;
+  jint result = onload(vm, NULL);
+  onload_loader = outer;
+  if (result == JNI_ERR && !(*env)->ExceptionCheck(env)) {
+    jclass type = (*env)->FindClass(env, "java/lang/UnsatisfiedLinkError");
+    if (type) (*env)->ThrowNew(env, type, "JNI_OnLoad returned JNI_ERR");
+  }
+}
+
 static struct {
   jclass elf_loader, array, file_descriptor;
   jfieldID(JNICALL *hotspot_field)(JNIEnv *, jclass, const char *, const char *);

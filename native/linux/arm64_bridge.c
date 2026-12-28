@@ -185,7 +185,7 @@ static const char *initialize(JavaVM *vm) {
     return "APKSIM_ARM64_BRIDGE must name an absolute path to the extracted bridge";
   if (access("/system/bin/arm64/linker64", R_OK) || access("/system/bin/arm64/app_process64", R_OK) ||
       access("/system/etc/ld.config.arm64.txt", R_OK))
-    return "mount the bridge's system directory at /system in the container";
+    return "the ARM64 bridge needs its system directory mounted at /system for this process";
   void *lib = dlopen(file, RTLD_NOW | RTLD_LOCAL);
   if (!lib) return dlerror();
 #define RESOLVE(member) do { \
@@ -215,6 +215,9 @@ static const char *initialize(JavaVM *vm) {
       mask |= UINT64_C(1) << (sig - 1);
     }
   }
+  // Android libraries can redirect stderr to logcat in their constructors.
+  // That pipe cannot also be logcat's output.
+  if (!bionic_keep_log_output()) return "cannot preserve the host log before starting the ARM64 runtime";
   const char *error = bridge.init(method_shorty, host_sigaction, mask, host_symbol);
   if (error) return error;
   jniNativeInterface *table;
