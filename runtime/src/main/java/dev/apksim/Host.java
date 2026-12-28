@@ -120,7 +120,7 @@ public class Host {
   private long fastTransitionMs;
   /** The latest frame was recorded only. Rasterize it on reveal or capture. */
   private boolean rasterDirty;
-  /** The Mac window has no visible pixels and no client is watching it this turn. */
+  /** A hidden window or parked headless display with no frame consumer this turn. */
   private boolean unobserved;
   /** Inspect's revision of the last fast tree computed (Settle.check, `wait-tree`, `ui-tree fast`), reused by an immediate `ui-tree fast`. */
   private long settledTreeRev = -1;
@@ -321,11 +321,12 @@ public class Host {
         boolean passive = !firstFrame && drag == null && touchTarget == null && pendingScript.isEmpty() && !SimWindow.holdsEvent()
             && start - lastInput > IDLE_AFTER_INPUT_NANOS && replay == null && !watchingFrames();
         int exposure = passive ? SimWindow.windowExposure() : SimWindow.EXPOSURE_NONE;
-        unobserved = exposure == SimWindow.EXPOSURE_HIDDEN;
-        // Opt-in for long-lived windows. Keep the regular cadence through launches, flings and video.
+        // A headless display has no window exposure. Only park it when idle pacing was requested
+        // and no frame consumer, input, launch or playback still needs the normal cadence.
         boolean playingVideo = idlePacing && dev.apksim.video.VideoSurfaces.videoPlaying();
-        boolean resting = idlePacing && exposure != SimWindow.EXPOSURE_NONE && start >= interactiveUntil && !controls.busy()
-            && !playingVideo;
+        boolean resting = idlePacing && passive && start >= interactiveUntil && !controls.busy() && !playingVideo
+            && (exposure != SimWindow.EXPOSURE_NONE || SimWindow.isHeadless());
+        unobserved = exposure == SimWindow.EXPOSURE_HIDDEN || (resting && SimWindow.isHeadless());
         // Video, navigation and frame readers need full-rate vsyncs. Carry the interactive
         // budget only for a guest worker that was already busy before playback or input.
         // New threads run unrestricted. The native sampler drops the budget after a 50 ms gap.
