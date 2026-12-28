@@ -8,6 +8,8 @@ final class WriteLease {
   private String owner;
   private long last;
   private final boolean connectionBound;
+  private boolean dragging;
+  private long releasedAt;
 
   WriteLease() {
     this(false);
@@ -30,22 +32,42 @@ final class WriteLease {
   }
 
   synchronized void disconnected(Client client) {
-    if (connectionBound && owner != null && owner.equals(client.id)) owner = null;
+    if (connectionBound && owner != null && owner.equals(client.id)) {
+      owner = null;
+      releasedAt = System.nanoTime();
+    }
+  }
+
+  /** A desktop can observe a bound task. Never replay its clicks after the writer leaves. */
+  synchronized boolean acceptsInput(int type, long at) {
+    if (!connectionBound) return true;
+    if (owner != null || releasedAt != 0 && at < releasedAt) return false;
+    switch (type) {
+      case SimWindow.DOWN, SimWindow.TOUCH2_DOWN -> dragging = true;
+      case SimWindow.UP, SimWindow.CANCEL, SimWindow.TOUCH2_UP -> {
+        if (!dragging) return false;
+        dragging = false;
+      }
+      case SimWindow.MOVE, SimWindow.TOUCH2_MOVE -> { return dragging; }
+      default -> {}
+    }
+    return true;
   }
 
   String admit(Client client, String[] a, long now) {
     if (!connectionBound && owner != null && now - last >= IDLE) owner = null;
     boolean mine = owner != null && owner.equals(client.id);
     if (a[0].equals("claim")) {
-      if (a.length == 2 && a[1].equals("status")) return owner == null ? "free" : mine ? "owned" : "busy";
+      if (a.length == 2 && a[1].equals("status")) return owner == null && !dragging ? "free" : mine ? "owned" : "busy";
       if (a.length == 2 && a[1].equals("release")) {
         if (!mine) return Answers.failed("error: no write lease on this connection");
         owner = null;
+        releasedAt = now;
         return "ok";
       }
       if (connectionBound) {
         if (a.length != 1) return Answers.failed("error: usage: claim [status | release]");
-        if (owner != null && !mine) return Answers.failed(HELD);
+        if (dragging || owner != null && !mine) return Answers.failed(HELD);
         if (!mine) owner = client.id = UUID.randomUUID().toString();
         return "ok";
       }

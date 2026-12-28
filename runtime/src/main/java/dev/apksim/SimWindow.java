@@ -3,8 +3,8 @@ package dev.apksim;
 import java.nio.ByteBuffer;
 
 /**
- * The host window (native/simwindow.m). Knows nothing about Android (but for a test run's viewer, which fits a
- * Bitmap into it): it shows RGBA frames and queues raw input. It opens at process start, so it never waits for the framework.
+ * Presentation and raw input. Desktop drivers receive the same frames as the recorder and
+ * stream. A test viewer is independent of the simulated device's window state.
  */
 final class SimWindow {
   static final int DOWN = 0;
@@ -48,8 +48,21 @@ final class SimWindow {
   record Event(int type, float x, float y, float value) {}
 
   private static final float[] SLOT = new float[5];
-  /** Until {@link #open}, as headless: a standby renders its warm-up with no window (Standby). */
-  private static boolean headless = true;
+  private static volatile WindowBackend window;
+  private static WindowBackend viewer;
+
+  /** Native entry points below belong to the installed AppKit library only. */
+  private static boolean hasAppKit() {
+    return window instanceof AppKit;
+  }
+
+  static boolean supports(WindowBackend.Service service) {
+    return window != null && window.supports(service);
+  }
+
+  static void setOverlay(StreamBars.Overlay overlay) {
+    if (window != null) window.overlay(overlay);
+  }
 
   private SimWindow() {}
 
@@ -59,20 +72,35 @@ final class SimWindow {
   }
 
   static void open(int w, int h, float scale, String title) {
-    headless = Boolean.getBoolean("apksim.headless") || !HostOs.MAC;
-    if (headless) return;
-    System.load(HostOs.runtimeLib("libsimwindow").toString());
-    String mode = System.getProperty("apksim.window", "canvas");
-    int m = launchMode(mode);
+    if (Boolean.getBoolean("apksim.headless")) return;
+    String mode = System.getProperty("apksim.window", HostOs.MAC ? "canvas" : null);
+    if (mode == null) return;
+    WindowBackend opened = create(w, h, scale, title, mode, false);
+    synchronized (SimWindow.class) {
+      window = opened;
+      opened.closeHides(closeHidesWanted);
+    }
+    Timing.mark("window-open");
+  }
+
+  private static WindowBackend create(int w, int h, float scale, String title, String mode, boolean viewer) {
+    if (HostOs.LINUX) {
+      int m = mode(mode);
+      if (m < 0) throw new IllegalArgumentException("unsupported Linux --window " + mode);
+      return new SdlWindow(w, h, scale, title, m, viewer);
+    }
+    if (!HostOs.MAC) throw new UnsupportedOperationException("no desktop driver for " + System.getProperty("os.name"));
+    preload();
+    if (viewer) {
+      nativeOpenFixed();
+      openWindow(w, h, scale, title, launchMode(mode));
+      return new AppKit();
+    }
     int[] at = Restarts.windowAt();  // an app that restarted its process comes back where its window was
     if (at != null) nativeSetOpenOrigin(at[0], at[1]);
     Boolean floating = Restarts.floating();  // and floating, or not, as it was
     if (floating != null ? floating : Boolean.getBoolean("apksim.floatOnTop")) nativeOpenFloating();
-    openWindow(w, h, scale, title, m);
-    synchronized (SimWindow.class) {
-      windowOpen = true;
-      nativeSetCloseHides(closeHidesWanted);  // a stream viewer may have come before the window (a cold launch)
-    }
+    openWindow(w, h, scale, title, launchMode(mode));
     // Host's loop sleeps while nothing happens (Host.idleWait); window input wakes it from here.
     Thread waiter = new Thread(() -> {
       long seen = 0;
@@ -84,13 +112,41 @@ final class SimWindow {
     }, "apksim-input-wait");
     waiter.setDaemon(true);
     waiter.start();
-    Timing.mark("window-open");
+    return new AppKit();
+  }
+
+  // Keep the existing JNI entry points so one jar works with the installed Mac runtime.
+  private static final class AppKit implements WindowBackend {
+    public boolean supports(Service service) {
+      return switch (service) {
+        case DEVICE_MENU, EXTERNAL_LINKS, MOVIE_RECORDER -> true;
+        case CLIPBOARD -> !BeamSandbox.ON;
+        case BAR_TEXTURES -> false;
+      };
+    }
+    public long present(ByteBuffer pixels, long damage) { return nativePresent(pixels, damage); }
+    public boolean poll(float[] event) { return nativePoll(event) != 0; }
+    public int exposure() { return nativeWindowExposure(); }
+    public String state() { return nativeWindowState(); }
+    public String displayInfo() { return nativeDisplayInfo(); }
+    public void setMode(int mode) { nativeWindowMode(mode); }
+    public void setTitle(String title) { nativeSetTitle(title); }
+    public void setFloat(int on) { nativeSetFloat(on); }
+    public boolean floating() { return nativeFloating(); }
+    public void resize(int w, int h, boolean actual) { nativeResize(w, h, actual); }
+    public void zoom(int how) { nativeZoom(how); }
+    public void closeHides(boolean hide) { nativeSetCloseHides(hide); }
+    public void close() { nativeClose(); }
+    public void snapshot(String path) { nativeWindowSnapshot(path); }
+    public void composeDisplay(android.graphics.Bitmap image) {
+      int w = image.getWidth(), h = image.getHeight();
+      ByteBuffer shot = ByteBuffer.allocateDirect(w * h * 4).order(java.nio.ByteOrder.nativeOrder());
+      if (nativeDisplayImage(shot, w, h) != 0) image.copyPixelsFromBuffer(shot.rewind());
+    }
   }
 
   private static native long nativeWaitInput(long seen, int timeoutMs);
 
-  /** Whether the window (and its library) is up: natives other than the open's may be called from then. */
-  private static boolean windowOpen;
   private static boolean closeHidesWanted;
 
   // ---------------------------------------------------------------- a test run's viewer (issue 881)
@@ -100,42 +156,37 @@ final class SimWindow {
   private static ByteBuffer viewerPixels;
   private static android.graphics.Paint viewerPaint;
   private static int viewerW, viewerH;
-  private static boolean viewerOpen;
 
   /**
    * A window that only shows a test run's screen (`--instrument` with an explicit `--window MODE`). The run stays
-   * headless: {@link #headless} stays true, so nothing a test can observe (display, insets, bars, the keyboard, input)
+   * headless: {@link #isHeadless} stays true, so nothing a test can observe (display, insets, bars, the keyboard, input)
    * changes, and the window's input is dropped (viewerFrame drains it; closing the window or Cmd+Q ends nothing). Frames come
-   * from {@link TestRecorder}, as a test movie's do. False when there is no Mac window to open.
+   * from {@link TestRecorder}, as a test movie's do.
    */
   static synchronized boolean openViewer(int w, int h, float scale, String title, String modeName) {
-    if (!HostOs.MAC || viewerOpen) return viewerOpen;
-    int m = launchMode(modeName);
-    System.load(HostOs.runtimeLib("libsimwindow").toString());
-    nativeOpenFixed();  // not resizable: a resize would reallocate surfaces and wait on Cocoa from the test's thread
-    openWindow(w, h, scale, title, m);
+    if (viewer != null) return true;
+    viewer = create(w, h, scale, title, modeName, true);
     viewerW = w;
     viewerH = h;
-    viewerOpen = true;
     return true;
   }
 
   static synchronized boolean viewerOpen() {
-    return viewerOpen;
+    return viewer != null;
   }
 
   /** The viewer window's own pixels as the screen shows them (`wshot`'s capture), for its check. */
   static void viewerSnapshot(String path) {
-    if (viewerOpen()) nativeWindowSnapshot(path);
+    if (viewerOpen()) viewer.snapshot(path);
   }
 
   static synchronized void viewerTitle(String title) {
-    if (viewerOpen) nativeSetTitle(title);
+    if (viewer != null) viewer.setTitle(title);
   }
 
   /** Shows a test's screen, fitted into the window (a rotation keeps the window's size). On the main thread. */
   static synchronized void viewerFrame(android.graphics.Bitmap screen) {
-    if (!viewerOpen) return;
+    if (viewer == null) return;
     if (viewerBitmap == null) {
       viewerBitmap = android.graphics.Bitmap.createBitmap(viewerW, viewerH, android.graphics.Bitmap.Config.ARGB_8888);
       viewerPixels = ByteBuffer.allocateDirect(viewerW * viewerH * 4);
@@ -152,8 +203,8 @@ final class SimWindow {
     viewerPixels.flip();
     // Nothing else reads the window's events in a test run: drain them. The window cannot be resized by its edges
     // (nativeOpenFixed), and its menu's zoom is Cocoa's alone, so nothing here waits on Cocoa.
-    while (nativePoll(SLOT) != 0) {}
-    nativePresent(viewerPixels, 0);
+    while (viewer.poll(SLOT)) {}
+    viewer.present(viewerPixels, 0);
   }
 
   // The raster thread and a lock or home placeholder must update the surface ring in order.
@@ -161,9 +212,9 @@ final class SimWindow {
 
   static long present(ByteBuffer rgba, long damage) {
     long copied = 0;
-    if (!headless) {
+    if (window != null) {
       synchronized (presentation) {
-        copied = nativePresent(rgba, damage);
+        copied = window.present(rgba, damage);
       }
     }
     if (MjpegRecorder.recording()) MjpegRecorder.frame(rgba);
@@ -172,7 +223,7 @@ final class SimWindow {
 
   /** While the raster thread is idle, release the spare window buffers. */
   static void trimSurfaces() {
-    if (!headless) nativeTrimSurfaces();
+    if (hasAppKit()) nativeTrimSurfaces();
   }
 
   /** Read from the native queue by {@link #peek}, not yet taken by {@link #poll}. Host's thread only, as both are. */
@@ -194,10 +245,14 @@ final class SimWindow {
 
   /** The event {@link #poll} returns next, left in the queue. */
   static Event peek() {
-    if (ahead == null && !headless && nativePoll(SLOT) != 0) {
+    while (ahead == null && window != null && window.poll(SLOT)) {
+      aheadNanos = System.nanoTime() - (long) (SLOT[4] * 1e6);
+      if (!Control.acceptsWindowInput((int) SLOT[0], aheadNanos)) {
+        if ((int) SLOT[0] == CLOSE) window.setMode(mode("hide"));
+        continue;
+      }
       ahead = (int) SLOT[0] == SCROLL_PIXELS ? new Event(WHEEL, SLOT[1], SLOT[2], SLOT[3] / wheelPixels())
           : new Event((int) SLOT[0], SLOT[1], SLOT[2], SLOT[3]);
-      aheadNanos = System.nanoTime() - (long) (SLOT[4] * 1e6);
     }
     return ahead;
   }
@@ -208,23 +263,18 @@ final class SimWindow {
   }
 
   static void windowSnapshot(String path) {
-    if (!headless) nativeWindowSnapshot(path);
+    if (window != null) window.snapshot(path);
   }
 
   private static native void nativeWindowSnapshot(String path);
 
-  /**
-   * The display as a device's screencap shows it, the app's frame with the drawn system UI over it (bars, software
-   * keyboard, banner), into a w x h direct buffer of BGRA pixels. False when there is no window or it is another
-   * size (the caller then has only the app's pixels).
-   */
-  static boolean displayImage(ByteBuffer bgra, int w, int h) {
-    return displayAvailable() && nativeDisplayImage(bgra, w, h) != 0;
+  static void composeDisplay(android.graphics.Bitmap image) {
+    if (window != null) window.composeDisplay(image);
   }
 
   /** Whether there is a window to draw the display from (none headless: a caller need not allocate a buffer). */
   static boolean displayAvailable() {
-    return !headless;
+    return window != null;
   }
 
   private static native int nativeDisplayImage(ByteBuffer bgra, int w, int h);
@@ -240,18 +290,18 @@ final class SimWindow {
    * would read whatever the visitor copies (a password) and could write to it. Cmd+V in its shown window, which only the
    * visitor can press there, still types the clipboard in.
    */
-  private static boolean macClipboard() {
-    return !headless && !BeamSandbox.ON;
+  static boolean hostClipboard() {
+    return supports(WindowBackend.Service.CLIPBOARD);
   }
 
   /** The Mac clipboard's text, or null. */
   static String clipboardText() {
-    return macClipboard() ? nativeClipboardText() : null;
+    return hostClipboard() ? nativeClipboardText() : null;
   }
 
   /** Types the Mac clipboard's text into the app, like Cmd+V in the window. */
   static int paste() {
-    return headless ? 0 : nativePaste();
+    return !hasAppKit() ? 0 : nativePaste();
   }
 
   /**
@@ -260,13 +310,13 @@ final class SimWindow {
    * time until that one's next.
    */
   static long untilVsync() {
-    long n = headless ? -1 : nativeUntilVsync();
+    long n = !hasAppKit() ? -1 : nativeUntilVsync();
     return n >= 0 ? n : untilRemoteVsync();
   }
 
   /** The period of the vsyncs {@link #untilVsync} follows (the window's display, else a viewer's), or -1. */
   static long vsyncPeriodNanos() {
-    if (!headless && nativeUntilVsync() >= 0) return nativeVsyncPeriod();
+    if (hasAppKit() && nativeUntilVsync() >= 0) return nativeVsyncPeriod();
     long period = remotePeriodNanos;
     return period > 0 && System.nanoTime() - remoteSeenNanos < REMOTE_FRESH_NANOS ? period : -1;
   }
@@ -275,7 +325,7 @@ final class SimWindow {
   static String vsyncStats() {
     String remote = remotePeriodNanos > 0 && System.nanoTime() - remoteSeenNanos < REMOTE_FRESH_NANOS
         ? String.format(" (pacing to a viewer's %.1f Hz display)", 1e9 / remotePeriodNanos) : "";
-    return (headless ? "screen: headless" : nativeVsyncStats()) + remote;
+    return (window == null ? "screen: headless" : hasAppKit() ? nativeVsyncStats() : window.displayInfo()) + remote;
   }
 
   // A viewer's display, for an instance whose frames are shown elsewhere (apksim serve and beam stream them into a
@@ -337,8 +387,8 @@ final class SimWindow {
 
   /** `window close`: as the window's close button (hides it while a viewer is attached, else the app ends). */
   static boolean close() {
-    if (headless) return false;
-    nativeClose();
+    if (window == null) return false;
+    window.close();
     return true;
   }
 
@@ -348,20 +398,20 @@ final class SimWindow {
    */
   static synchronized void closeHides(boolean on) {
     closeHidesWanted = on;
-    if (windowOpen) nativeSetCloseHides(on);
+    if (window != null) window.closeHides(on);
   }
 
   private static native String nativeVsyncStats();
 
   static String displayInfo() {
-    return headless ? "headless" : nativeDisplayInfo();
+    return window == null ? "headless" : window.displayInfo();
   }
 
   /** Window position and canvas visibility in the restart state, captured together on the Cocoa thread. */
   static String restartPlacement() {
     try {
       synchronized (SimWindow.class) {
-        if (headless || !windowOpen) return null;
+        if (!hasAppKit()) return null;
       }
       return nativeRestartPlacement();
     } catch (Throwable t) {
@@ -425,15 +475,15 @@ final class SimWindow {
 
   /** Changes how the window shows itself while running; false without a window. */
   static boolean setMode(int mode) {
-    if (headless) return false;
-    nativeWindowMode(mode);
+    if (window == null) return false;
+    window.setMode(mode);
     return true;
   }
 
   /** Window > Float on Top: above other apps' windows (1, 0, or -1 to toggle); false without a window. */
   static boolean setFloat(int on) {
-    if (headless) return false;
-    nativeSetFloat(on);
+    if (window == null) return false;
+    window.setFloat(on);
     return true;
   }
 
@@ -441,9 +491,9 @@ final class SimWindow {
   static Boolean floating() {
     try {
       synchronized (SimWindow.class) {
-        if (headless || !windowOpen) return null;
+        if (window == null) return null;
       }
-      return nativeFloating();
+      return window.floating();
     } catch (Throwable t) {
       return null;
     }
@@ -458,16 +508,16 @@ final class SimWindow {
   private static native boolean nativeFloating();
 
   static String windowState() {
-    return headless ? "headless" : nativeWindowState();
+    return window == null ? "headless" : window.state();
   }
 
   private static native void nativeWindowMode(int mode);
 
-  /** Cached by AppKit. Canvas and headless instances have their own pacing policies. */
+  /** Cached by the window backend. Canvas and headless instances have their own pacing policies. */
   static final int EXPOSURE_NONE = 0, EXPOSURE_HIDDEN = 1, EXPOSURE_UNFOCUSED = 2, EXPOSURE_KEY = 3;
 
   static int windowExposure() {
-    return headless ? EXPOSURE_NONE : nativeWindowExposure();
+    return window == null ? EXPOSURE_NONE : window.exposure();
   }
 
   private static native int nativeWindowExposure();
@@ -482,36 +532,36 @@ final class SimWindow {
 
   /** Starts recording the screen to a QuickTime movie; returns null, or why it could not. */
   static String recordStart(String path) {
-    return headless ? "recording needs the Mac window" : nativeRecordStart(path);
+    return !hasAppKit() ? "recording needs the Mac window" : nativeRecordStart(path);
   }
 
   /** Finishes the movie; its length in ms, or -1 if nothing was recording. */
   static long recordStop() {
-    return headless ? -1 : nativeRecordStop();
+    return !hasAppKit() ? -1 : nativeRecordStop();
   }
 
   /** Text a menu item asked for (Open URL), or null. */
   static String takeText() {
-    return headless ? null : nativeTakeText();
+    return !hasAppKit() ? null : nativeTakeText();
   }
 
   /** Shows a menu item as on or off (a checkmark). */
   static void setMenuState(int tag, boolean on) {
-    if (!headless) nativeSetMenuState(tag, on);
+    if (hasAppKit()) nativeSetMenuState(tag, on);
   }
 
   /** NSPasteboard's change count: it moves whenever anything on the Mac copies. -1 without a window. */
   static long clipboardChangeCount() {
-    return macClipboard() ? nativeClipboardChangeCount() : -1;
+    return hostClipboard() ? nativeClipboardChangeCount() : -1;
   }
 
   /** Puts text on the Mac clipboard and returns the new change count. */
   static long setClipboardText(String text) {
-    return macClipboard() ? nativeSetClipboardText(text) : -1;
+    return hostClipboard() ? nativeSetClipboardText(text) : -1;
   }
 
   static boolean isHeadless() {
-    return headless;
+    return window == null;
   }
 
   /**
@@ -519,7 +569,7 @@ final class SimWindow {
    * dark icons for light bars.
    */
   static void setSystemBars(int statusPx, int navPx, boolean darkStatusIcons, boolean darkHandle, boolean navButtons, int cutoutLeftPx, int cutoutRightPx) {
-    if (!headless) nativeSetSystemBars(statusPx, navPx, darkStatusIcons, darkHandle, navButtons, cutoutLeftPx, cutoutRightPx);
+    if (hasAppKit()) nativeSetSystemBars(statusPx, navPx, darkStatusIcons, darkHandle, navButtons, cutoutLeftPx, cutoutRightPx);
   }
 
   private static native void nativeSetSystemBars(int statusPx, int navPx, boolean darkStatusIcons, boolean darkHandle,
@@ -527,7 +577,7 @@ final class SimWindow {
 
   /** The status bar's clock follows the device's zone (TimeZones). */
   static void setTimeZone(String zone) {
-    if (!headless) nativeSetTimeZone(zone);
+    if (hasAppKit()) nativeSetTimeZone(zone);
   }
 
   private static native void nativeSetTimeZone(String zone);
@@ -535,7 +585,7 @@ final class SimWindow {
   /** The display's new size in device pixels (rotation, resizing); call with no frame being presented. */
   /** actualSize: the window goes back to actual size (zoomed out only as far as the Mac's screen needs), for a new device. */
   static void resize(int w, int h, boolean actualSize) {
-    if (!headless) nativeResize(w, h, actualSize);
+    if (window != null) window.resize(w, h, actualSize);
   }
 
   private static native void nativeResize(int w, int h, boolean actualSize);
@@ -546,7 +596,7 @@ final class SimWindow {
    * a fold animation will play ({@link #foldRun} after the switch); false without a visible window.
    */
   static boolean foldBegin(int hinge, float thickness) {
-    if (headless || !Boolean.parseBoolean(System.getProperty("apksim.foldAnimation", "true"))) return false;
+    if (!hasAppKit() || !Boolean.parseBoolean(System.getProperty("apksim.foldAnimation", "true"))) return false;
     Object[] look = Skinning.foldLook();  // the skin's back, metal and outline, when it has them
     return nativeFoldBegin(hinge, thickness, look == null ? null : (byte[]) look[0], look == null ? -1 : (Integer) look[1],
         look == null ? null : (float[]) look[2]);
@@ -557,7 +607,7 @@ final class SimWindow {
    * device's hinge (Fold.Hinge's ordinal, given to foldBegin) folds it.
    */
   static void foldRun(boolean closing, int ms) {
-    if (!headless) nativeFoldRun(closing, ms);
+    if (hasAppKit()) nativeFoldRun(closing, ms);
   }
 
   /**
@@ -565,7 +615,7 @@ final class SimWindow {
    * times ratio (the other panel's pixel density against this one's), so the device keeps its size on the Mac's screen.
    */
   static void foldZoom(double ratio) {
-    if (!headless) nativeFoldZoom((float) ratio);
+    if (hasAppKit()) nativeFoldZoom((float) ratio);
   }
 
   /**
@@ -573,7 +623,7 @@ final class SimWindow {
    * second later, once a process), so the first fold does not wait ~0.3 s for them.
    */
   static void foldWarm() {
-    if (!headless && Boolean.parseBoolean(System.getProperty("apksim.foldAnimation", "true"))) nativeFoldWarm();
+    if (hasAppKit() && Boolean.parseBoolean(System.getProperty("apksim.foldAnimation", "true"))) nativeFoldWarm();
   }
 
   private static native void nativeFoldWarm();
@@ -589,7 +639,7 @@ final class SimWindow {
   private static native void nativeFoldRun(boolean closing, int ms);
 
   static void setTitle(String title) {
-    if (!headless) nativeSetTitle(title);
+    if (window != null) window.setTitle(title);
   }
 
   private static native void nativeSetTitle(String title);
@@ -599,7 +649,8 @@ final class SimWindow {
    * or with ms over that much real time as a live drag (120 steps a second, then its end). Answers "ok", or why not.
    */
   static String dragResize(int wPts, int hPts, int ms) {
-    if (headless) return Answers.failed("no window");
+    if (window == null) return Answers.failed("no window");
+    if (!hasAppKit()) return Answers.failed("error: scripted window drags require AppKit. Use zoom or size.");
     return switch (nativeDragResize(wPts, hPts, ms)) {
       case 1 -> Answers.failed("error: a drag of the window is under way");
       case 2 -> Answers.failed("error: a skinned window is its frame's size (skin off first)");
@@ -614,7 +665,7 @@ final class SimWindow {
    * screen sits at its place in it, clipped to its corners or mask, and only the screen takes clicks.
    */
   static void setSkin(Skinning.Layout l) {
-    if (headless) return;
+    if (!hasAppKit()) return;
     if (l == null) {
       nativeSetSkin(null, 0, null, 0, 0, 0, null, 0, 0, 0);
       return;
@@ -631,7 +682,7 @@ final class SimWindow {
 
   /** Device > Skin: None, then these skins (titles), tags {@link #TAG_SKIN_FIRST} + 1 + index. */
   static void setSkinMenu(java.util.List<String> titles) {
-    if (!headless) nativeSetSkinMenu(titles.toArray(new String[0]));
+    if (hasAppKit()) nativeSetSkinMenu(titles.toArray(new String[0]));
   }
 
   static final int TAG_SKIN_FIRST = 200;
@@ -643,14 +694,14 @@ final class SimWindow {
    * be (`window click X Y`): checks which view takes it, the screen or the frame around it.
    */
   static boolean click(float x, float y) {
-    if (headless) return false;
+    if (!hasAppKit()) return false;
     nativeClick(x, y);
     return true;
   }
 
   /** Only the window sees this layer. Screenshots, recorded pixels and the app's view tree stay untouched. */
   static void cursor(Event e) {
-    if (headless) return;
+    if (!hasAppKit()) return;
     if (e == null || e.type == CANCEL) nativeCursor(0, 0, false, true);
     else if ((e.type == DOWN || e.type == MOVE || e.type == UP) && Float.isFinite(e.x) && Float.isFinite(e.y))
       nativeCursor(e.x, e.y, e.type != UP, false);
@@ -662,18 +713,18 @@ final class SimWindow {
 
   /** Draws the software keyboard over the bottom of the screen, heightPx tall; clicks on it type into the app. */
   static void showKeyboard(int heightPx) {
-    if (!headless) nativeShowKeyboard(heightPx);
+    if (hasAppKit()) nativeShowKeyboard(heightPx);
   }
 
   static void hideKeyboard() {
-    if (!headless) nativeShowKeyboard(0);
+    if (hasAppKit()) nativeShowKeyboard(0);
   }
 
   private static native void nativeShowKeyboard(int heightPx);
 
   /** The window's zoom: 0 actual size, 1 fit the screen, 2 in, 3 out. The app's pixels do not change. */
   static void zoom(int how) {
-    if (!headless) nativeZoom(how);
+    if (window != null) window.zoom(how);
   }
 
   private static native void nativeZoom(int how);
@@ -682,31 +733,31 @@ final class SimWindow {
 
   /**
    * Shows a question as a sheet on the window, replacing any other; returns a ticket for {@link #askAnswer}, or -1
-   * without a window.
+   * without a native dialog service.
    */
   static synchronized int ask(String title, String message, String[] buttons) {
-    if (headless) return -1;
+    if (!hasAppKit()) return -1;
     nativeAsk(title, message, buttons);
     return ++askTicket;
   }
 
   /** The index of the button pressed, -1 while the question is open, -2 if another question replaced it. */
   static synchronized int askAnswer(int ticket) {
-    if (headless || ticket != askTicket) return -2;
+    if (!hasAppKit() || ticket != askTicket) return -2;
     return nativeAskAnswer();
   }
 
   static void dismissAsk() {
-    if (!headless) nativeDismissAsk();
+    if (hasAppKit()) nativeDismissAsk();
   }
 
   /** A heads-up notification at the top of the window for five seconds; a click on it opens it. */
   static void showBanner(String app, String title, String text) {
-    if (!headless) nativeShowBanner(app, title, text);
+    if (hasAppKit()) nativeShowBanner(app, title, text);
   }
 
   static void hideBanner() {
-    if (!headless) nativeHideBanner();
+    if (hasAppKit()) nativeHideBanner();
   }
 
   private static native void nativeShowBanner(String app, String title, String text);
@@ -717,23 +768,23 @@ final class SimWindow {
 
   /** Opens the Mac file panel as a sheet (MIME types, comma-separated); returns a ticket for {@link #pickResult}. */
   static synchronized int pickFiles(String mimeTypes, boolean multiple) {
-    if (headless) return -1;
+    if (!hasAppKit()) return -1;
     nativePickFiles(mimeTypes, multiple);
     return ++pickTicket;
   }
 
   /** The chosen paths (newline-separated), "" if cancelled, or null while the panel is open. */
   static synchronized String pickResult(int ticket) {
-    return headless || ticket != pickTicket ? "" : nativePickResult();
+    return !hasAppKit() || ticket != pickTicket ? "" : nativePickResult();
   }
 
   static void dismissPick() {
-    if (!headless) nativeDismissPick();
+    if (hasAppKit()) nativeDismissPick();
   }
 
   /** The Mac's share menu, with text and/or a file. */
   static void share(String text, String path) {
-    if (!headless) nativeShare(text, path);
+    if (hasAppKit()) nativeShare(text, path);
   }
 
   /**
@@ -741,12 +792,12 @@ final class SimWindow {
    * (host null) or to https://host/path. An https redirect is never used (it needs an Associated Domains entitlement for its host: issue 436); DeviceControls does not ask.
    */
   static boolean webAuth(String url, String scheme, String host, String path) {
-    return !headless && nativeWebAuth(url, scheme, host, path);
+    return hasAppKit() && nativeWebAuth(url, scheme, host, path);
   }
 
   /** The URL a finished sign-in session was redirected to, "" if it was cancelled or failed, null while none is done. */
   static String webAuthResult() {
-    return headless ? null : nativeWebAuthResult();
+    return !hasAppKit() ? null : nativeWebAuthResult();
   }
 
   private static native boolean nativeWebAuth(String url, String scheme, String host, String path);

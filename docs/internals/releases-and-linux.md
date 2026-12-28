@@ -268,12 +268,38 @@ started at the merge, let alone its legs, can be much faster; a build started *b
 - **Not done:** the images still compile FFmpeg on every build (~64 s on amd64, in the candidate's critical path);
   the untagged candidate and dry-run images stay in their ghcr packages (nothing deletes old versions).
 
+## Linux hosts and window backends
+
+`HostOs` describes the host OS, host CPU and selected Android ABI. Native Android libraries
+use the host CPU. The optional Linux x86_64 translation bridge switches the Android ABI to
+arm64-v8a for the process. Framework libraries, media, desktop and WebKit stay native to
+the host. `scripts/package-linux.py` selects the host member of the Android framework JAR
+by CPU and can include matching JavaFX modules and the translation backend separately.
+The target builds the JNI libraries against its own headers. See [native installation](../linux.md).
+
+`SimWindow` passes frames and input through `WindowBackend`. A headless run has no desktop
+driver. An instrumented test can still have a read-only viewer. A regular desktop uses
+AppKit on macOS and `SdlWindow` on Linux. Capabilities such as device menus, native video
+recording, clipboard integration and Android bar overlays are queried independently.
+Linux defaults to headless unless a window is requested. The launcher places a translated
+APK's system tree at `/system` in the process's mount namespace when it is not already mounted.
+This keeps the PID space, display sockets and GPU devices visible. It provides no app isolation.
+
+SDL video calls run on one thread. The raster producer copies into one of two direct
+buffers. The video thread takes the latest buffer under a short lock, then uploads it
+outside that lock. While hidden, a window retains the latest buffer for the next expose
+or explicit snapshot. Android bars are separate textures. SDL scales the result into the
+available area, keeps the Android dimensions fixed and maps input back through the same
+logical viewport. `display` shows the driver and counts submissions and replacements.
+This measures handoff to SDL, not physical display refresh. Wayland with OpenGL and X11
+with software rendering were exercised on Linux x86_64. WSLg and Linux ARM64 desktop
+remain unverified.
+
 ## Linux / Docker
 `docker/Dockerfile` builds a headless image for linux/amd64 (`scripts/docker-build.sh`; Colima with Rosetta on this
 Mac) or linux/arm64 (`scripts/docker-build.sh TAG --platform linux/arm64`: native in Colima here, no Rosetta).
-`HostOs` picks `.so` vs `.dylib` and the APK ABI (`x86_64` on x86_64 Linux, `arm64-v8a` on the Mac and arm64 Linux);
-on Linux the window, Metal and VideoToolbox are skipped (headless, CPU shaders; MediaCodec's video decoders are
-libavcodec there, see "Video"). `native/linux/` holds the
+The image omits the desktop library. Linux uses CPU shaders and libavcodec for MediaCodec video
+decoding (see "Video"). `native/linux/` holds the
 bionic→glibc shim and a JNI bridge; `elfloader.c` is shared, with `#ifdef`s. On arm64 Linux, glibc owns TPIDR_EL0,
 and on the Mac Darwin's TPIDRRO_EL0 belongs to the host, so the loader rewrites Android code's `mrs xN, tpidr_el0`
 into `adrp` of a read-only page after each module (stack guard at +0x28, TLSDESC offsets from it), and on Linux the

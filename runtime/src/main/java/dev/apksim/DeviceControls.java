@@ -386,17 +386,17 @@ final class DeviceControls {
     String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
     boolean web = scheme.equals("http") || scheme.equals("https");
     if (!web && !scheme.equals("mailto")) return false;
-    boolean window = HostOs.MAC && !SimWindow.isHeadless();
+    boolean externalLinks = SimWindow.supports(WindowBackend.Service.EXTERNAL_LINKS);
     Uri redirect = web ? signInRedirect(uri) : null;
-    if (redirect != null && window && signIn(uri, redirect)) return true;
+    if (redirect != null && externalLinks && signIn(uri, redirect)) return true;
     // No window to open a browser from (apksim serve), or a sign-in this Mac cannot wait for: the tab watching this
     // instance shows the link, and its user pastes the final address back as `open URL` (HostLinks).
-    if (web && (!window || redirect != null) && HostLinks.offer(uri.toString(), redirect == null ? null : redirect.toString())) {
+    if (web && (!externalLinks || redirect != null) && HostLinks.offer(uri.toString(), redirect == null ? null : redirect.toString())) {
       System.err.println("[apksim] link handed to the watching tab: " + uri.getScheme() + "://" + uri.getAuthority()
           + (redirect != null ? " (a sign-in, back to " + redirect.getScheme() + "://)" : ""));
       return true;
     }
-    if (!window) return false;
+    if (!externalLinks) return false;
     if (redirect != null) {
       System.err.println("[apksim] sign-in redirect to " + redirect.getScheme() + "://" + (redirect.getAuthority() == null ? "" : redirect.getAuthority())
           + " cannot come back by itself on this Mac (an https redirect needs an Associated Domains entitlement apksim cannot hold): opening the link; paste the final address into Features > Open URL... when the page ends");
@@ -521,7 +521,7 @@ final class DeviceControls {
     if (location != null) location.tick();
     if (notifications != null || LazySystemServices.isLoaded("notification")) notifications().tick();
     if (BackgroundWork.used(app) || LazySystemServices.isLoaded("jobscheduler")) background().tick();
-    if (SimWindow.isHeadless()) return;
+    if (!SimWindow.hostClipboard()) return;
     if (!watchingClipboard) {
       clipboard.onChange(this::appCopied);
       watchingClipboard = true;
@@ -549,7 +549,7 @@ final class DeviceControls {
     int left = inBar ? bounds[0] : 0;
     int right = inBar ? bounds[2] : 0;
     SimWindow.setSystemBars(bars[0], bars[1], dark[0], dark[1], buttons, left, right);
-    if (FrameStream.drawsBars()) {
+    if (SimWindow.supports(WindowBackend.Service.BAR_TEXTURES) || FrameStream.drawsBars()) {
       StreamBars.update(bars[0], bars[1], dark[0], dark[1], buttons, w, h, Device.current().density(), left, right);
     }
   }
@@ -573,7 +573,7 @@ final class DeviceControls {
 
   /** Window paste reads the host at the gesture. A headless client explicitly fills the device clipboard. */
   String pasteText() {
-    return SimWindow.isHeadless() ? clipboard.plainText() : SimWindow.clipboardText();
+    return SimWindow.hostClipboard() ? SimWindow.clipboardText() : clipboard.plainText();
   }
 
   /**
@@ -714,7 +714,7 @@ final class DeviceControls {
         try {
           if (op.equals("start")) {
             // On a Mac window: H.264 QuickTime through AVFoundation. Headless or on Linux: Motion-JPEG AVI.
-            boolean avi = SimWindow.isHeadless() || (a.length > 2 && a[2].endsWith(".avi"));
+            boolean avi = !SimWindow.supports(WindowBackend.Service.MOVIE_RECORDER) || (a.length > 2 && a[2].endsWith(".avi"));
             String path = a.length > 2 ? Storage.absolute(a[2]).toString() : newMediaFile(avi ? "avi" : "mov").toString();
             if (recording != null) return Answers.failed("already recording");
             // The sandbox may deny the folder (AVFoundation then fails silently): open the file here, where it says so.
@@ -1580,7 +1580,7 @@ final class DeviceControls {
 
   /** Device > Skin: the stored skins, read again (a skin added while running shows after a `skin` command). */
   static synchronized void fillSkinMenu() {  // the launch's fill and a later one, in order: names and menu stay paired
-    if (SimWindow.isHeadless()) return;
+    if (!SimWindow.supports(WindowBackend.Service.DEVICE_MENU)) return;
     List<String> names = Skinning.names();
     skinMenu = names;
     SimWindow.setSkinMenu(Skinning.titles(names));

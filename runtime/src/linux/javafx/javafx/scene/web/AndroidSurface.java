@@ -12,6 +12,7 @@ import javafx.application.Platform;
 import javafx.scene.Group;
 import javafx.scene.Scene;
 import javafx.scene.image.PixelFormat;
+import javafx.scene.paint.Color;
 
 /** Headless JavaFX host for an Android WebView. All window operations run on
  * the FX thread. The renderer signals repaint and Android releases the buffer. */
@@ -29,8 +30,10 @@ public final class AndroidSurface implements HostInterface {
     this.view = view;
     this.receiver = receiver;
     view.setManaged(false);
+    // Android paints the WebView background. Only HTML/CSS may cover it here.
+    view.setPageFill(Color.TRANSPARENT);
     resize(width, height);
-    window.setScene(new Scene(new Group(view), width, height));
+    window.setScene(new Scene(new Group(view), width, height, Color.TRANSPARENT));
   }
 
   public void resize(int w, int h) {

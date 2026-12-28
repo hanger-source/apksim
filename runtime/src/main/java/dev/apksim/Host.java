@@ -27,7 +27,6 @@ import dev.apksim.gpu.TrackedRuntimeShader;
 import java.io.FileOutputStream;
 import java.lang.ref.WeakReference;
 import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -3743,13 +3742,7 @@ public class Host {
         }
         pixels.rewind();
       });
-      if (display && SimWindow.displayAvailable()) {
-        ByteBuffer shot = ByteBuffer.allocateDirect(w * h * 4).order(ByteOrder.nativeOrder());
-        if (SimWindow.displayImage(shot, w, h)) {
-          shot.rewind();
-          bitmap.copyPixelsFromBuffer(shot);
-        }
-      }
+      if (display) SimWindow.composeDisplay(bitmap);
       try (FileOutputStream out = new FileOutputStream(path)) {
         bitmap.compress(Bitmap.CompressFormat.PNG, 100, out);
       }
@@ -4098,6 +4091,8 @@ public class Host {
         return ImageDiff.compare(a[1], a[2], a.length > 3 ? a[3] : null, a.length > 4 ? Integer.parseInt(a[4]) : 0);
       }
       case "wshot" -> {
+        if (a.length != 2) return Answers.failed("usage: wshot FILE");
+        if (SimWindow.isHeadless()) return Answers.failed("no window");
         if (rasterDirty) {
           flushRaster();
           hw.finish();

@@ -6,7 +6,7 @@
   <a href="https://apksim.dev/latest/"><img src="https://img.shields.io/badge/docs-apksim.dev-6750a4" alt="Documentation"></a>
 </p>
 
-**Run Android apps built with Jetpack Compose, React Native or Flutter on your Apple Silicon Mac.** Test your app in Linux CI or share a live browser preview with a teammate.
+**Run Android apps on Apple Silicon Macs and [Linux desktops](docs/linux.md).** Test your app headless on a Linux server or share a live browser preview with a teammate.
 
 apksim is an open-source Android simulator (Apache 2.0). It runs unmodified APKs in one process, with no emulator, VM or install step. On a warm launch, your app appears in a resizable Mac window in ~0.2–0.5 s and renders at up to 120 fps.
 

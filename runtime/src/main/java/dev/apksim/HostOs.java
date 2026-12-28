@@ -2,13 +2,10 @@ package dev.apksim;
 
 import java.nio.file.Path;
 
-/**
- * The machine apksim runs on. On a Mac it has a window, Metal and VideoToolbox; elsewhere (Linux containers,
- * CI) it runs headless, with shaders on the CPU and no hardware video decoding.
- */
+/** Runtime OS and CPU facts. Presentation, graphics and control are chosen at launch. */
 public final class HostOs {
   public static final boolean MAC = System.getProperty("os.name", "").startsWith("Mac");
-  private static final boolean LINUX = "Linux".equals(System.getProperty("os.name"));
+  static final boolean LINUX = "Linux".equals(System.getProperty("os.name"));
   public static final boolean LINUX_WEBKIT = LINUX && Boolean.getBoolean("apksim.linuxWebKit");
 
   /** Android, uname, ART and ELF name the same CPU differently. */

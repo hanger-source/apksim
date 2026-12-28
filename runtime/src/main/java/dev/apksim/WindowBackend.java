@@ -1,0 +1,31 @@
+package dev.apksim;
+
+import java.nio.ByteBuffer;
+
+/**
+ * One desktop surface per process. An app without a surface can still render, record,
+ * stream and take screenshots. A hidden surface stays alive and can be shown again.
+ */
+interface WindowBackend {
+  /** Presentation does not imply integration with the host desktop. */
+  enum Service { DEVICE_MENU, CLIPBOARD, EXTERNAL_LINKS, MOVIE_RECORDER, BAR_TEXTURES }
+  boolean supports(Service service);
+
+  long present(ByteBuffer pixels, long damage);
+  boolean poll(float[] event);
+  int exposure();
+  String state();
+  String displayInfo();
+  void setMode(int mode);
+  void setTitle(String title);
+  void setFloat(int on);
+  boolean floating();
+  void resize(int width, int height, boolean actualSize);
+  void zoom(int how);
+  default void overlay(StreamBars.Overlay bars) {}
+  /** Add the system UI to a private device-resolution copy for Android screencap. */
+  void composeDisplay(android.graphics.Bitmap image);
+  void closeHides(boolean hide);
+  void close();
+  void snapshot(String path);
+}

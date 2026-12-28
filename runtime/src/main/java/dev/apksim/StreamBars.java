@@ -9,19 +9,37 @@ import java.nio.ByteBuffer;
 import java.time.LocalTime;
 
 /**
- * The system bars drawn into the frames of a stream that asked for them (`stream ... bars`: apksim serve and beam, whose
- * tab shows the frames and nothing over them). What the Mac window draws as layers over the app's pixels
+ * The system bars shared by the SDL desktop and streams that request them (`stream ... bars`).
+ * What the Mac window draws as layers over the app's pixels
  * (native/simwindow.m, "system bars"), at the same places in dp: the clock, Wi-Fi and battery, and the gesture handle or
  * the Back, Home and Recents buttons. `shot` and the app's own pixels do not have them, as in the window.
  *
  * <p>Each bar is a strip of premultiplied pixels, drawn here on the main thread when it changes and laid over each
- * frame by FrameStream's encoder.
+ * frame by the desktop compositor or FrameStream's encoder.
  */
 final class StreamBars {
   private StreamBars() {}
 
   /** For a width x height display: the strip along its top and the one along its bottom (null: that bar is not drawn). */
-  record Overlay(int width, int height, byte[] top, byte[] bottom) {}
+  record Overlay(int width, int height, byte[] top, byte[] bottom) {
+    void drawOn(Bitmap image) {
+      if (image.getWidth() != width || image.getHeight() != height || (top == null && bottom == null)) return;
+      Canvas canvas = new Canvas(image);
+      if (top != null) drawStrip(canvas, top, false);
+      if (bottom != null) drawStrip(canvas, bottom, true);
+    }
+
+    private void drawStrip(Canvas canvas, byte[] strip, boolean atBottom) {
+      int rows = strip.length / (width * 4);
+      Bitmap b = Bitmap.createBitmap(width, rows, Bitmap.Config.ARGB_8888);
+      try {
+        b.copyPixelsFromBuffer(ByteBuffer.wrap(strip));
+        canvas.drawBitmap(b, 0, atBottom ? height - rows : 0, null);
+      } finally {
+        b.recycle();
+      }
+    }
+  }
 
   private static volatile String drawnKey;  // what the overlay was drawn for (null: draw it again)
 
@@ -48,7 +66,9 @@ final class StreamBars {
     if (navPx > 0 && navPx <= height) {
       bottom = strip(width, navPx, density, c -> nav(c, width / density, navPx / density, darkNav, buttons));
     }
-    FrameStream.setBars(new Overlay(width, height, top, bottom));
+    Overlay overlay = new Overlay(width, height, top, bottom);
+    SimWindow.setOverlay(overlay);
+    FrameStream.setBars(overlay);
   }
 
   /** Left edge of the clock in dp (occupies 16..56 dp, shifted 8 dp past an overlapping cutout). */

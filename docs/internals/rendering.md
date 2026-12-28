@@ -4,7 +4,7 @@ Agent reference notes, moved out of AGENTS.md so they are read only when needed.
 code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's index says which.
 
 ## Code notes
-- While a standalone Mac window is hidden or fully covered, Host can keep running the app's draw phase
+- While a standalone window is hidden or fully covered, Host can keep running the app's draw phase
   with `HwRenderer.recordOnly`. A capture or reveal rasterizes the latest display lists on demand.
   Frame commits, streams, shared surfaces and screen recordings still need real frames. `stats` reports
   `frames` for display-list updates and `rasters` for completed HWUI raster passes, including capture.

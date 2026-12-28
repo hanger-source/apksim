@@ -11,15 +11,30 @@ what it was given and loaded nothing. Linux without the optional provider, `apks
 **Pages have no dialogs yet, and `shouldInterceptRequest` is not called for this Mac's own addresses and sites WebKit takes only the real certificate for.** Each of these says so when an app meets it.
 Message ports are missing without a word ("Not done" below).
 
-## Headless Linux
+## Linux WebView
 
 Set `APKSIM_OPENJFX` to the directory of Linux JavaFX modules at build and launch. The separate
 `runtime/src/linux/java` sources compile against JavaFX 26 on JDK 24. The Mac class path is unchanged.
-Glass runs headless with software Prism. `FxPage` hosts a WebView on the JavaFX thread.
+Glass runs headless with software Prism even when SDL displays the Android frame on a desktop.
+`FxPage` hosts a WebView on the JavaFX thread.
 `AndroidSurface` implements OpenJFX's embedding interface. Its `EmbeddedWindow` uses the Android
 viewport size independently of the virtual desktop. WebView zoom accounts for Android density.
 The build and launcher grant only the `javafx.web` module access to JavaFX's internal embedding,
 stage and cursor packages. Check these interfaces when upgrading OpenJFX.
+
+Both WebKit's page fill and the embedded scene must remain transparent for an Android
+overlay to expose the view below it. An opaque default filled the unused part of a page
+with white. `scripts/openjfx-surface-check.java` waits for a red CSS rectangle to render,
+then reads another pixel on the same frame. That pixel was opaque white before the change
+and transparent black afterwards. Run from the checkout with the built JavaFX patch.
+
+```bash
+"$JAVA_HOME/bin/java" --module-path "$APKSIM_OPENJFX" --add-modules javafx.web \
+  --patch-module javafx.web=work/javafx-web.jar \
+  --add-exports=javafx.graphics/com.sun.javafx.{cursor,embed,stage}=javafx.web \
+  --enable-native-access=javafx.graphics,javafx.web,javafx.media \
+  -Dglass.platform=headless -Dprism.order=sw scripts/openjfx-surface-check.java
+```
 
 The embedded scene signals changes with `repaint` on the renderer. The host reads premultiplied
 pixels here while the scene already holds its render lock. Reading them later on the FX thread

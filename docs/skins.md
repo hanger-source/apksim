@@ -114,7 +114,8 @@ takes it away. `skin NAME` for a skin with another device switches to that devic
   rotation. With no skin the app sees none, as before. `insets` shows them as the app's windows have them.
 - **Screenshots.** `shot FILE` is still the app's pixels alone (clipped to a circle on round watches unless `--raw` is passed). `shot --skin FILE` (File > Save Screen with Skin,
   Cmd+Opt+S) is the screen in the frame, at the frame's size scaled to the display, transparent outside the device.
-- **Headless and Linux** there is no window, but the device, what the app is told and `shot --skin` are the same.
+- **Headless** has no window. Device identity and `shot --skin` still apply. The Linux desktop
+  presents the Android viewport and system bars in an SDL window.
 - **`--device-kind KIND`** (phone, foldable, tablet, desktop, tv, watch) gives a launch that cannot read the skin store
   (a beamed instance, a server skin's start on a visitor's Mac) the skin's kind with its `--device`.
 - **The device's kind** is the skin's `kind` when it names one: a `227x227@2` skin of kind `watch` runs as a watch

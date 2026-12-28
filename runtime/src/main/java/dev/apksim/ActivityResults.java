@@ -147,18 +147,15 @@ final class ActivityResults {
       }));
       return;
     }
-    if (picker && !SimWindow.isHeadless() && picking == null) {
+    if (picker && picking == null) {
       picking = r;
       pickingMultiple = intent.getBooleanExtra(Intent.EXTRA_ALLOW_MULTIPLE, false) || intent.hasExtra("android.provider.extra.PICK_IMAGES_MAX");
       String[] extra = intent.getStringArrayExtra(Intent.EXTRA_MIME_TYPES);
       pickTicket = SimWindow.pickFiles(mime + (extra == null ? "" : "," + String.join(",", extra)), pickingMultiple);
-      System.err.println("[apksim] file picker for " + action + " (" + mime + "); or answer with `pick FILE...` / `pick cancel`");
-      return;
-    }
-    if (picker && SimWindow.isHeadless() && picking == null) {
-      picking = r;
-      pickingMultiple = intent.getBooleanExtra(Intent.EXTRA_ALLOW_MULTIPLE, false);
-      System.err.println("[apksim] file picker waiting (" + mime + "): answer with `pick FILE...` or `pick cancel`");
+      if (pickTicket >= 0)
+        System.err.println("[apksim] file picker for " + action + " (" + mime + "); or answer with `pick FILE...` / `pick cancel`");
+      else
+        System.err.println("[apksim] file picker waiting (" + mime + "): answer with `pick FILE...` or `pick cancel`");
       return;
     }
     // Sharing and links go to the Mac here too: libraries start a chooser for its result (expo-sharing). The answer is

@@ -54,6 +54,10 @@ final class Control {
 
   private static final WriteLease leases = new WriteLease(Boolean.getBoolean("apksim.connectionBoundWriter"));
 
+  static boolean acceptsWindowInput(int type, long at) {
+    return leases.acceptsInput(type, at);
+  }
+
   private Control() {}
 
   private static void serve(Socket socket) {

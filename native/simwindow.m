@@ -2708,18 +2708,22 @@ JNIEXPORT jint JNICALL Java_dev_apksim_SimWindow_nativePoll(JNIEnv *env, jclass 
 // Debug aid: captures this process's own window and writes it as a binary PPM, so the pixels the user
 // actually sees can be checked without screen-recording permission (own windows are always allowed).
 JNIEXPORT void JNICALL Java_dev_apksim_SimWindow_nativeWindowSnapshot(JNIEnv *env, jclass c, jstring jpath) {
-  const char *p = (*env)->GetStringUTFChars(env, jpath, NULL);
-  NSString *path = [NSString stringWithUTF8String:p];
-  (*env)->ReleaseStringUTFChars(env, jpath, p);
+  const jchar *p = (*env)->GetStringChars(env, jpath, NULL);
+  if (!p) return;
+  NSString *path = [NSString stringWithCharacters:p length:(NSUInteger)(*env)->GetStringLength(env, jpath)];
+  (*env)->ReleaseStringChars(env, jpath, p);
   dispatch_semaphore_t done = dispatch_semaphore_create(0);
+  __block BOOL saved = NO;
   onMain(^{
     typedef CGImageRef (*CaptureFn)(CGRect, uint32_t, uint32_t, uint32_t);
     CaptureFn capture = (CaptureFn)dlsym(RTLD_DEFAULT, "CGWindowListCreateImage");
     NSWindow *win = simWindow;
-    CGImageRef img = capture ? capture(CGRectNull, 1 << 3 /* IncludingWindow */, (uint32_t)win.windowNumber, 1 << 0 /* IgnoreFraming */) : NULL;
-    // WindowServer has no image for a canvas window that has never been ordered in. Capture the
-    // content (including bars and any skin) from its layers without showing it, even for one frame.
-    if (!img && launchMode == WIN_CANVAS && !win.visible) {
+    CGImageRef img = NULL;
+    if (win.visible && !win.miniaturized) {
+      if (capture) img = capture(CGRectNull, 1 << 3 /* IncludingWindow */, (uint32_t)win.windowNumber, 1 << 0 /* IgnoreFraming */);
+    } else {
+      // An unordered or minimized window may have a stale WindowServer image or none.
+      // Its content layers include bars and any skin, without activating the window.
       CALayer *layer = win.contentView.layer;
       CGFloat scale = win.backingScaleFactor;
       size_t width = lround(layer.bounds.size.width * scale), height = lround(layer.bounds.size.height * scale);
@@ -2741,21 +2745,33 @@ JNIEXPORT void JNICALL Java_dev_apksim_SimWindow_nativeWindowSnapshot(JNIEnv *en
       NSMutableData *px = [NSMutableData dataWithLength:w * h * 4];
       CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
       CGContextRef ctx = CGBitmapContextCreate(px.mutableBytes, w, h, 8, w * 4, cs, kCGImageAlphaNoneSkipLast | kCGBitmapByteOrder32Big);
-      CGContextDrawImage(ctx, CGRectMake(0, 0, w, h), img);
-      FILE *f = fopen(path.UTF8String, "wb");
-      if (f) {
-        fprintf(f, "P6\n%zu %zu\n255\n", w, h);
-        const uint8_t *b = px.bytes;
-        for (size_t i = 0; i < w * h; i++) fwrite(b + i * 4, 1, 3, f);
-        fclose(f);
+      if (ctx) {
+        CGContextDrawImage(ctx, CGRectMake(0, 0, w, h), img);
+        CGContextRelease(ctx);
+        FILE *f = fopen(path.fileSystemRepresentation, "wb");
+        if (f) {
+          fprintf(f, "P6\n%zu %zu\n255\n", w, h);
+          // Pack RGB in place, then write the frame in one operation.
+          uint8_t *b = px.mutableBytes;
+          for (size_t i = 0; i < w * h; i++) {
+            b[3*i] = b[4*i];
+            b[3*i+1] = b[4*i+1];
+            b[3*i+2] = b[4*i+2];
+          }
+          saved = fwrite(b, 3, w * h, f) == w * h && !ferror(f);
+          if (fclose(f)) saved = NO;
+        }
       }
-      CGContextRelease(ctx);
       CGColorSpaceRelease(cs);
       CGImageRelease(img);
     }
     dispatch_semaphore_signal(done);
   });
   dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+  if (!saved) {
+    jclass error = (*env)->FindClass(env, "java/io/IOException");
+    if (error) (*env)->ThrowNew(env, error, "Cannot capture the window or save its PPM file");
+  }
 }
 
 // The display as a device's screencap shows it: the app's frame with the system UI drawn over it (status and

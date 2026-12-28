@@ -131,6 +131,15 @@ final class ControlCheck {
     writer = new WriteLease.Client();
     reader = new WriteLease.Client();
     String[] tap = {"tap", "2", "3"};
+    WriteLease desktop = new WriteLease(true);
+    expect("a desktop drag cannot be taken over in flight",
+        desktop.acceptsInput(SimWindow.DOWN, 1) && Answers.isFailed(desktop.admit(writer, claim, 2))
+        && desktop.acceptsInput(SimWindow.UP, 3) && "ok".equals(desktop.admit(writer, claim, 4)));
+    expect("a writer blocks window input, including queued clicks on release",
+        !desktop.acceptsInput(SimWindow.CHAR, 5)
+        && "ok".equals(desktop.admit(writer, new String[] {"claim", "release"}, 7))
+        && !desktop.acceptsInput(SimWindow.DOWN, 6) && !desktop.acceptsInput(SimWindow.UP, 8)
+        && desktop.acceptsInput(SimWindow.WHEEL, 9));
     expect("a bound writer must claim the connection", Answers.isFailed(bound.admit(reader, tap, 0)));
     expect("bound claims do not expose a transferable id", "ok".equals(bound.admit(writer, claim, 1)));
     expect("a bound reader cannot export or replace the clipboard",

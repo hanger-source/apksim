@@ -5,8 +5,7 @@
 #        apksim beam [--port N] [--max N] | apksim beam trust|saved|run|to-device|forget|config|sweep  (docs/beam.md)
 # Runs an unmodified APK in a single host process.
 set -euo pipefail
-# On Linux (containers, CI) there is no window, Metal or sandbox-exec: the app runs headless and the
-# container is its sandbox.
+# A Linux launch without a requested window stays independent of desktop libraries.
 # Builtins only up to the warm-launch hand-off below: every fork costs a few ms there.
 case "${OSTYPE:-}" in darwin*) OS=Darwin ;; linux*) OS=Linux ;; *) OS="$(uname -s)" ;; esac
 # Only the JVM gets the runtime's preloads (DYLD_INSERT_LIBRARIES, from ENVP below), never this script: an instance's
@@ -25,6 +24,11 @@ if [[ "$SRC" == */* ]]; then
   CDPATH= cd -- "${SRC%/*}" >/dev/null; ROOT="$PWD"; CDPATH= cd -- "$OLDPWD" >/dev/null
 else
   ROOT="$PWD"
+fi
+# The translated linker uses absolute paths even for direct stat calls. An existing
+# mount of this tree needs no namespace tool. No global /system is ever created.
+if [[ "$OS" == Linux && -n "${APKSIM_ARM64_BRIDGE:-}" && ! /system -ef "$APKSIM_ARM64_BRIDGE/system" ]]; then
+  exec "$ROOT/scripts/linux-bridge-root.sh" "$ROOT/${SRC##*/}" "$@"
 fi
 # What apksim writes (the startup cache, translated classes, app data, scratch, screenshots): a source checkout keeps
 # it in its own work/, an installed release (work/release, from scripts/package-release.sh) in the user's state folder
@@ -275,6 +279,7 @@ Common options (each is listed with its values in the README, "Devices and launc
   --avd NAME --avd-path DIR     the AVD this instance is, for Android Studio (`apksim avd install` sets it up)
   --avd-wipe ID                 its last Wipe Data: the app's data is erased once per ID
   --headless, --window canvas|front|nofocus|background|minimized|hidden
+                                Linux defaults to headless. --window front opens a desktop window.
                                 canvas (Mac default) waits in the menu bar. APKSIM_OWNER labels the launch.
                                 APKSIM_CANVAS_PREVIEW=local (default), 1 to share this preview, 0 for none.
                                 With --instrument, type --window MODE to watch the tests.
@@ -965,7 +970,7 @@ while [[ -z "${SERVE:-}" && $# -gt 1 ]]; do
       EXTRA+=("-Dapksim.gles=$([[ "$2" == on ]] && echo true || echo false)"); shift 2 ;;
     --window-x) EXTRA+=("-Dapksim.windowX=$2"); shift 2 ;;
     --headless) EXTRA+=("-Dapksim.headless=true"); shift ;;
-    # How the Mac window shows itself: canvas (default), front, nofocus, background, minimized, hidden. APKSIM_WINDOW sets a
+    # How a desktop window shows itself: canvas (Mac only), front, nofocus, background, minimized, hidden. APKSIM_WINDOW sets a
     # default for every launch.
     --window) WINDOW_MODE="$2"; (($# <= TYPED_ARGS)) && TYPED_WINDOW=1 || TYPED_WINDOW=""; shift 2 ;;
     # Window > Float on Top from the start: the Mac window stays above other apps'. APKSIM_FLOAT_ON_TOP=1 makes it every
@@ -1187,7 +1192,11 @@ if [[ -n "${BUNDLES:-}" ]]; then
   EXTRA+=("-Dapksim.argv=$ARGV" "-Dapksim.cwd=$PWD" "-Dapksim.launcherScript=$ROOT/apksim")
 fi
 # Always passed: a standby keeps the properties it booted with, and this launch's must replace them.
-EXTRA+=("-Dapksim.window=${WINDOW_MODE:-${APKSIM_WINDOW:-canvas}}")
+if [[ "$OS" == Linux && -z "${WINDOW_MODE:-${APKSIM_WINDOW:-}}" ]]; then
+  EXTRA+=("-Dapksim.headless=true")
+else
+  EXTRA+=("-Dapksim.window=${WINDOW_MODE:-${APKSIM_WINDOW:-canvas}}")
+fi
 # Name the caller here, before a warm launch changes processes. The label has only the end of an agent's ID.
 OWNER="${APKSIM_OWNER:-}" HARNESS="" AGENT="" AGENT_SESSION="" AGENT_HOME=""
 if [[ -n "${APKSIM_BEAM_SANDBOX:-}" ]]; then OWNER=""

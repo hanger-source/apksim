@@ -97,7 +97,7 @@ final class Biometrics {
       }
       case "nomatch" -> {
         r.executor().execute(cb::onAuthenticationFailed);
-        if (ticket < 0 && !SimWindow.isHeadless()) {
+        if (ticket < 0) {
           ticket = SimWindow.ask("Fingerprint: " + r.title(), "Not recognized. Try again.",
               new String[] {"Matching Finger", "Non-matching Finger", "Cancel"});
         }

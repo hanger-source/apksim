@@ -187,13 +187,13 @@ public final class Main {
     String testWindow = System.getProperty("apksim.testWindow");
     if (testApk != null && testWindow != null && !Boolean.getBoolean("apksim.instrument.log")
         && !SimWindow.openViewer(device.widthPx(), device.heightPx(), device.density(), displayName + " - tests", testWindow)) {
-      System.err.println("[apksim] --window with --instrument: no window here (a Mac's); the tests run headless");
+      System.err.println("[apksim] --window with --instrument: no viewer available");
     }
     // From here the launch is what a person waits for (the window, if any, is open: a process has its role by now).
     ThreadQos.ui();
     ThreadQos.jvm();
     if (Skinning.current() != null) SimWindow.setSkin(Skinning.layout(device.widthPx(), device.heightPx(), 0));
-    if (!SimWindow.isHeadless()) {
+    if (SimWindow.supports(WindowBackend.Service.DEVICE_MENU)) {
       // Device > Skin: the store is read off the launch's path (a few small files, but nothing a first frame needs).
       Thread menu = new Thread(DeviceControls::fillSkinMenu, "apksim-skin-menu");
       menu.setDaemon(true);
