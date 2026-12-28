@@ -3,6 +3,7 @@ package dev.apksim.webview;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.InputDevice;
@@ -24,6 +25,7 @@ import java.nio.IntBuffer;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.regex.Pattern;
+import javafx.scene.web.AndroidLoadError;
 import org.robolectric.fakes.RoboWebMessagePort;
 import org.robolectric.fakes.RoboWebSettings;
 
@@ -50,6 +52,7 @@ final class LinuxWebView {
   private boolean attached, paused, visible, dragging, editable, password;
   private float downX, downY, lastX, lastY;
   private int generation, progress, contentWidth, contentHeight, index, entries;
+  private int failedResources;
   private String url, original, title;
   private volatile boolean destroyed;
 
@@ -201,6 +204,7 @@ final class LinuxWebView {
 
   void started(String to) {
     url = to;
+    failedResources = 0;
     progress = 0;
     client.onPageStarted(web, to, null);
   }
@@ -218,6 +222,7 @@ final class LinuxWebView {
 
   void finished(String to) {
     int current = generation;
+    System.err.println("[apksim] webview: Linux document finished, failed resources so far=" + failedResources);
     url = to;
     bridge.committed();
     progress(100);
@@ -229,6 +234,30 @@ final class LinuxWebView {
   void failed(String to, String reason) {
     System.err.println("[apksim] webview: Linux failed: " + reason);
     client.onReceivedError(web, WebViewClient.ERROR_UNKNOWN, reason, to);
+  }
+
+  void failed(AndroidLoadError load) {
+    PageErrors error = switch (load.kind()) {
+      case LOOKUP -> PageErrors.LOOKUP;
+      case BAD_URL -> PageErrors.BAD_URL;
+      case TLS -> PageErrors.TLS;
+      case REFUSED -> PageErrors.REFUSED;
+      case UNREACHABLE -> PageErrors.UNREACHABLE;
+      case RESET -> PageErrors.RESET;
+      case TIMEOUT -> PageErrors.TIMEOUT;
+      case REDIRECTS -> PageErrors.REDIRECTS;
+      case NOT_FOUND -> PageErrors.NOT_FOUND;
+      case UNKNOWN -> PageErrors.FAILED;
+    };
+    // A missing stylesheet can affect dozens of elements. Notify Android for
+    // every failed resource, but log only the first one, without its address.
+    if (!load.main()) failedResources++;
+    if (load.main() || failedResources == 1) {
+      System.err.println("[apksim] webview: Linux " + (load.main() ? "document" : "resource")
+          + " failed: " + error.text());
+    }
+    var request = new WebResource.Request(Uri.parse(load.url()), load.main(), load.method(), false, false);
+    client.onReceivedError(web, request, new WebResource.Failure(error.code(), error.text()));
   }
 
   void history(int current, int size) { index = current; entries = size; }

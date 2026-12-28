@@ -29,6 +29,14 @@ to CSS coordinates. The display, each embedded view and the desktop window can d
 The exports below grant access to internal JavaFX APIs only to the embedding module.
 Check these interfaces when upgrading OpenJFX.
 
+Finishing a WebKit document says nothing about its images, styles, subframes or later
+fetches. `AndroidLoadError` listens to frame and resource failures separately. The two
+OpenJFX loaders convey the request method during the synchronous failure callback, without
+retaining URLs. A JDK connection exception caused by an unresolved address is a DNS failure.
+`LinuxWebView` delivers each error to `WebViewClient.onReceivedError` on the Android thread.
+The log reports the first failed resource and a count at document completion. Requests
+started later still reach the app. Error logs do not include request addresses.
+
 Both WebKit's page fill and the embedded scene must remain transparent for an Android
 overlay to expose the view below it. An opaque default filled the unused part of a page
 with white. `scripts/openjfx-surface-check.java` checks a transparent pixel outside a CSS

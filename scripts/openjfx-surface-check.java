@@ -4,8 +4,11 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import javafx.application.Platform;
+import javafx.concurrent.Worker;
+import javafx.scene.web.AndroidLoadError;
 import javafx.scene.web.AndroidNavigation;
 import javafx.scene.web.AndroidSurface;
+import javafx.scene.web.WebEngine;
 import javafx.scene.web.WebView;
 
 /** Real WebKit repaints, including a burst that ends while Android is copying the first frame. */
@@ -14,10 +17,13 @@ class OpenJfxSurfaceCheck {
   private static final Set<int[]> buffers = new HashSet<>();
   private static final Executor delayed = CompletableFuture.delayedExecutor(120, TimeUnit.MILLISECONDS);
   private static final CompletableFuture<Void> done = new CompletableFuture<>();
+  private static final CompletableFuture<Void> errors = new CompletableFuture<>();
   private static final int RED = 0xffff0000, BLUE = 0xff0000ff;
   private static int bursts;
 
   public static void main(String[] args) throws Exception {
+    // Keep the intentionally unresolvable fixture names off the network.
+    System.setProperty("jdk.net.hosts.file", "/etc/hosts");
     float density = args.length == 0 ? 2f : Float.parseFloat(args[0]);
     int width = (int) (411 * density), height = (int) (891 * density);
     AndroidSurface.configureDisplay(width, height, density);
@@ -67,8 +73,34 @@ class OpenJfxSurfaceCheck {
     try {
       done.get(10, TimeUnit.SECONDS);
       System.out.println("WebView " + width + "x" + height + " origin, CSS, scroller and transparent pixels OK, buffers = " + buffers.size());
+      Platform.runLater(() -> failures(new WebEngine()));
+      errors.get(8, TimeUnit.SECONDS);
+      System.out.println("WebView subresource, post-load fetch and main frame errors OK");
     } finally {
       Platform.exit();
     }
+  }
+
+  private static void failures(WebEngine engine) {
+    String base = "https://fixture.invalid/";
+    var pending = new HashSet<>(Set.of("GET image", "GET style", "GET frame", "POST data", "GET page"));
+    AndroidLoadError.listen(engine, event -> {
+      String path = event.url().substring(base.length());
+      if (event.kind() != AndroidLoadError.Kind.LOOKUP || event.main() != path.equals("page")
+          || !pending.remove(event.method() + " " + path)) {
+        errors.completeExceptionally(new AssertionError("Unexpected failure: " + event));
+      } else if (pending.size() == 1) {
+        Platform.runLater(() -> engine.load(base + "page"));
+      } else if (pending.isEmpty()) {
+        Platform.runLater(() -> errors.complete(null));
+      }
+    });
+    engine.getLoadWorker().stateProperty().addListener((o, before, state) -> {
+      if (state == Worker.State.SUCCEEDED)
+        engine.executeScript("fetch('/data',{method:'POST',body:'test'}).catch(()=>0)");
+    });
+    AndroidNavigation.loadDocument(engine, base,
+        "<!doctype html><link rel=stylesheet href='/style'><img src='/image'><iframe src='/frame'></iframe>",
+        "text/html");
   }
 }

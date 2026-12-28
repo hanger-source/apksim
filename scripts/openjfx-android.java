@@ -14,6 +14,9 @@ class OpenJfxAndroid {
     Path out = Path.of(args[1]);
     try (var jar = new ZipFile(args[0])) {
       patch(jar, out, "com/sun/webkit/network/NetworkContext.class", OpenJfxAndroid::navigation);
+      for (String loader : new String[] {"URLLoader", "HTTP2Loader"}) {
+        patch(jar, out, "com/sun/webkit/network/" + loader + ".class", OpenJfxAndroid::errors);
+      }
       patch(jar, out, "com/sun/webkit/graphics/ScrollBarTheme.class", OpenJfxAndroid::touchScrollbars);
     }
   }
@@ -41,6 +44,35 @@ class OpenJfxAndroid {
     if (method.localVariables != null) method.localVariables.clear();
     method.instructions.add(new InsnNode(Opcodes.ICONST_0));
     method.instructions.add(new InsnNode(Opcodes.IRETURN));
+  }
+
+  // WebKit dispatches the frame and resource callbacks synchronously from
+  // twkDidFail. Carry the verb only during this dispatch, never key it by URL.
+  private static void errors(ClassNode type) {
+    String helper = "com/sun/webkit/network/AndroidDelivery";
+    if (type.name.endsWith("/HTTP2Loader")) {
+      var fail = type.methods.stream().filter(m -> m.name.equals("didFail")
+          && m.desc.equals("(Ljava/lang/Throwable;)Ljava/lang/Void;")).findFirst().orElseThrow();
+      var start = new InsnList();
+      start.add(new VarInsnNode(Opcodes.ALOAD, 1));
+      start.add(new MethodInsnNode(Opcodes.INVOKESTATIC, helper, "cause",
+          "(Ljava/lang/Throwable;)Ljava/lang/Throwable;"));
+      start.add(new VarInsnNode(Opcodes.ASTORE, 1));
+      fail.instructions.insert(start);
+    }
+    var notify = type.methods.stream().filter(m -> m.name.equals("notifyDidFail")).findFirst().orElseThrow();
+    for (var insn : notify.instructions) {
+      if (insn instanceof MethodInsnNode call && call.name.equals("twkDidFail")
+          && call.desc.equals("(ILjava/lang/String;Ljava/lang/String;J)V")) {
+        notify.instructions.insertBefore(call, new VarInsnNode(Opcodes.ALOAD, 0));
+        notify.instructions.insertBefore(call, new FieldInsnNode(Opcodes.GETFIELD, type.name, "method", "Ljava/lang/String;"));
+        call.owner = helper;
+        call.name = "failed";
+        call.desc = "(ILjava/lang/String;Ljava/lang/String;JLjava/lang/String;)V";
+        return;
+      }
+    }
+    throw new IllegalStateException("WebKit failure dispatch changed in " + type.name);
   }
 
   // Both HTTP loaders share one dispatch point. Android supplies the main

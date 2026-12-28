@@ -20,14 +20,14 @@ import android.webkit.ValueCallback;
 import android.webkit.WebBackForwardList;
 import android.webkit.WebChromeClient;
 import android.webkit.WebMessagePort;
-import android.webkit.WebResourceError;
-import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.webkit.WebViewProvider;
 import dev.apksim.KnownGaps;
+import dev.apksim.webview.WebResource.Failure;
+import dev.apksim.webview.WebResource.Request;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
@@ -888,37 +888,6 @@ final class SimWebView {
   }
 
   // ---------------------------------------------------------------- what fails
-
-  private record Request(Uri url, boolean main, String method, boolean redirect, boolean gesture, Map<String, String> headers) implements WebResourceRequest {
-    Request(Uri url, boolean main, String method, boolean redirect, boolean gesture) {
-      this(url, main, method, redirect, gesture, new HashMap<>());
-    }
-
-    @Override public Uri getUrl() { return url; }
-    @Override public boolean isForMainFrame() { return main; }
-    @Override public boolean isRedirect() { return redirect; }
-    @Override public boolean hasGesture() { return gesture; }
-    @Override public String getMethod() { return method; }
-    @Override public Map<String, String> getRequestHeaders() { return headers; }
-  }
-
-  private static final class Failure extends WebResourceError {
-    private final int code;
-    private final String description;
-
-    Failure(int code, String description) {
-      this.code = code;
-      this.description = description;
-    }
-
-    // Robolectric's instrumented class has this, which javac does not see.
-    public Object $$robo$getData() {
-      return RoboData.of(this);
-    }
-
-    @Override public int getErrorCode() { return code; }
-    @Override public CharSequence getDescription() { return description; }
-  }
 
   /** An address pages do not have: the error a device gives offline, or for a scheme it does not know. */
   private void refuse(String to, boolean main, String method, boolean redirect, boolean gesture) {

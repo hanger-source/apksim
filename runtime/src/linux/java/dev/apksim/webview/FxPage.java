@@ -14,6 +14,7 @@ import javafx.application.Platform;
 import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyEvent;
 import javafx.scene.web.AndroidImages;
+import javafx.scene.web.AndroidLoadError;
 import javafx.scene.web.AndroidNavigation;
 import javafx.scene.web.AndroidSurface;
 import javafx.scene.web.WebEngine;
@@ -85,6 +86,7 @@ final class FxPage implements Runnable {
       view = new WebView();
       view.setContextMenuEnabled(false);
       engine = view.getEngine();
+      AndroidLoadError.listen(engine, error -> post(app -> app.failed(error)));
       engine.setUserDataDirectory(data);
       engine.setCreatePopupHandler(p -> null);
       engine.setConfirmHandler(message -> false);
@@ -136,15 +138,10 @@ final class FxPage implements Runnable {
             var history = engine.getHistory();
             int index = history.getCurrentIndex(), size = history.getEntries().size();
             post(app -> { app.history(index, size); app.finished(to); });
-            System.err.println("[apksim] webview: Linux document loaded");
           }
-          case FAILED -> {
-            AndroidNavigation.clear(engine);
-            Throwable cause = worker.getException();
-            String reason = cause == null ? "navigation failed" : cause.getClass().getSimpleName();
-            post(app -> app.failed(to, reason));
-          }
-          case CANCELLED -> AndroidNavigation.clear(engine);
+          // The page listener has the frame, verb and network failure code.
+          // A second error from the worker would notify the app twice.
+          case FAILED, CANCELLED -> AndroidNavigation.clear(engine);
           default -> {}
         }
       });
