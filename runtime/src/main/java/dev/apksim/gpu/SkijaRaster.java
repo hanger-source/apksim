@@ -157,8 +157,14 @@ final class SkijaRaster {
 
   static void upload(int id, ByteBuffer pixels, int stride) {
     run(() -> {
-      try (var pixmap = Pixmap.make(sizes.get(id), pixels.duplicate().clear(), stride)) {
-        Image previous = images.put(id, Image.makeRasterFromPixmap(pixmap));
+      ImageInfo size = sizes.get(id);
+      // makeRasterFromPixmap borrows the address until a later draw. Both
+      // Bitmap scratch storage and ImageReader planes expire after upload.
+      // Copy once into a GPU surface and keep its immutable texture snapshot.
+      try (var pixmap = Pixmap.make(size, pixels.duplicate().clear(), stride);
+           var source = Surface.makeRenderTarget(gpu, true, ImageInfo.makeN32Premul(size.getWidth(), size.getHeight()))) {
+        source.writePixels(pixmap, 0, 0);
+        Image previous = images.put(id, source.makeImageSnapshot());
         if (previous != null) previous.close();
       }
       return null;

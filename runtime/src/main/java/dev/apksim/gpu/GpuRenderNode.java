@@ -286,6 +286,7 @@ public class GpuRenderNode extends RenderNode {
    * pixels, once with HWUI's CPU effect and once here, and prints how far apart they are.
    */
   private static void selfTest() {
+    if (GpuPass.GLES && SkijaRaster.available()) testUploadOwnership();
     String[][] cases = {
       {"shift", "uniform shader content; uniform float2 off; half4 main(float2 p) { return content.eval(p + off); }"},
       {"zoom", "uniform shader content; uniform float2 off; half4 main(float2 p) { return content.eval((p - 50.0) * 0.37 + 50.0 + off); }"},
@@ -418,6 +419,27 @@ public class GpuRenderNode extends RenderNode {
           dst.width(), dst.height(), got == null ? "not on the GPU" : difference(expected, got));
     }
     return source;
+  }
+
+  // Neither an ImageReader plane nor the shared bitmap scratch belongs to
+  // the renderer once upload returns. Reuse a padded input before its first draw.
+  private static void testUploadOwnership() {
+    int id = SkijaRaster.input(3, 2);
+    ByteBuffer src = ByteBuffer.allocateDirect(32).order(java.nio.ByteOrder.nativeOrder());
+    ByteBuffer dst = ByteBuffer.allocateDirect(24).order(java.nio.ByteOrder.nativeOrder());
+    try {
+      src.putInt(0, 0xff102030).putInt(24, 0xff50c080);
+      SkijaRaster.upload(id, src, 16);
+      src.putInt(0, 0xffaa2299).putInt(24, 0);
+      if (!SkijaRaster.scale(id, 0, 0, 3, 2, 3, 2, dst) ||
+          dst.getInt(0) != 0xff102030 || dst.getInt(20) != 0xff50c080)
+        throw new AssertionError("GPU upload retained borrowed pixels or lost row stride");
+      System.err.println("[apksim] effect self-test: GPU input survives source reuse");
+    } finally {
+      SkijaRaster.release(id);
+      dev.apksim.DirectBuffers.free(src);
+      dev.apksim.DirectBuffers.free(dst);
+    }
   }
 
   /**
