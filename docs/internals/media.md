@@ -362,11 +362,19 @@ Not done: flutter_webrtc itself was not run on this (its app needs a second peer
 gives null (`generateTexture: GLES20 error: 1280`, an invalid enum: probably the external texture; both tried once, by hand). Once such frames do arrive, their `toI420` needs a real EGL
 (flutter_webrtc's camera was flat green without one, on another branch); an app's own `GlDrawer`; `setFpsReduction` and `pauseVideo`; `clearImage`'s colour on a view, and `clearImage` on an encoder's Surface (no picture, where a device's gets one). In a test
 run (`--instrument`) a SurfaceView has no surface, so a `SurfaceViewRenderer` shows nothing there.
-Control commands: `video` (decoded/drawn counts, surfaces, `codecsConfigured` (all video codecs so far), each view's own `pictures=N` and `no codec attached` until a codec (configured with it or moved to it) or a publisher reaches it; MediaCodec counters with decode/draw ms, the video decoders
-MediaCodecList lists (`listed`), and each live
-codec's output: a view size, or `untracked` when the player moved it to its own placeholder surface, i.e. it has no
-view to draw to; once a video codec has been configured, a laid-out view still with neither after 3 s gets one stderr
-line, once per view, from the daemon thread `apksim-video-watch`), `webrtclog [info|verbose]`,
+
+The `video` command reports decoded and drawn counts, surfaces, decode and draw times in milliseconds,
+the decoders in MediaCodecList (`listed`), the number of codecs configured so far (`codecsConfigured`)
+and each live codec's output. The destination is a view, an ImageReader, MediaSync,
+an encoder or a SurfaceTexture the app consumes directly. A direct texture reports its GL attachment and buffer size
+when available. `received` counts accepted buffers over the texture's lifetime, `latched` counts buffers taken by
+`updateTexImage`, and `queued` is the current backlog. A full queue drops the oldest buffer. A latched frame
+can still be absent from the final composition. Only an unresolved destination is `untracked`.
+Each view reports its own `pictures=N` and shows `no codec attached` until a codec or publisher reaches it.
+If a video codec has been configured and a laid-out view still has no producer after 3 s,
+`apksim-video-watch` writes one warning to stderr for that view.
+
+Other control commands include `webrtclog [info|verbose]`,
 `selftest [file]` (native scaler, colour order; with a `.h264`/`.h265` file MediaCodec onto a Surface, with an ADTS
 `.aac` or `.mp3` file MediaCodec into AudioTrack, checking the sound took real time and that releasing a track while
 another thread is blocked writing to it returns the write (`ShadowSimAudioTrack` frees the stream only once no native
