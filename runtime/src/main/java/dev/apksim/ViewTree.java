@@ -154,7 +154,7 @@ final class ViewTree {
     return n.isEmpty() ? v.getClass().getName() : n;
   }
 
-  private static String idName(View v) {
+  static String idName(View v) {
     int id = v.getId();
     if (id == View.NO_ID) return null;
     if (Resources.resourceHasPackage(id)) {

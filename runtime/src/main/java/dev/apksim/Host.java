@@ -998,15 +998,10 @@ public class Host {
     if (v.getVisibility() != View.VISIBLE) return;
     if (v instanceof android.widget.ProgressBar p && p.isIndeterminate()
         && p.getIndeterminateDrawable() instanceof android.graphics.drawable.Animatable a && a.isRunning()) {
-      String id = "";
-      try {
-        if (p.getId() != View.NO_ID) id = "#" + p.getResources().getResourceEntryName(p.getId());
-      } catch (RuntimeException e) {
-        // an id with no name
-      }
+      String id = ViewTree.idName(p);
       int[] at = new int[2];
       p.getLocationOnScreen(at);
-      out.append(' ').append(id.isEmpty() ? "" : id + " ").append("at ").append(at[0]).append(',').append(at[1]);
+      out.append(' ').append(id == null ? "" : "#" + id + " ").append("at ").append(at[0]).append(',').append(at[1]);
     } else if (v instanceof ViewGroup g) {
       for (int i = 0; i < g.getChildCount(); i++) spinners(g.getChildAt(i), out);
     }
