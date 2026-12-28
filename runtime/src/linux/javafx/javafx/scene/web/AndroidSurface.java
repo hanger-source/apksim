@@ -1,5 +1,6 @@
 package javafx.scene.web;
 
+import com.sun.glass.ui.headless.AndroidApplication;
 import com.sun.javafx.cursor.CursorFrame;
 import com.sun.javafx.embed.AbstractEvents;
 import com.sun.javafx.embed.EmbeddedSceneInterface;
@@ -12,28 +13,68 @@ import javafx.application.Platform;
 import javafx.scene.Group;
 import javafx.scene.Scene;
 import javafx.scene.image.PixelFormat;
+import javafx.scene.input.MouseButton;
+import javafx.scene.input.MouseEvent;
+import javafx.scene.input.PickResult;
+import javafx.scene.input.ScrollEvent;
 import javafx.scene.paint.Color;
 
-/** Headless JavaFX host for an Android WebView. All window operations run on
+/** Embedded JavaFX host for an Android WebView. All window operations run on
  * the FX thread. The renderer signals repaint and Android releases the buffer. */
 public final class AndroidSurface implements HostInterface {
   private final EmbeddedWindow window = new EmbeddedWindow(this);
   private final WebView view;
+  private final float density;
   private final BiConsumer<int[], Runnable> receiver;
   private EmbeddedStageInterface stage;
   private EmbeddedSceneInterface scene;
   private IntBuffer writer, spare;
-  private int width, height;
+  private int width, height, logicalWidth, logicalHeight;
+  private float scaleX, scaleY;
   private boolean ready, busy;
 
-  public AndroidSurface(WebView view, int width, int height, BiConsumer<int[], Runnable> receiver) {
+  public static void configureDisplay(int width, int height, float density) {
+    AndroidApplication.configure(width, height, density);
+  }
+
+  public AndroidSurface(WebView view, int width, int height, float density, BiConsumer<int[], Runnable> receiver) {
     this.view = view;
+    this.density = density;
     this.receiver = receiver;
     view.setManaged(false);
     // Android paints the WebView background. Only HTML/CSS may cover it here.
     view.setPageFill(Color.TRANSPARENT);
     resize(width, height);
-    window.setScene(new Scene(new Group(view), width, height, Color.TRANSPARENT));
+    window.setScene(new Scene(new Group(view), logicalWidth, logicalHeight, Color.TRANSPARENT));
+  }
+
+  // getPixels rounds up the logical extent multiplied by each scale. A float
+  // just above the exact ratio must not request an extra column or row.
+  private static float pixelScale(int pixels, int units) {
+    float scale = (float) pixels / units;
+    return units * scale > pixels ? Math.nextDown(scale) : scale;
+  }
+
+  public double logicalX(double x) { return x / scaleX; }
+  public double logicalY(double y) { return y / scaleY; }
+
+  public void tap(float x, float y) {
+    view.requestFocus();
+    double u = logicalX(x), v = logicalY(y);
+    for (boolean down : new boolean[] {true, false}) {
+      view.fireEvent(new MouseEvent(down ? MouseEvent.MOUSE_PRESSED : MouseEvent.MOUSE_RELEASED,
+          u, v, u, v, MouseButton.PRIMARY, 1, false, false, false, false, down, false, false,
+          false, false, true, new PickResult(view, u, v)));
+    }
+  }
+
+  public void scroll(float x, float y, float dx, float dy, boolean direct) {
+    double u = logicalX(x), v = logicalY(y);
+    double du = logicalX(dx), dv = logicalY(dy);
+    view.fireEvent(new ScrollEvent(ScrollEvent.SCROLL, u, v, u, v,
+        false, false, false, false, direct, false, du, dv, du, dv,
+        ScrollEvent.HorizontalTextScrollUnits.NONE, 0, ScrollEvent.VerticalTextScrollUnits.NONE, 0,
+        direct ? 1 : 0, new PickResult(view, u, v)));
   }
 
   public void resize(int w, int h) {
@@ -41,12 +82,23 @@ public final class AndroidSurface implements HostInterface {
     synchronized (this) {
       width = w;
       height = h;
+      logicalWidth = Math.max(1, Math.round(w / density));
+      logicalHeight = Math.max(1, Math.round(h / density));
+      scaleX = pixelScale(w, logicalWidth);
+      scaleY = pixelScale(h, logicalHeight);
       writer = spare = null;
       ready = false;
     }
-    view.resize(w, h);
-    if (stage != null) stage.setSize(w, h);
-    if (scene != null) scene.setSize(w, h);
+    view.resize(logicalWidth, logicalHeight);
+    if (stage != null) stage.setSize(logicalWidth, logicalHeight);
+    if (scene != null) sizeScene();
+  }
+
+  // Device density belongs to the render target. Page zoom also scales
+  // viewport-relative fonts in WebKit, long after layout has sized their boxes.
+  private void sizeScene() {
+    scene.setPixelScaleFactors(scaleX, scaleY);
+    scene.setSize(logicalWidth, logicalHeight);
   }
 
   public void show() { window.show(); }
@@ -56,7 +108,7 @@ public final class AndroidSurface implements HostInterface {
 
   @Override public void setEmbeddedStage(EmbeddedStageInterface peer) {
     stage = peer;
-    if (stage != null) stage.setSize(width, height);
+    if (stage != null) stage.setSize(logicalWidth, logicalHeight);
   }
 
   @Override public void setEmbeddedScene(EmbeddedSceneInterface peer) {
@@ -68,9 +120,7 @@ public final class AndroidSurface implements HostInterface {
     if (scene == null) return;
     if (scene.getPixelFormat().getType() != PixelFormat.Type.INT_ARGB_PRE)
       throw new IllegalStateException("Expected premultiplied ARGB from the embedded scene");
-    // The Android viewport is already in physical pixels. WebView zoom handles CSS units.
-    scene.setPixelScaleFactors(1, 1);
-    scene.setSize(width, height);
+    sizeScene();
   }
 
   // Capture on the renderer's repaint callback while it owns the scene. Asking
@@ -79,7 +129,7 @@ public final class AndroidSurface implements HostInterface {
     if (scene == null) return;
     if (writer == null) writer = IntBuffer.allocate(width * height);
     // Validity of the latest paint is independent of ownership of the buffer.
-    ready = scene.getPixels(writer.clear(), width, height) && !writer.hasRemaining();
+    ready = scene.getPixels(writer.clear(), logicalWidth, logicalHeight) && !writer.hasRemaining();
     if (ready && !busy) {
       busy = true;
       Platform.runLater(this::deliver);

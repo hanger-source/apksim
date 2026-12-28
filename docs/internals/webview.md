@@ -15,28 +15,39 @@ Message ports are missing without a word ("Not done" below).
 
 Set `APKSIM_OPENJFX` to the directory of Linux JavaFX modules at build and launch. The separate
 `runtime/src/linux/java` sources compile against JavaFX 26 on JDK 24. The Mac class path is unchanged.
-Glass runs headless. With DISPLAY, Prism selects its pipeline using its driver checks.
-Without DISPLAY the launcher selects software Prism. Use `--jvm -Dprism.verbose=true`
-to inspect the actual pipeline independently of SDL and HWUI.
-`FxPage` hosts a WebView on the JavaFX thread.
-`AndroidSurface` implements OpenJFX's embedding interface. Its `EmbeddedWindow` uses the Android
-viewport size independently of the virtual desktop. WebView zoom accounts for Android density.
-The build and launcher grant only the `javafx.web` module access to JavaFX's internal embedding,
-stage and cursor packages. Check these interfaces when upgrading OpenJFX.
+Glass exposes the Android display to JavaFX. SDL independently owns the desktop window.
+With DISPLAY and the bundled Mesa D3D12 driver, the launcher selects Prism ES2 over GLX.
+Other desktops use Prism's driver checks. Without DISPLAY the launcher selects software Prism.
+Use `--jvm -Dprism.verbose=true` to inspect the actual pipeline independently of SDL and HWUI.
+
+`FxPage` hosts a WebView on the JavaFX thread. The Linux build produces two module patches.
+`javafx-glass.jar` supplies screen size and density through `AndroidApplication`.
+`javafx-web.jar` hosts the embedded view, navigation and image decoding. Its `AndroidSurface`
+lays out CSS in logical units and sets each render scale from the actual pixel extent. This
+preserves viewport-relative fonts, fractional density and the mapping from Android input back
+to CSS coordinates. The display, each embedded view and the desktop window can differ in size.
+The exports below grant access to internal JavaFX APIs only to the embedding module.
+Check these interfaces when upgrading OpenJFX.
 
 Both WebKit's page fill and the embedded scene must remain transparent for an Android
 overlay to expose the view below it. An opaque default filled the unused part of a page
 with white. `scripts/openjfx-surface-check.java` checks a transparent pixel outside a CSS
-rectangle. It holds the red frame through a blue repaint, returns the blue frame immediately,
+scroller and taps its bottom row, where a desktop scrollbar used to intercept input. The
+first script checks the HTTP origin and relative URL resolution. The test holds the red frame
+through a blue repaint, returns the blue frame immediately,
 then lets the page go idle between bursts. The borrowed pixels must remain red and a fixed
-viewport must reuse at most two arrays. Run from the checkout with the built JavaFX patch.
+viewport must reuse at most two arrays. Pass a density of `1.125` for 462 × 1002 or `2` for
+822 × 1782. For bundled D3D12 with DISPLAY, use the launcher's driver environment and
+`-Dprism.forceGPU=true -Dprism.order=es2` in place of the software selection below.
 
 ```bash
 "$JAVA_HOME/bin/java" --module-path "$APKSIM_OPENJFX" --add-modules javafx.web \
+  --patch-module javafx.graphics=work/javafx-glass.jar \
   --patch-module javafx.web=work/javafx-web.jar \
+  --add-exports=javafx.graphics/com.sun.glass.ui.headless=javafx.web \
   --add-exports=javafx.graphics/com.sun.javafx.{cursor,embed,stage}=javafx.web \
   --enable-native-access=javafx.graphics,javafx.web,javafx.media \
-  -Dglass.platform=headless -Dprism.order=sw scripts/openjfx-surface-check.java
+  -Dglass.platform=Apksim -Dprism.order=sw scripts/openjfx-surface-check.java 1.125
 ```
 
 The embedded scene signals changes with `repaint` on the renderer. The host reads premultiplied
@@ -56,16 +67,23 @@ both compressed bytes and decoded pixels. Hiding the view clears it. Other forma
 the default JavaFX loaders.
 
 `LinuxWebView` converts pointer wheel notches with Android's scroll factors. A drag starts at touch slop
-and keeps its initial hit point. Both go to `FxPage` as JavaFX scroll events in view pixels so WebKit
-can select nested scrollers, honor wheel handlers and apply the page zoom. Scrolling the window alone
-left lists inside a fixed document stationary. A headless page at 1.125 zoom with hidden body overflow
-scrolled its list in both directions while the document stayed at zero. A drag has no inertial fling.
+and keeps its initial hit point. `AndroidSurface` converts the point and delta to the embedded viewport's
+logical units. WebKit selects the nested scroller and runs the page's wheel handlers. A drag has
+no inertial fling. The Linux module patch gives the desktop scrollbar zero thickness so that
+its hit region and paint region both disappear. Page-defined controls remain active.
 
 Android can supply extra headers to `loadUrl`. The Linux build produces `work/javafx-web.jar` for
 `--patch-module` alongside `apksim.jar`, using the same JavaFX modules as the launcher. AndroidNavigation
 adds these fields only to the initial matching GET of that view, before WebKit selects an HTTP loader.
 The URL stays in WebKit, preserving origin, redirects and script-relative URLs. Redirect destinations
 and page resources do not inherit the extra fields. The JavaFX distribution itself stays unchanged.
+
+For [loadDataWithBaseURL](https://developer.android.com/reference/android/webkit/WebView#loadDataWithBaseURL(java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String))
+with an HTTP(S) base, `AndroidDocument` supplies the main resource from memory to that view's
+loader. The supplied origin is available to the first inline script, including origin-scoped
+storage. A base element alone would leave the origin opaque. Plain data keeps its original
+load path. Subresources use the ordinary WebKit loader and its origin checks. A document load
+callback does not imply that all its images or other resources succeeded.
 
 WebKit may initialize media just to answer a page's capability query. Install the ALSA library even
 without audio hardware, provide a silent ALSA output in a headless container, and install the matching

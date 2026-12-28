@@ -190,7 +190,7 @@ def main():
     root = Path(tempfile.mkdtemp(prefix="adapter-check-")).resolve()
     print(root, flush=True)
     work = args.engine.parent / "work"
-    binaries = [args.engine, work / "apksim.jar", work / "javafx-web.jar",
+    binaries = [args.engine, work / "apksim.jar", work / "javafx-glass.jar", work / "javafx-web.jar",
                 args.apks / "arm.apk", args.apks / "dual.apk"]
     binaries += sorted((work / "runtime").glob("lib*.*"))
     if args.bridge:
@@ -213,6 +213,7 @@ def main():
                       or not shutil.which("bwrap")):
             missing.append("ARM64 bridge or bwrap")
         if page and LINUX and (not any(Path(os.getenv("APKSIM_OPENJFX", "/nonexistent")).glob("javafx*web*.jar"))
+                               or not (work / "javafx-glass.jar").is_file()
                                or not (work / "javafx-web.jar").is_file()):
             missing.append("OpenJFX")
         if window and LINUX and not (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")):

@@ -617,8 +617,12 @@ if [[ "${1:-}" == --stop-standbys ]]; then
 fi
 ORIG=("$@")
 EXTRA=()
+D3D12_DIR=
 if [[ "$OS" == Linux ]]; then
   EXTRA+=("-Dskija.library.path=$ROOT/work/runtime")
+  if [[ "${GALLIUM_DRIVER:-}" == d3d12 && -d "$ROOT/work/runtime/graphics/d3d12" ]]; then
+    D3D12_DIR="$ROOT/work/runtime/graphics/d3d12"
+  fi
 fi
 if [[ -n "${APKSIM_OPENJFX:-}" ]]; then
   if [[ "$OS" != Linux || "$APKSIM_OPENJFX" != /* || ! -d "$APKSIM_OPENJFX" || -n "${APKSIM_BEAM_SANDBOX:-}" ]]; then
@@ -626,13 +630,19 @@ if [[ -n "${APKSIM_OPENJFX:-}" ]]; then
     exit 2
   fi
   EXTRA+=("--module-path=$APKSIM_OPENJFX" --add-modules=javafx.web
+          "--patch-module=javafx.graphics=$ROOT/work/javafx-glass.jar"
           "--patch-module=javafx.web=$ROOT/work/javafx-web.jar"
+          --add-exports=javafx.graphics/com.sun.glass.ui.headless=javafx.web
           --add-exports=javafx.graphics/com.sun.javafx.{cursor,embed,stage}=javafx.web
           --enable-native-access=javafx.graphics,javafx.web,javafx.media
-          -Dglass.platform=headless -Dapksim.linuxWebKit=true)
-  # OpenJFX's Linux ES2 factory requires X11 (including XWayland). Let Prism
-  # qualify the driver on a desktop. A server without X has no GLX display.
-  [[ -n "${DISPLAY:-}" ]] || EXTRA+=(-Dprism.order=sw)
+          -Dglass.platform=Apksim -Dapksim.linuxWebKit=true)
+  # Prism's ES2 factory needs GLX. OpenJFX's driver list rejects the Microsoft
+  # vendor string even on Mesa's D3D12 driver. Qualify only the bundled stack.
+  if [[ -z "${DISPLAY:-}" ]]; then
+    EXTRA+=(-Dprism.order=sw)
+  elif [[ -n "$D3D12_DIR" ]]; then
+    EXTRA+=(-Dprism.forceGPU=true -Dprism.order=es2)
+  fi
   export APKSIM_STANDBY=0
 fi
 if [[ -n "${APKSIM_ARM64_BRIDGE:-}" ]]; then
@@ -1755,8 +1765,7 @@ elif [[ -n "$PRELOAD" ]]; then
 fi
 # Select the whole Mesa vendor stack together. The bridge may already need
 # a library path of its own. Keep both local to this JVM, including headless EGL.
-if [[ "$OS" == Linux && "${GALLIUM_DRIVER:-}" == d3d12 && -d "$ROOT/work/runtime/graphics/d3d12" ]]; then
-  D3D12_DIR="$ROOT/work/runtime/graphics/d3d12"
+if [[ -n "$D3D12_DIR" ]]; then
   [[ ${#ENVP[@]} -eq 0 ]] && ENVP=(/usr/bin/env)
   ENVP+=("LD_LIBRARY_PATH=$D3D12_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
          "LIBGL_DRIVERS_PATH=$D3D12_DIR/dri" "GBM_BACKENDS_PATH=$D3D12_DIR/gbm")

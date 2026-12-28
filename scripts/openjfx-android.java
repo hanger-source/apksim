@@ -1,0 +1,75 @@
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.function.Consumer;
+import java.util.zip.ZipFile;
+import org.objectweb.asm.ClassReader;
+import org.objectweb.asm.ClassWriter;
+import org.objectweb.asm.Opcodes;
+import org.objectweb.asm.tree.*;
+
+/** Android integration points in the OpenJFX 26 web module. Write the
+ * adapted classes into the module patch, leaving the distribution intact. */
+class OpenJfxAndroid {
+  public static void main(String[] args) throws Exception {
+    Path out = Path.of(args[1]);
+    try (var jar = new ZipFile(args[0])) {
+      patch(jar, out, "com/sun/webkit/network/NetworkContext.class", OpenJfxAndroid::navigation);
+      patch(jar, out, "com/sun/webkit/graphics/ScrollBarTheme.class", OpenJfxAndroid::touchScrollbars);
+    }
+  }
+
+  private static void patch(ZipFile jar, Path out, String entry, Consumer<ClassNode> edit) throws Exception {
+    var type = new ClassNode();
+    try (var stream = jar.getInputStream(jar.getEntry(entry))) {
+      new ClassReader(stream).accept(type, 0);
+    }
+    edit.accept(type);
+    var writer = new ClassWriter(ClassWriter.COMPUTE_MAXS);
+    type.accept(writer);
+    Path result = out.resolve(entry);
+    Files.createDirectories(result.getParent());
+    Files.write(result, writer.toByteArray());
+  }
+
+  // WebKit reserves this width for both painting and hit testing. Hiding the
+  // JavaFX node alone leaves part of every horizontal scroller unclickable.
+  // OpenJFX treats setThickness(0) as an unset desktop theme and returns 12.
+  private static void touchScrollbars(ClassNode type) {
+    var method = type.methods.stream().filter(m -> m.name.equals("getThickness") && m.desc.equals("()I"))
+        .findFirst().orElseThrow();
+    method.instructions.clear();
+    if (method.localVariables != null) method.localVariables.clear();
+    method.instructions.add(new InsnNode(Opcodes.ICONST_0));
+    method.instructions.add(new InsnNode(Opcodes.IRETURN));
+  }
+
+  // Both HTTP loaders share one dispatch point. Android supplies the main
+  // resource or the additional headers for exactly one view navigation.
+  private static void navigation(ClassNode type) {
+    var method = type.methods.stream().filter(m -> m.name.equals("fwkLoad") && m.desc.startsWith(
+        "(Lcom/sun/webkit/WebPage;ZLjava/lang/String;Ljava/lang/String;Ljava/lang/String;")).findFirst().orElseThrow();
+    var code = new InsnList();
+    // An inline Android document supplies the main resource itself. Other
+    // requests keep their normal WebKit loader, cache and origin checks.
+    var network = new LabelNode();
+    code.add(new VarInsnNode(Opcodes.ALOAD, 0));
+    code.add(new VarInsnNode(Opcodes.ILOAD, 1));
+    code.add(new VarInsnNode(Opcodes.ALOAD, 2));
+    code.add(new VarInsnNode(Opcodes.ALOAD, 3));
+    code.add(new VarInsnNode(Opcodes.LLOAD, 6));
+    String loader = "com/sun/webkit/network/URLLoaderBase";
+    code.add(new MethodInsnNode(Opcodes.INVOKESTATIC, "com/sun/webkit/network/AndroidDocument", "load",
+        "(Lcom/sun/webkit/WebPage;ZLjava/lang/String;Ljava/lang/String;J)L" + loader + ";"));
+    code.add(new InsnNode(Opcodes.DUP));
+    code.add(new JumpInsnNode(Opcodes.IFNULL, network));
+    code.add(new InsnNode(Opcodes.ARETURN));
+    code.add(network);
+    code.add(new FrameNode(Opcodes.F_SAME1, 0, null, 1, new Object[] {loader}));
+    code.add(new InsnNode(Opcodes.POP));
+    for (int i : new int[] {0, 2, 3, 4}) code.add(new VarInsnNode(Opcodes.ALOAD, i));
+    code.add(new MethodInsnNode(Opcodes.INVOKESTATIC, "javafx/scene/web/AndroidNavigation", "headers",
+        "(Lcom/sun/webkit/WebPage;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;"));
+    code.add(new VarInsnNode(Opcodes.ASTORE, 4));
+    method.instructions.insert(code);
+  }
+}

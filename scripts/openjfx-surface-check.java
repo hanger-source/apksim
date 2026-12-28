@@ -4,6 +4,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import javafx.application.Platform;
+import javafx.scene.web.AndroidNavigation;
 import javafx.scene.web.AndroidSurface;
 import javafx.scene.web.WebView;
 
@@ -13,23 +14,37 @@ class OpenJfxSurfaceCheck {
   private static final Set<int[]> buffers = new HashSet<>();
   private static final Executor delayed = CompletableFuture.delayedExecutor(120, TimeUnit.MILLISECONDS);
   private static final CompletableFuture<Void> done = new CompletableFuture<>();
-  private static final int WIDTH = 192, RED = 0xffff0000, BLUE = 0xff0000ff;
+  private static final int RED = 0xffff0000, BLUE = 0xff0000ff;
   private static int bursts;
 
   public static void main(String[] args) throws Exception {
+    float density = args.length == 0 ? 2f : Float.parseFloat(args[0]);
+    int width = (int) (411 * density), height = (int) (891 * density);
+    AndroidSurface.configureDisplay(width, height, density);
     Platform.startup(() -> {
       var view = new WebView();
-      surface = new AndroidSurface(view, WIDTH, 96, (pixels, consumed) -> {
-        int color = pixels[5 * WIDTH + 5];
+      surface = new AndroidSurface(view, width, height, density, (pixels, consumed) -> {
+        int color = pixels[5 * width + 5];
         if (color != RED && color != BLUE) { consumed.run(); return; }
+        if (buffers.isEmpty()) {
+          // Tap near the lower edge where a desktop scrollbar consumed clicks.
+          surface.tap(72 * density, 18 * density);
+          var ok = view.getEngine().executeScript("screen.width===411 && screen.height===891 && innerWidth===411 && innerHeight===891"
+              + " && Math.abs(parseFloat(getComputedStyle(document.body).fontSize)-19.728)<.02"
+              + " && window.firstScript && document.body.firstChild.scrollLeft===30 && window.clicked");
+          if (!Boolean.TRUE.equals(ok) || pixels.length != width * height
+              || pixels[(int) (18 * density) * width + (int) (72 * density)] != RED
+              || Math.abs(surface.logicalX(width) - 411) > .001 || Math.abs(surface.logicalY(height) - 891) > .001)
+            done.completeExceptionally(new AssertionError("Document origin, scroller, CSS viewport or input scale mismatch"));
+        }
         buffers.add(pixels);
         if (buffers.size() > 2) done.completeExceptionally(new AssertionError("Allocated a third full-size frame"));
-        if (pixels[5 * WIDTH + 180] != 0) done.completeExceptionally(new AssertionError("Opaque WebView overlay"));
+        if (pixels[5 * width + width - 2] != 0) done.completeExceptionally(new AssertionError("Opaque WebView overlay"));
         if (color == RED) {
           // The page updates again before the copy finishes.
           view.getEngine().executeScript("document.body.firstChild.style.background='blue'");
           delayed.execute(() -> {
-            if (pixels[5 * WIDTH + 5] != RED) done.completeExceptionally(new AssertionError("Overwrote a borrowed frame"));
+            if (pixels[5 * width + 5] != RED) done.completeExceptionally(new AssertionError("Overwrote a borrowed frame"));
             consumed.run();
           });
         } else {
@@ -41,11 +56,17 @@ class OpenJfxSurfaceCheck {
         }
       });
       surface.show();
-      view.getEngine().loadContent("<body style='margin:0'><div style='width:80px;height:80px;background:red'></div>");
+      AndroidNavigation.loadDocument(view.getEngine(), "https://fixture.invalid:443/travel/页面?lang=zh#heading",
+          "<!doctype html><script>window.firstScript=location.origin==='https://fixture.invalid'"
+              + " && typeof localStorage==='object' && new URL('image',document.baseURI).pathname==='/travel/image'</script>"
+              + "<body style='margin:0;font-size:4.8vw'><div onclick='window.clicked=true'"
+              + " style='overflow-x:auto;width:80px;height:20px;background:red'>"
+              + "<div style='width:250px;height:1px'></div></div><script>document.body.firstChild.scrollLeft=30</script>",
+          "text/html");
     });
     try {
       done.get(10, TimeUnit.SECONDS);
-      System.out.println("WebView: transparent overlay, borrowed frame stable, burst buffers = " + buffers.size());
+      System.out.println("WebView " + width + "x" + height + " origin, CSS, scroller and transparent pixels OK, buffers = " + buffers.size());
     } finally {
       Platform.exit();
     }

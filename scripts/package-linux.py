@@ -73,6 +73,7 @@ def add_runtime(archive, components, jars, arch, *, arm64_bridge=None, openjfx=N
         (binding,) = (jars / "runtime/lib").glob(f"{prefix}-*.jar")
         add(binding, f"engine/work/runtime/lib/{binding.name}")
     if openjfx is not None:
+        add(jars / "javafx-glass.jar", "engine/work/javafx-glass.jar")
         add(jars / "javafx-web.jar", "engine/work/javafx-web.jar")
         add(openjfx, "openjfx")
     if arm64_bridge is not None:

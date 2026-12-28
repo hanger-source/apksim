@@ -1,5 +1,6 @@
 package dev.apksim.webview;
 
+import android.util.DisplayMetrics;
 import android.webkit.ValueCallback;
 import java.io.File;
 import java.lang.ref.WeakReference;
@@ -12,10 +13,6 @@ import java.util.regex.Pattern;
 import javafx.application.Platform;
 import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyEvent;
-import javafx.scene.input.MouseButton;
-import javafx.scene.input.MouseEvent;
-import javafx.scene.input.PickResult;
-import javafx.scene.input.ScrollEvent;
 import javafx.scene.web.AndroidImages;
 import javafx.scene.web.AndroidNavigation;
 import javafx.scene.web.AndroidSurface;
@@ -24,7 +21,7 @@ import javafx.scene.web.WebView;
 import org.json.JSONObject;
 
 /**
- * One JavaFX WebKit page. The Glass headless platform never opens a desktop surface.
+ * One JavaFX WebKit page. The embedded Glass display lives inside Android's window.
  * Frame delivery stops with visibility. A displayed page keeps only a weak reference
  * back to Android so a dropped WebView can be cleaned even without destroy().
  */
@@ -46,9 +43,10 @@ final class FxPage implements Runnable {
   private String base, script;
   private int pageWidth, pageHeight, field;
 
-  FxPage(LinuxWebView owner, int w, int h, float density, File data) {
+  FxPage(LinuxWebView owner, int w, int h, DisplayMetrics screen, File data) {
     this.owner = new WeakReference<>(owner);
-    this.density = density;
+    density = screen.density;
+    AndroidSurface.configureDisplay(screen.widthPixels, screen.heightPixels, density);
     enqueue(() -> create(w, h, data));
   }
 
@@ -86,7 +84,6 @@ final class FxPage implements Runnable {
       AndroidImages.install(WebImages::decode);
       view = new WebView();
       view.setContextMenuEnabled(false);
-      view.setZoom(density);
       engine = view.getEngine();
       engine.setUserDataDirectory(data);
       engine.setCreatePopupHandler(p -> null);
@@ -152,7 +149,7 @@ final class FxPage implements Runnable {
         }
       });
       size(w, h);
-      surface = new AndroidSurface(view, width, height, this::draw);
+      surface = new AndroidSurface(view, width, height, density, this::draw);
     } catch (Exception | LinkageError e) {
       System.err.println("[apksim] webview: WebKit initialization failed: " + e.getClass().getName());
       if (surface != null) surface.hide();
@@ -200,8 +197,12 @@ final class FxPage implements Runnable {
         if (data == null) AndroidNavigation.load(engine, to, headers);
         else {
           String type = mime == null || mime.isBlank() ? "text/html" : mime.split(";", 2)[0].trim();
-          String content = "text/html".equalsIgnoreCase(type) ? document(to, data, script) : data;
-          engine.loadContent(content, type);
+          String content = "text/html".equalsIgnoreCase(type) ? document(data, script) : data;
+          if (to.regionMatches(true, 0, "http://", 0, 7) || to.regionMatches(true, 0, "https://", 0, 8)) {
+            AndroidNavigation.loadDocument(engine, to, content, type);
+          } else {
+            engine.loadContent(content, type);
+          }
         }
       } catch (RuntimeException e) {
         AndroidNavigation.clear(engine);
@@ -212,13 +213,9 @@ final class FxPage implements Runnable {
 
   // Preserve the document's doctype. Its first script may already call an
   // @JavascriptInterface. Never export Java objects through JSObject.setMember.
-  static String document(String to, String data, String script) {
-    String prefix = "";
-    if (to.regionMatches(true, 0, "http://", 0, 7) || to.regionMatches(true, 0, "https://", 0, 8)) {
-      prefix = "<base href=\"" + to.replace("&", "&amp;").replace("\"", "&quot;").replace("<", "&lt;") + "\">";
-    }
-    if (script != null) prefix += "<script>" + script.replace("<", "\\u003c") + "</script>";
-    if (prefix.isEmpty()) return data;
+  static String document(String data, String script) {
+    if (script == null) return data;
+    String prefix = "<script>" + script.replace("<", "\\u003c") + "</script>";
     var match = HEAD.matcher(data);
     if (!match.find()) { match = PREAMBLE.matcher(data); match.find(); }
     return data.substring(0, match.end()) + prefix + data.substring(match.end());
@@ -249,7 +246,10 @@ final class FxPage implements Runnable {
     });
   }
 
-  void resize(int width, int height) { submit(() -> size(width, height)); }
+  void resize(int width, int height, DisplayMetrics screen) {
+    AndroidSurface.configureDisplay(screen.widthPixels, screen.heightPixels, density);
+    submit(() -> size(width, height));
+  }
 
   private void size(int w, int h) {
     width = Math.clamp(w, 1, 8192);
@@ -313,23 +313,13 @@ final class FxPage implements Runnable {
 
   void tap(float x, float y) {
     submit(() -> {
-      view.requestFocus();
-      for (boolean down : new boolean[] {true, false}) {
-        view.fireEvent(new MouseEvent(down ? MouseEvent.MOUSE_PRESSED : MouseEvent.MOUSE_RELEASED,
-            x, y, x, y, MouseButton.PRIMARY, 1, false, false, false, false, down, false, false,
-            false, false, true, new PickResult(view, x, y)));
-      }
+      surface.tap(x, y);
       inspectLayout();
     });
   }
 
   void scroll(float x, float y, float dx, float dy, boolean direct) {
-    // The WebView is sized in Android pixels. WebKit handles zoom, hit testing and
-    // scroll chaining through nested overflow containers at the event location.
-    submit(() -> view.fireEvent(new ScrollEvent(ScrollEvent.SCROLL, x, y, x, y,
-        false, false, false, false, direct, false, dx, dy, dx, dy,
-        ScrollEvent.HorizontalTextScrollUnits.NONE, 0, ScrollEvent.VerticalTextScrollUnits.NONE, 0,
-        direct ? 1 : 0, new PickResult(view, x, y))));
+    submit(() -> surface.scroll(x, y, dx, dy, direct));
   }
 
   void type(String text) {
