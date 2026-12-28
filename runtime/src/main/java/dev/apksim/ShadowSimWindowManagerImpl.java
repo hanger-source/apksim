@@ -27,8 +27,31 @@ public class ShadowSimWindowManagerImpl extends ShadowWindowManagerImpl {
   @Override
   public void addView(View view, ViewGroup.LayoutParams params) {
     super.addView(view, params);
-    if (params instanceof WindowManager.LayoutParams lp && focusable(lp)) focus(view);
+    if (params instanceof WindowManager.LayoutParams lp) {
+      if (lp.type == WindowManager.LayoutParams.TYPE_BASE_APPLICATION && placeBelowDialogs(view)) {
+        focusTop();
+      } else if (focusable(lp)) {
+        focus(view);
+      }
+    }
     Host.windowAdded(view);
+  }
+
+  // A dialog shown during Activity.onCreate attaches before the activity's own window.
+  // Insert the base below that activity's first dialog for drawing, focus and input.
+  private static boolean placeBelowDialogs(View base) {
+    android.app.Activity owner = TestActivities.activityOf(base);
+    if (owner == null) return false;
+    for (View sibling : roots()) {
+      if (sibling == base) break;
+      if (sibling.getLayoutParams() instanceof WindowManager.LayoutParams lp
+          && lp.type == WindowManager.LayoutParams.TYPE_APPLICATION
+          && TestActivities.activityOf(sibling) == owner) {
+        reorder(v -> v == base ? 0 : v == sibling ? 1 : -1);
+        return true;
+      }
+    }
+    return false;
   }
 
   @Implementation

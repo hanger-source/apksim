@@ -507,6 +507,8 @@ public class SimRunner extends RobolectricTestRunner {
     /** As AndroidTestEnvironment.resetState, but with a tracker this process can answer. */
     @Override
     public void resetState() {
+      // Don't retain a previous Application and its handler across tests or a standby hand-off.
+      ReflectionHelpers.setStaticField(android.app.ActivityThread.class, "sCurrentActivityThread", null);
       ClassLoader loader = ClassLoader.getSystemClassLoader();
       // Only reset apksim subsystems whose classes were actually loaded (avoids pulling Thermal, Sensors,
       // FoldExtensions, FakeCamera, Health, etc. into a waiting standby during StandbyWarmup teardown).

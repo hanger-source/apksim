@@ -1479,6 +1479,10 @@ public final class TestActivities {
     @Implementation
     protected void onCreate(Bundle arguments) {
       if (self.getClass().getName().equals("org.robolectric.android.internal.RoboMonitoringInstrumentation")) {
+        // ActivityThread.attach publishes this before constructing Application. A startup SDK
+        // reading the field directly must see the same thread as currentActivityThread().
+        ReflectionHelpers.setStaticField(android.app.ActivityThread.class, "sCurrentActivityThread",
+            RuntimeEnvironment.getActivityThread());
         // The device's configuration, about to be given to the new process: a device says 0 (no bold text), Robolectric's
         // qualifiers leave FONT_WEIGHT_ADJUSTMENT_UNDEFINED (Integer.MAX_VALUE). Later ones leave it, so it stays 0.
         org.robolectric.android.Bootstrap.getConfiguration().fontWeightAdjustment = 0;
@@ -1629,6 +1633,17 @@ public final class TestActivities {
             "$$robo$$android_app_Instrumentation$callApplicationOnCreate", android.app.Application.class);
         m.setAccessible(true);
         m.invoke(self, app);
+        if (instance) {
+          // Application.onCreate can install an Instrumentation wrapper. Keep its callbacks
+          // and bind it to the same ActivityThread so the main looper remains instrumented.
+          android.app.ActivityThread thread = (android.app.ActivityThread) RuntimeEnvironment.getActivityThread();
+          Instrumentation current = thread.getInstrumentation();
+          if (current != null && current != self && !current.isInstrumenting()) {
+            org.robolectric.util.reflector.Reflector.reflector(
+                ShadowInstrumentation.InstrumentationReflector.class, current)
+                .init(thread, self.getContext(), self.getTargetContext(), self.getComponentName(), null, null);
+          }
+        }
       } catch (java.lang.reflect.InvocationTargetException e) {
         // A running instance's Application.onCreate threw: on a device the main thread dies with it (Crashes). Returns
         // only with -Dapksim.crashes=log; the launch then fails as before.
