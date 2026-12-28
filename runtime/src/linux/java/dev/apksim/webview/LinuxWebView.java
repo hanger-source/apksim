@@ -19,7 +19,9 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import java.lang.ref.Cleaner;
+import java.util.HashMap;
 import java.util.Map;
+import java.util.regex.Pattern;
 import org.robolectric.fakes.RoboWebMessagePort;
 import org.robolectric.fakes.RoboWebSettings;
 
@@ -108,17 +110,26 @@ final class LinuxWebView {
 
   public void loadUrl(String to) { loadUrl(to, Map.of()); }
 
+  private static final Pattern FIELD = Pattern.compile("[!#$%&'*+.^_|`~0-9a-zA-Z-]+");
+  private static final Pattern RESERVED = Pattern.compile(
+      "(?i)user-agent|host|connection|content-length|transfer-encoding|upgrade|expect|proxy-.*|cookie|sec-.*");
+
   public void loadUrl(String to, Map<String, String> headers) {
     if (to == null || destroyed) return;
     if (to.regionMatches(true, 0, "javascript:", 0, 11)) {
       evaluateJavaScript(to.substring(11), null);
       return;
     }
-    if (headers != null && headers.keySet().stream().anyMatch(k -> !"User-Agent".equalsIgnoreCase(k))) {
-      fail(to, "request headers unsupported");
-      return;
+    var fields = new HashMap<String, String>();
+    if (headers != null) {
+      headers.forEach((name, value) -> {
+        if (name == null || value == null || name.isEmpty()) return;
+        if (!FIELD.matcher(name).matches() || value.indexOf('\r') >= 0 || value.indexOf('\n') >= 0 || value.indexOf(0) >= 0)
+          throw new IllegalArgumentException("Invalid HTTP header");
+        if (!RESERVED.matcher(name).matches()) fields.put(name, value);
+      });
     }
-    load(to, null, null);
+    load(to, null, null, fields);
   }
 
   public void loadData(String data, String mime, String encoding) {
@@ -136,7 +147,7 @@ final class LinuxWebView {
         return;
       }
     }
-    load(base == null || base.isBlank() ? "about:blank" : base, data, mime);
+    load(base == null || base.isBlank() ? "about:blank" : base, data, mime, Map.of());
   }
 
   public void postUrl(String to, byte[] body) { fail(to, "POST unsupported"); }
@@ -147,7 +158,7 @@ final class LinuxWebView {
     post(current, () -> failed(to, reason));
   }
 
-  private void load(String to, String data, String mime) {
+  private void load(String to, String data, String mime, Map<String, String> headers) {
     int current = ++generation;
     url = original = to;
     progress = 0;
@@ -172,7 +183,7 @@ final class LinuxWebView {
     }
     System.err.println("[apksim] webview: Linux load " + (data == null ? "url" : "document") +
         " js=" + settings.getJavaScriptEnabled() + " size=" + web.getWidth() + "x" + web.getHeight());
-    page().load(current, to, data, mime, settings.getJavaScriptEnabled(), settings.getUserAgentString(), bridge.script());
+    page().load(current, to, data, mime, headers, settings.getJavaScriptEnabled(), settings.getUserAgentString(), bridge.script());
   }
 
   public void evaluateJavaScript(String script, ValueCallback<String> result) {

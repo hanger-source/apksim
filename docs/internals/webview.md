@@ -20,6 +20,12 @@ node has the Android viewport size independent of the tiny Stage, so a tall phon
 Glass's virtual screen. Only one frame can be waiting for Android. `LinuxWebView` hands it to the Android
 canvas, forwards input and dispatches client callbacks. The normal frame encoder captures the composed display.
 
+Android can supply extra headers to `loadUrl`. The Linux build produces `work/javafx-web.jar` for
+`--patch-module` alongside `apksim.jar`, using the same JavaFX modules as the launcher. AndroidNavigation
+adds these fields only to the initial matching GET of that view, before WebKit selects an HTTP loader.
+The URL stays in WebKit, preserving origin, redirects and script-relative URLs. Redirect destinations
+and page resources do not inherit the extra fields. The JavaFX distribution itself stays unchanged.
+
 WebKit may initialize media just to answer a page's capability query. Install the ALSA library even
 without audio hardware, provide a silent ALSA output in a headless container, and install the matching
 FFmpeg plugin dependencies. This provider has its own WebKit integration. The WKWebView-specific features

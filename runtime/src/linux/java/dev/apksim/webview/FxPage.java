@@ -5,6 +5,7 @@ import java.io.File;
 import java.lang.ref.WeakReference;
 import java.util.ArrayDeque;
 import java.util.Arrays;
+import java.util.Map;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
@@ -20,6 +21,7 @@ import javafx.scene.input.KeyEvent;
 import javafx.scene.input.MouseButton;
 import javafx.scene.input.MouseEvent;
 import javafx.scene.input.PickResult;
+import javafx.scene.web.AndroidNavigation;
 import javafx.scene.web.WebEngine;
 import javafx.scene.web.WebView;
 import javafx.stage.Stage;
@@ -141,6 +143,7 @@ final class FxPage implements Runnable {
             post(app -> app.started(to));
           }
           case SUCCEEDED -> {
+            AndroidNavigation.clear(engine);
             installBridge();
             var history = engine.getHistory();
             int index = history.getCurrentIndex(), size = history.getEntries().size();
@@ -148,10 +151,12 @@ final class FxPage implements Runnable {
             System.err.println("[apksim] webview: Linux document loaded");
           }
           case FAILED -> {
+            AndroidNavigation.clear(engine);
             Throwable cause = worker.getException();
             String reason = cause == null ? "navigation failed" : cause.getClass().getSimpleName();
             post(app -> app.failed(to, reason));
           }
+          case CANCELLED -> AndroidNavigation.clear(engine);
           default -> {}
         }
         wake();
@@ -198,7 +203,8 @@ final class FxPage implements Runnable {
     });
   }
 
-  void load(int current, String to, String data, String mime, boolean js, String agent, String bridge) {
+  void load(int current, String to, String data, String mime, Map<String, String> headers,
+            boolean js, String agent, String bridge) {
     enqueue(() -> {
       if (closed) return;
       if (engine != null) engine.getLoadWorker().cancel();
@@ -212,14 +218,17 @@ final class FxPage implements Runnable {
       try {
         engine.setJavaScriptEnabled(js);
         if (agent != null && !agent.isBlank()) engine.setUserAgent(agent);
-        if (data == null) engine.load(to);
+        if (data == null) AndroidNavigation.load(engine, to, headers);
         else {
           String type = mime == null || mime.isBlank() ? "text/html" : mime.split(";", 2)[0].trim();
           String content = "text/html".equalsIgnoreCase(type) ? document(to, data, script) : data;
           engine.loadContent(content, type);
         }
         wake();
-      } catch (RuntimeException e) { post(app -> app.failed(to, e.getClass().getSimpleName())); }
+      } catch (RuntimeException e) {
+        AndroidNavigation.clear(engine);
+        post(app -> app.failed(to, e.getClass().getSimpleName()));
+      }
     });
   }
 
@@ -377,7 +386,11 @@ final class FxPage implements Runnable {
     if (closed) return;
     closed = true;
     if (timer != null) timer.stop();
-    if (engine != null) { engine.getLoadWorker().cancel(); engine.load(null); }
+    if (engine != null) {
+      AndroidNavigation.clear(engine);
+      engine.getLoadWorker().cancel();
+      engine.load(null);
+    }
     if (stage != null) stage.close();
     latest = scratch = null;
     snapshot = null;

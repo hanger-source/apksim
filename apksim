@@ -615,6 +615,7 @@ if [[ -n "${APKSIM_OPENJFX:-}" ]]; then
     exit 2
   fi
   EXTRA+=("--module-path=$APKSIM_OPENJFX" --add-modules=javafx.web
+          "--patch-module=javafx.web=$ROOT/work/javafx-web.jar"
           --enable-native-access=javafx.graphics,javafx.web,javafx.media
           -Dglass.platform=headless -Dprism.order=sw -Dapksim.linuxWebKit=true)
   export APKSIM_STANDBY=0
