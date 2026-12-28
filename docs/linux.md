@@ -30,7 +30,9 @@ from a checkout. A software renderer cannot pass this test. See
 Optional build inputs
 
 - `--components DIR` selects the component directory (default `work/linux-guest`).
-  `--jars DIR` selects the Java build output (default `work`).
+  `--jars DIR` selects the Java build output (default `work`). Keep `apksim.jar` and
+  `runtime/android-all-flat.jar` together. The latter contains code generated from
+  this build of the engine.
 - `--openjfx DIR` includes the target CPU's JavaFX modules and the WebView adapter.
 - `--d3d12 DIR` packages a Mesa vendor stack for Linux hosts with a DXG device.
   It is independent of the window backend and Android ABI.

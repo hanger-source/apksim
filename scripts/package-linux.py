@@ -63,7 +63,10 @@ def add_runtime(archive, components, jars, arch, *, arm64_bridge=None, openjfx=N
         for source in sorted(ROOT.glob(pattern)):
             add(source, f"engine/{source.relative_to(ROOT)}")
     add(jars / "apksim.jar", "engine/work/apksim.jar")
-    for name in ("android-all-flat.jar", "fonts", "icu", "hyphen-data"):
+    # FrameworkFlattener generates reflectors and shadow calls from this apksim.jar.
+    # A prebuilt component directory can belong to a different engine revision.
+    add(jars / "runtime/android-all-flat.jar", "engine/work/runtime/android-all-flat.jar")
+    for name in ("fonts", "icu", "hyphen-data"):
         add(runtime / name, f"engine/work/runtime/{name}")
     # The slim framework component can predate the host's Skija dependency.
     for path in sorted((runtime / "lib").iterdir()):
