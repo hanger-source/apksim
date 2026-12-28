@@ -677,7 +677,7 @@ public final class Net {
     }
     for (Socket s : drop) {
       try {
-        s.close();
+        close(s);
       } catch (IOException ignored) {
         // closing anyway
       }
@@ -1003,6 +1003,29 @@ public final class Net {
     return mode == Mode.REPLAY || !hostMap.isEmpty() || conditions.shaped() || Inspector.on && Inspector.hasRules();
   }
 
+  // A reader sees the stack of the read, not the concurrent close. Opt in for a diagnostic run.
+  // Keep no socket alive and never record a peer, thread name, message, or payload.
+  private static final Map<Socket, String> closers = Boolean.getBoolean("apksim.traceSocketClose")
+      && "Linux".equals(System.getProperty("os.name")) ? Collections.synchronizedMap(new WeakHashMap<>()) : null;
+
+  private static void closing(Socket s) {
+    if (closers == null || s.isClosed()) return;
+    String where = StackWalker.getInstance().walk(frames -> frames.skip(2).limit(6)
+        .map(f -> f.getClassName() + "." + f.getMethodName()).collect(java.util.stream.Collectors.joining(" <- ")));
+    closers.putIfAbsent(s, where);
+  }
+
+  public static void close(Socket s) throws IOException {
+    closing(s);
+    s.close();
+  }
+
+  private static void readFailed(Socket s, java.net.SocketException error) {
+    if (closers == null || !"Socket closed".equals(error.getMessage())) return;
+    String where = closers.get(s);
+    if (where != null || s.isClosed()) log("socket read interrupted by local close: " + (where == null ? "untracked" : where));
+  }
+
   /** `socket.getInputStream()` in app code: counts bytes for TrafficStats and feeds the tap while that is on. */
   public static InputStream inputStream(Socket s) throws IOException {
     InputStream in = s.getInputStream();
@@ -1011,16 +1034,23 @@ public final class Net {
     return new java.io.FilterInputStream(in) {
       @Override
       public int read() throws IOException {
-        int b = in.read();
+        int b;
+        try { b = in.read(); } catch (java.net.SocketException e) { readFailed(s, e); throw e; }
         if (b >= 0) TrafficCounters.record(false, 1, loopback);
         return b;
       }
 
       @Override
       public int read(byte[] b, int off, int len) throws IOException {
-        int n = in.read(b, off, len);
+        int n;
+        try { n = in.read(b, off, len); } catch (java.net.SocketException e) { readFailed(s, e); throw e; }
         if (n > 0) TrafficCounters.record(false, n, loopback);
         return n;
+      }
+
+      @Override public void close() throws IOException {
+        closing(s);
+        super.close();
       }
     };
   }
@@ -1030,6 +1060,11 @@ public final class Net {
     if (Tap.on) out = Tap.out(s, out);
     boolean loopback = s.getInetAddress() != null && s.getInetAddress().isLoopbackAddress();
     return new java.io.FilterOutputStream(out) {
+      @Override public void close() throws IOException {
+        closing(s);
+        super.close();
+      }
+
       @Override
       public void write(int b) throws IOException {
         out.write(b);

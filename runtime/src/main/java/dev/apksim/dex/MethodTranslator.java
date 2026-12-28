@@ -3271,6 +3271,7 @@ final class MethodTranslator implements Opcodes {
           new String[] {"inputStream", "(Ljava/net/Socket;)Ljava/io/InputStream;"}),
       Map.entry("java/net/Socket.getOutputStream()Ljava/io/OutputStream;",
           new String[] {"outputStream", "(Ljava/net/Socket;)Ljava/io/OutputStream;"}),
+      Map.entry("java/net/Socket.close()V", new String[] {"close", "(Ljava/net/Socket;)V"}),
       Map.entry("javax/net/SocketFactory.createSocket()Ljava/net/Socket;",
           new String[] {"createSocket", "(Ljavax/net/SocketFactory;)Ljava/net/Socket;"}),
       Map.entry("javax/net/ssl/SSLSocketFactory.createSocket()Ljava/net/Socket;",
@@ -3463,7 +3464,7 @@ final class MethodTranslator implements Opcodes {
     if (opcode == INVOKEVIRTUAL && (ownerName.startsWith("java/net/") || ownerName.startsWith("javax/net/"))) {
       String[] hook = NET_HOOKS.get(ownerName + "." + m.name() + m.descriptor());
       if (hook == null && "javax/net/ssl/SSLSocket".equals(ownerName)
-          && ("connect".equals(m.name()) || "getInputStream".equals(m.name()) || "getOutputStream".equals(m.name()))) {
+          && ("connect".equals(m.name()) || "getInputStream".equals(m.name()) || "getOutputStream".equals(m.name()) || "close".equals(m.name()))) {
         hook = NET_HOOKS.get("java/net/Socket." + m.name() + m.descriptor());
       }
       if (hook != null) {
@@ -3532,6 +3533,12 @@ final class MethodTranslator implements Opcodes {
     if (opcode == INVOKESTATIC && "java/lang/System".equals(ownerName) && "exit".equals(m.name()) && "(I)V".equals(m.descriptor())) {
       // The app ending its process: said in the log with the caller, and the code reaches a warm client (dev.apksim.Exits).
       mv.visitMethodInsn(INVOKESTATIC, "dev/apksim/Exits", "systemExit", "(I)V", false);
+      return;
+    }
+    if (opcode == INVOKEVIRTUAL && (("java/lang/Runtime".equals(ownerName) && "exec".equals(m.name()))
+        || ("java/lang/ProcessBuilder".equals(ownerName) && "start".equals(m.name()) && "()Ljava/lang/Process;".equals(m.descriptor())))) {
+      // Resolve Android's getprop in the app process. The same class cache can run on either host.
+      mv.visitMethodInsn(INVOKESTATIC, "dev/apksim/AppProcesses", m.name(), "(L" + ownerName + ";" + m.descriptor().substring(1), false);
       return;
     }
     if (opcode == INVOKEVIRTUAL && "java/lang/Runtime".equals(ownerName) && ("exit".equals(m.name()) || "halt".equals(m.name()))

@@ -616,7 +616,7 @@ final class AdbShell {
     }
   }
 
-  private int getprop(List<String> args) throws IOException {
+  int getprop(List<String> args) throws IOException {
     Map<String, String> props = props();
     if (args.isEmpty()) {
       for (Map.Entry<String, String> e : props.entrySet()) print("[" + e.getKey() + "]: [" + e.getValue() + "]\n");
