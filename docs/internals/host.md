@@ -73,7 +73,10 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   lift the limit on unrelated continuous work. New workers run unrestricted. See native.md
   for the worker policy.
   Off-screen display-list updates alone need no idle pixel buffers. A sampled Canvas thumbnail counts
-  as a background window (mac-window.md). Headless rendering has its own policy.
+  as a background window (mac-window.md). With the same opt-in, an idle headless display without
+  frame consumers uses the hidden 5 fps ceiling and records display lists without rasterizing them.
+  A screenshot or stream requests current pixels. Launch, input, playback, recording and streaming
+  keep their regular cadence. Without the opt-in, headless rendering retains its configured cap.
 
   `Host.Memory`: once the screen has been still for 2 s and the footprint has grown by
   cold `-Dapksim.idleGcMB` (64, lowered from 256) since the last check, GPU/HWUI caches are trimmed (`TRIM_MEMORY_UI_HIDDEN`) and a full collection runs then (HotSpot does not count native memory);
