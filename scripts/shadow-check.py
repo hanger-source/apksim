@@ -8,9 +8,10 @@ run, one with HWUI as Robolectric ships it (-Dapksim.hwui=stock), and each kind 
  - as a path, reuse the kept masks when a full redraw is requested;
  - in a hardware layer, not be drawn at all once the layer is, and cost about what a layer without shadows does.
 
-The window check then reads the composited Mac display across a trip to Home and back, with the same dot moving.
+The window check reads the composited Mac or SDL display across a trip to Home and back.
 
-    scripts/shadow-check.py [--stock]     macOS; about half a minute. --stock checks HWUI as shipped, which fails"""
+    scripts/shadow-check.py [--stock] [--headless] [--engine PATH]     --stock checks HWUI as shipped, which fails"""
+import argparse
 from pathlib import Path
 import os
 import re
@@ -20,20 +21,31 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 APK = ROOT / "testapks/shadow-fixture/shadow-fixture.apk"
-OUT = ROOT / "work/shadow-check"
+import tempfile
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--stock", action="store_true")
+parser.add_argument("--headless", action="store_true")
+parser.add_argument("--engine", type=Path, default=ROOT / "apksim")
+args = parser.parse_args()
+LINUX = sys.platform.startswith("linux")
+OUT = Path(tempfile.mkdtemp(prefix="apksim-shadow-"))
+print(OUT, flush=True)
 SHADOWS = ("none", "elevation", "roundrect", "path")
 
 
 class Instance:
     def __init__(self, name, *options, window=False):
         self.log = OUT / f"{name}.log"
-        env = dict(os.environ, APKSIM_HOME=str(OUT / name))
+        env = dict(os.environ, APKSIM_HOME=str(OUT / name), APKSIM_STANDBY="0", APKSIM_NO_TRAIN="1",
+                   APKSIM_NO_CORE="1", XDG_CACHE_HOME=str(OUT / name / "cache"))
         self.shots = OUT / name / "tmp"
         self.shots.mkdir(parents=True, exist_ok=True)
-        mode = ["--window", "canvas"] if window else ["--headless"]
+        mode = ["--window", "background" if LINUX else "canvas"] if window else ["--headless"]
         with self.log.open("w") as f:
-            self.app = subprocess.Popen([str(ROOT / "apksim"), "--no-defaults", *mode, "--control", "auto", *options, str(APK)],
-                                        stdout=f, stderr=subprocess.STDOUT, env=env)
+            self.app = subprocess.Popen([str(args.engine.resolve()), "--no-defaults", *mode, "--control", "auto",
+                                         "--jvm", "-Duser.home=" + str(OUT / name), *options, str(APK)],
+                                        stdout=f, stderr=subprocess.STDOUT, env=env, cwd=OUT)
         end = time.time() + 90
         while time.time() < end and self.app.poll() is None and "first-frame" not in self.text():
             time.sleep(0.2)
@@ -73,6 +85,10 @@ class Instance:
 
 def pixels(path):
     """Separate the still cards from the strip containing the moving dot, for either BMP row order."""
+    if LINUX:
+        from png_pixels import read_rows
+        _, _, _, rows = read_rows(path)
+        return b"".join(rows[180:]), b"".join(rows[:180])
     bmp = path.with_suffix(".bmp")
     subprocess.run(["sips", "-s", "format", "bmp", str(path), "--out", str(bmp)], check=True, capture_output=True)
     data = bmp.read_bytes()
@@ -95,7 +111,7 @@ def check(ok, what):
 
 OUT.mkdir(parents=True, exist_ok=True)
 stock = Instance("stock", "--jvm", "-Dapksim.hwui=stock")
-options = ["--jvm", "-Dapksim.hwui=stock"] if "--stock" in sys.argv else []
+options = ["--jvm", "-Dapksim.hwui=stock"] if args.stock else []
 ours = Instance("ours", *options)
 try:
     cost = {}
@@ -125,7 +141,7 @@ try:
                 later = ours.shots / (name.replace(" ", "-") + "-later.png")
                 ours.ask("shot", str(later))
                 cards, dot = pixels(later)
-                purple = bytes.fromhex("e03d6a")  # the fixture's 24 dp square, in BGR
+                purple = bytes.fromhex("6a3de0" if LINUX else "e03d6a")
                 check(cards == reference[0] and dot != moving[1] and
                       all(47 * 48 <= strip.count(purple) <= 48 * 48 for strip in (dot, moving[1])),
                       f"{name}: only one moving dot and no trails")
@@ -140,7 +156,11 @@ finally:
     stock.quit()
     ours.quit()
 
-# A plain shot comes from HWUI, before the IOSurface copy. The display includes the window layers.
+if args.headless:
+    print(f"shadow-check: {failed} failed" if failed else "shadow-check: headless ok, desktop not run")
+    sys.exit(1 if failed else 0)
+
+# A plain shot comes from HWUI, before the window copy.
 window = Instance("window", *options, window=True)
 try:
     window.show("path", False)
@@ -154,14 +174,27 @@ try:
         if i == 2:
             check(window.ask("home").strip() == "ok" and window.ask("resume").strip() == "ok", "Home and resume")
         time.sleep(0.15)
+        if LINUX:
+            shot = window.shots / f"screen-{i}.ppm"
+            window.ask("wshot", str(shot))
+            data = shot.read_bytes()
+            header = re.match(rb"P6\s+(\d+)\s+(\d+)\s+255\s", data)
+            w, h = map(int, header.groups())
+            rgb = data[header.end():]
+            assert len(rgb) == w * h * 3
+            cut = 3 * w * round(180 * h / 1782)
+            pictures.append((rgb[cut:], rgb[:cut]))
+            continue
         shot = window.shots / f"screen-{i}.png"
         window.ask("shot", "--display", str(shot))
         pictures.append(pixels(shot))
     # After scaling the layer to the display, the edges of a 48-pixel square may be blended.
-    check(all(cards == pictures[0][0] and 46 * 46 <= dot.count(bytes.fromhex("e03d6a")) <= 48 * 48
+    side = round(48 * h / 1782) if LINUX else 48
+    color = bytes.fromhex("6a3de0" if LINUX else "e03d6a")
+    check(all(cards == pictures[0][0] and (side-2)**2 <= dot.count(color) <= (side+1)**2
               for cards, dot in pictures) and pictures[0][1] != pictures[1][1] and pictures[2][1] != pictures[3][1],
-          "one moving dot over unchanged cards on the Mac display before and after Home")
-    check(frames > 10 and 0 < copied < frames * len(pictures[0][0]) // 4,
+          "one moving dot over unchanged cards before and after Home")
+    check(frames > 10 and 0 < copied < frames * 822 * 1782,
           f"the moving dot copied {copied} bytes in {frames} frames, a fraction of the display")
 finally:
     window.quit()

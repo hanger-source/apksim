@@ -266,11 +266,14 @@ JNIEXPORT void JNICALL JNI(magnify)(JNIEnv *env, jclass cls, jint how) {
       : how == 2 ? fminf(scale * 1.2f, limit) : fmaxf(scale / 1.2f, .1f));
 }
 
-JNIEXPORT void JNICALL JNI(upload)(JNIEnv *env, jclass cls, jobject pixels, jint w, jint h) {
+JNIEXPORT void JNICALL JNI(upload)(JNIEnv *env, jclass cls, jobject pixels, jint w, jint h,
+                                   jint x, jint y, jint rw, jint rh) {
   if (w != width || h != height) return; // the previous device's last frame
   void *bytes = (*env)->GetDirectBufferAddress(env, pixels);
-  if (!bytes || (*env)->GetDirectBufferCapacity(env, pixels) < (jlong)w * h * 4) {
-    SDL_SetError("missing or undersized pixel buffer");
+  if (!bytes || x < 0 || y < 0 || rw <= 0 || rh <= 0 || rw > w - x || rh > h - y
+      || (!picture && (rw != w || rh != h))
+      || (*env)->GetDirectBufferCapacity(env, pixels) < (jlong)rw * rh * 4) {
+    SDL_SetError("invalid frame rectangle or undersized pixel buffer");
     error(env, "upload");
     return;
   }
@@ -278,7 +281,8 @@ JNIEXPORT void JNICALL JNI(upload)(JNIEnv *env, jclass cls, jobject pixels, jint
     picture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_BGRA32, SDL_TEXTUREACCESS_STREAMING, w, h);
     if (picture) SDL_SetTextureBlendMode(picture, SDL_BLENDMODE_NONE);
   }
-  if (!picture || !SDL_UpdateTexture(picture, NULL, bytes, w * 4)) error(env, "upload");
+  SDL_Rect rect = {x, y, rw, rh};
+  if (!picture || !SDL_UpdateTexture(picture, &rect, bytes, rw * 4)) error(env, "upload");
   dirty = true;
 }
 

@@ -2,9 +2,8 @@
 // "What HWUI's CPU pipeline drew again"). Each is a virtual method of the library Robolectric ships, whose entry in the
 // class's vtable is replaced by a function here that calls the original.
 //
-// The library exports none of the names, so they are read from its symbol table, and an entry is found by the function it
-// points to. The layouts below are read from that one build's code, so any other build of it is left as it is: LIBRARY is
-// the build they were checked against (scripts/hwui-patch-check.py says when Robolectric brings another).
+// macOS retains local symbols. Linux strips them and uses checked ELF offsets for the shipped build.
+// Both require an exact image identity before using the layouts below.
 #include <jni.h>
 #include <math.h>
 #include <stdbool.h>
@@ -12,13 +11,15 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <pthread.h>
+#include <time.h>
+enum { PIPELINE_VTABLE, RENDER_LAYERS, CLEAR_QUEUE, BLUR_VTABLE, FILTER_MASK, ALLOC_IMAGE,
+       GET_FRAME, GET_SURFACE, FROM_SURFACE, RELEASE_WINDOW, SWAP_BUFFERS, COUNT };
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
 #include <mach-o/loader.h>
 #include <mach-o/nlist.h>
 #include <mach/mach.h>
-#include <os/lock.h>
-#include <time.h>
 
 #define PIPELINE "N7android10uirenderer12skiapipeline15SkiaCpuPipeline"
 #define BLUR "20SkBlurMaskFilterImpl"
@@ -37,8 +38,11 @@ static const char *const NAMES[] = {
 };
 // Its LC_UUID, which the linker makes from the contents.
 static const uint8_t LIBRARY[16] = {0x4C, 0x4C, 0x44, 0xAA, 0x55, 0x55, 0x31, 0x44, 0xA1, 0x43, 0x5C, 0x91, 0xFE, 0xA9, 0x0A, 0x43};
-enum { PIPELINE_VTABLE, RENDER_LAYERS, CLEAR_QUEUE, BLUR_VTABLE, FILTER_MASK, ALLOC_IMAGE,
-       GET_FRAME, GET_SURFACE, FROM_SURFACE, RELEASE_WINDOW, SWAP_BUFFERS, COUNT };
+#else
+#include <link.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
 
 // ---- Window damage. SkiaCpuPipeline::setSurface wraps a single HostBufferQueue buffer for the life of
 // the surface, but getFrame reports its contents lost. For HwRenderer's own surface the previous pixels
@@ -147,7 +151,7 @@ enum { ENTRIES = 128 };
 
 static bool (*filter_mask)(const void *filter, Mask *dst, const Mask *src, const float *matrix, int32_t *margin);
 static uint8_t *(*alloc_image)(size_t size, int zeroed);
-static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;  // HWUI's render thread, and any thread with a bitmap Canvas
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;  // HWUI and bitmap Canvas threads
 static Blurred blurred[ENTRIES];
 static size_t stored;
 static uint64_t hits, misses;
@@ -225,9 +229,11 @@ static bool filter_mask_once(const void *filter, Mask *dst, const Mask *src, con
   for (int i = 0; i < 4; i++) key.matrix[i] = matrix[parts[i]];
   key.width = (int32_t)width;
   key.height = (int32_t)height;
-  uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  uint64_t now = (uint64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
 
-  os_unfair_lock_lock(&lock);
+  pthread_mutex_lock(&lock);
   Blurred *entry = find_blurred(&key);
   bool seen = entry != NULL;
   if (entry) entry->used = now;
@@ -240,11 +246,11 @@ static bool filter_mask_once(const void *filter, Mask *dst, const Mask *src, con
     dst->format = A8;
     if (margin) memcpy(margin, entry->margin, sizeof entry->margin);
     hits++;
-    os_unfair_lock_unlock(&lock);
+    pthread_mutex_unlock(&lock);
     return true;
   }
   misses++;
-  os_unfair_lock_unlock(&lock);
+  pthread_mutex_unlock(&lock);
 
   int32_t border[2] = {0, 0};
   if (!filter_mask(filter, dst, src, matrix, border)) return false;
@@ -252,7 +258,7 @@ static bool filter_mask_once(const void *filter, Mask *dst, const Mask *src, con
   if (!dst->image || dst->format != A8) return true;
   size_t size = (size_t)(dst->bounds.bottom - dst->bounds.top) * dst->row_bytes;
 
-  os_unfair_lock_lock(&lock);
+  pthread_mutex_lock(&lock);
   entry = find_blurred(&key);  // another thread may have been here
   if (!entry) {
     entry = &blurred[0];
@@ -276,12 +282,13 @@ static bool filter_mask_once(const void *filter, Mask *dst, const Mask *src, con
       stored += size;
     }
   }
-  os_unfair_lock_unlock(&lock);
+  pthread_mutex_unlock(&lock);
   return true;
 }
 
 // ---- Installing them.
 
+#ifdef __APPLE__
 // The addresses of NAMES in a loaded image; none when it is not LIBRARY.
 static void find_names(const struct mach_header_64 *image, intptr_t slide, uintptr_t *found) {
   const struct symtab_command *symtab = NULL;
@@ -325,14 +332,21 @@ static bool replace(uintptr_t vtable, uintptr_t method, void *replacement) {
   return true;
 }
 
-static jint install(void) {
-  uintptr_t found[COUNT] = {0};
+static void locate(uintptr_t *found) {
   for (uint32_t i = 0; i < _dyld_image_count() && !found[PIPELINE_VTABLE]; i++) {
     const char *name = _dyld_get_image_name(i);
     if (name && strstr(name, "libandroid_runtime")) {
       find_names((const void *)_dyld_get_image_header(i), _dyld_get_image_vmaddr_slide(i), found);
     }
   }
+}
+#else
+#include "linux/hwui_elf.h"
+#endif
+
+static jint install(void) {
+  uintptr_t found[COUNT] = {0};
+  locate(found);
   jint done = 0;
   render_layers = (void (*)(void *, void *, bool))found[RENDER_LAYERS];
   clear_queue = (void (*)(void *))found[CLEAR_QUEUE];
@@ -356,11 +370,10 @@ JNIEXPORT jint JNICALL Java_dev_apksim_HwuiPatch_nativeInstall(JNIEnv *env, jcla
 
 // Blurs answered from the kept masks, blurs computed, and the kept masks' bytes.
 JNIEXPORT jlongArray JNICALL Java_dev_apksim_HwuiPatch_nativeBlurs(JNIEnv *env, jclass cls) {
-  os_unfair_lock_lock(&lock);
+  pthread_mutex_lock(&lock);
   jlong values[3] = {(jlong)hits, (jlong)misses, (jlong)stored};
-  os_unfair_lock_unlock(&lock);
+  pthread_mutex_unlock(&lock);
   jlongArray out = (*env)->NewLongArray(env, 3);
   if (out) (*env)->SetLongArrayRegion(env, out, 0, 3, values);
   return out;
 }
-#endif

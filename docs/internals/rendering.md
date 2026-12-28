@@ -95,7 +95,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
 
 ## What HWUI's CPU pipeline drew again
 
-`HwuiPatch` (`native/hwuipatch.c`, `libhwuipatch`, macOS) replaces four entries of the library's C++ vtables, each
+`HwuiPatch` (`native/hwuipatch.c`, `libhwuipatch`, macOS and Linux) replaces four entries of the library's C++ vtables, each
 found by the function it points to. `-Dapksim.hwui=stock` leaves the library as it is.
 
 - **Window damage.** `SkiaCpuPipeline::setSurface` keeps one buffer from the host queue, but `getFrame` reports age
@@ -138,7 +138,16 @@ another, HWUI stays as shipped and a line says `HWUI is not patched as expected`
 check) fails when Robolectric brings one. More than 128 different path shadows on one screen push each other out, and
 none is kept.
 
-Not done: Linux, whose library has no symbol table to find the names in. What is left of a path's shadow is its rasterizing, a clip
+Linux's stripped ELF uses a per-architecture GNU build ID and checks the relocated method addresses
+in `native/linux/hwui_elf.h`. For a framework update verify the CPU pipeline's getFrame, swapBuffers,
+getSurface and renderLayersImpl slots (1, 3, 25 and 33) and the blur filter's slot 8. Verify the
+queue clear call after renderLayersImpl in renderLayers and the four-byte alignment and flags in
+SkMaskBuilder::AllocImage before changing the table. SDL packs the union of damage from every
+pending frame from the newest complete image. A first upload or resize requires a complete texture.
+Run `scripts/shadow-check.py --engine /path/to/apksim` against a desktop build, or add `--headless`
+to check just HWUI. Window checks include actual SDL readback after Home and resume.
+
+What is left of a path's shadow is its rasterizing, a clip
 around the card in some toolkits, and the blend. Elevation shadows are not blurred masks and cost what they did.
 
 ## GPU fallbacks and shader profiles

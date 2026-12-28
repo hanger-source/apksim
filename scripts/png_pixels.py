@@ -3,7 +3,7 @@ import struct, zlib
 from pathlib import Path
 
 
-def read_png(path):
+def read_rows(path):
     d = Path(path).read_bytes()
     pos, idat, w, h = 8, b"", 0, 0
     while pos < len(d):
@@ -33,4 +33,9 @@ def read_png(path):
                 pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
                 line[k] = (line[k] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 255
         rows.append(line); prev = line
+    return w, h, bpp, rows
+
+
+def read_png(path):
+    w, h, bpp, rows = read_rows(path)
     return w, h, lambda x, y: tuple(rows[y][x * bpp:x * bpp + bpp]) + ((255,) if bpp == 3 else ())

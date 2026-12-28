@@ -23,6 +23,7 @@ case "${1:-all}" in
       -ldl -lm -lpthread
     build librawslot native/linux/rawslot.c
     build libheaptrim native/heaptrim.c -ldl
+    build libhwuipatch -D_GNU_SOURCE -Wl,-z,defs native/hwuipatch.c -ldl -lm -lpthread
     build libdevicepaths -D_GNU_SOURCE -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -fno-delete-null-pointer-checks native/devicepaths.c -ldl
     build libexpatparser -Wl,-z,defs native/expatparser.c -lexpat
     build libh264enc -O3 native/linux/h264enc_linux.c -ldl

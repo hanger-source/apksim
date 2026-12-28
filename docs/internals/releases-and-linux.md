@@ -285,8 +285,9 @@ Linux defaults to headless unless a window is requested. The launcher places a t
 APK's system tree at `/system` in the process's mount namespace when it is not already mounted.
 This keeps the PID space, display sockets and GPU devices visible. It provides no app isolation.
 
-SDL video calls run on one thread. The raster producer copies into one of two direct
-buffers. The video thread takes the latest buffer under a short lock, then uploads it
+SDL video calls run on one thread. The raster producer packs changed pixels into one of two direct
+buffers, combining damage when a frame replaces another before presentation. The video
+thread takes the latest buffer and its rectangle under a short lock, then updates that texture area
 outside that lock. While hidden, a window retains the latest buffer for the next expose
 or explicit snapshot. Android bars are separate textures. SDL scales the result into the
 available area, keeps the Android dimensions fixed and maps input back through the same

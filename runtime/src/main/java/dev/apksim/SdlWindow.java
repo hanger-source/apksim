@@ -27,6 +27,10 @@ final class SdlWindow implements WindowBackend {
   private volatile String driver;
   private int width, height;
   private ByteBuffer pending, spare;
+  // Only the packed rectangle is valid. A dropped frame still contributes its
+  // damage until the video thread takes it. The producer always has a full image.
+  private int left, top, right, bottom;
+  private boolean first = true;
   private StreamBars.Overlay overlay;
   private boolean fresh;
   private long submitted, replaced;
@@ -99,21 +103,41 @@ final class SdlWindow implements WindowBackend {
   public synchronized long present(ByteBuffer pixels, long damage) {
     if (failed != null) return 0;
     int bytes = Math.multiplyExact(Math.multiplyExact(width, height), 4);
-    if (pixels.capacity() < bytes) return 0;
+    if (pixels.capacity() < bytes) {
+      first = true;
+      return 0;
+    }
     if (pending == null) pending = ByteBuffer.allocateDirect(bytes);
-    pending.put(0, pixels, 0, bytes);
+    int x = (int) (damage >>> 48), y = (int) (damage >>> 32) & 65535;
+    int r = (int) (damage >>> 16) & 65535, b = (int) damage & 65535;
+    if (first || x >= r || y >= b || r > width || b > height) {
+      x = y = 0;
+      r = width;
+      b = height;
+    }
+    first = false;
+    left = fresh ? Math.min(left, x) : x;
+    top = fresh ? Math.min(top, y) : y;
+    right = fresh ? Math.max(right, r) : r;
+    bottom = fresh ? Math.max(bottom, b) : b;
+    int pitch = (right - left) * 4;
+    int copied = pitch * (bottom - top);
+    if (pitch == width * 4) pending.put(0, pixels, top * pitch, copied);
+    else for (int row = top; row < bottom; row++) {
+      pending.put((row - top) * pitch, pixels, (row * width + left) * 4, pitch);
+    }
     submitted++;
     if (fresh) replaced++;
     else {
       fresh = true;
       wake();
     }
-    return bytes;
+    return copied;
   }
 
   private void drainFrame() {
     ByteBuffer frame;
-    int w, h;
+    int w, h, x, y, rw, rh;
     synchronized (this) {
       if (!fresh) return;
       frame = pending;
@@ -122,8 +146,12 @@ final class SdlWindow implements WindowBackend {
       fresh = false;
       w = width;
       h = height;
+      x = left;
+      y = top;
+      rw = right - left;
+      rh = bottom - top;
     }
-    upload(frame, w, h);
+    upload(frame, w, h, x, y, rw, rh);
     synchronized (this) {
       if (width == w && height == h) spare = frame;
     }
@@ -135,6 +163,7 @@ final class SdlWindow implements WindowBackend {
       height = h;
       pending = spare = null;
       fresh = false;
+      first = true;
     }
     run(() -> reshape(w, h, actualSize));
   }
@@ -228,7 +257,7 @@ final class SdlWindow implements WindowBackend {
   private native void events(SdlTitleBar header);
   private static native void wake();
   private static native void destroy();
-  private static native void upload(ByteBuffer pixels, int w, int h);
+  private static native void upload(ByteBuffer pixels, int w, int h, int x, int y, int rw, int rh);
   private static native void draw();
   private static native void strips(int w, int h, byte[] top, byte[] bottom);
   private static native void reshape(int w, int h, boolean actualSize);

@@ -1,7 +1,7 @@
 package dev.apksim;
 
 /**
- * Keeps HWUI's CPU pipeline from doing an earlier frame's work again (macOS; native/hwuipatch.c): a hardware layer is
+ * Keeps HWUI's CPU pipeline from doing an earlier frame's work again (native/hwuipatch.c): a hardware layer is
  * drawn when it changed, a path's blurred shadow is kept while in use and the window can redraw just its damaged area.
  * rendering.md "What HWUI's CPU pipeline drew again". {@code -Dapksim.hwui=stock} leaves HWUI as Robolectric ships it.
  */
@@ -20,7 +20,7 @@ final class HwuiPatch {
   static synchronized void install() {
     if (done) return;
     done = true;
-    if (!HostOs.MAC || "stock".equals(System.getProperty("apksim.hwui"))) return;
+    if ("stock".equals(System.getProperty("apksim.hwui"))) return;
     try {
       System.load(HostOs.runtimeLib("libhwuipatch").toString());
       loaded = true;
