@@ -1,5 +1,9 @@
 package dev.apksim;
 
+import java.io.FileDescriptor;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.PrintStream;
 import java.nio.file.Path;
 import org.junit.runner.JUnitCore;
 import org.junit.runner.Request;
@@ -58,8 +62,20 @@ public final class Main {
     }
   }
 
+  // A translated library can redirect process fds 1 and 2 to its own logcat
+  // pipe. Keep the launcher's streams on the original open files, at the same
+  // offsets, after a standby has received them and before any guest code runs.
+  private static PrintStream keepOutput(FileDescriptor fd, PrintStream stream) throws IOException {
+    var copy = Descriptors.owning(Descriptors.dup(fd));
+    return new PrintStream(new FileOutputStream(copy), true, stream.charset());
+  }
+
   /** The launch itself, from a standby's hand-off or a cold JVM's start: it always ends in {@link Standby#halt}. */
   private static void launch(String[] args) throws Exception {
+    if (HostOs.ARM64_BRIDGE) {
+      System.setErr(keepOutput(FileDescriptor.err, System.err));
+      System.setOut(keepOutput(FileDescriptor.out, System.out));
+    }
     if (System.getProperty("apksim.replay.secrets") != null) Secrets.readLauncher();
     Watchdog.startTimeout();  // --timeout
     if (HAS_PLUGINS) ServicePlugins.configure();

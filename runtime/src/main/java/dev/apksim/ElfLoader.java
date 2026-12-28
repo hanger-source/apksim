@@ -142,12 +142,29 @@ final class ElfLoader {
     try {
       Path dir = extracted();
       Path so = dir.resolve(soName);
-      if (!Files.exists(so) && !reextracted) {  // gone from the folder since the marker was written? Once a process.
+      if (Files.exists(so)) return open(so.toString(), so, dir, null);
+      if (soName.indexOf('/') < 0) {
+        // A feature can load its entry point by absolute path, then use loadLibrary
+        // again in a class initializer. Resolve within that feature's JNI_OnLoad, or
+        // reuse a uniquely identified handle the app has already opened.
+        if (initializing != null) {
+          Path sibling = initializing.resolveSibling(soName);
+          if (Files.isRegularFile(sibling, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            return loadFile(sibling.toString(), null);
+          }
+        }
+        Long loaded = appModules.get(soName);
+        if (loaded != null) {
+          if (loaded == 0) throw new UnsatisfiedLinkError("Ambiguous loaded library " + soName + ", use its path");
+          return loaded;
+        }
+      }
+      if (!reextracted) {  // gone from the folder since the marker was written? Once a process.
         reextracted = true;
         extractAll(dir);
+        if (Files.exists(so)) return open(so.toString(), so, dir, null);
       }
-      if (!Files.exists(so)) throw new UnsatisfiedLinkError(ABI_DIR + soName + " is not in the APK");
-      return open(so.toString(), so, dir, null);
+      throw new UnsatisfiedLinkError(ABI_DIR + soName + " is not in the APK");
     } catch (IOException e) {
       throw new UnsatisfiedLinkError(e.toString());
     }
@@ -183,6 +200,36 @@ final class ElfLoader {
     } catch (IOException e) {
       throw new UnsatisfiedLinkError("dlopen failed: " + e);
     }
+  }
+
+  // load and loadFile hold the same reentrant lock, including during JNI_OnLoad.
+  // Never search previous directories or share an app handle with a child loader.
+  private static Path initializing;
+  private static final java.util.Map<String, Long> appModules = new java.util.HashMap<>();
+  private enum Initialization { RUNNING, READY, FAILED }
+  private static final java.util.Map<Long, Initialization> initialization = new java.util.HashMap<>();
+
+  // The linker loads dependencies too. Only a Java request invokes JNI_OnLoad.
+  // Reentrant loads can use a module in progress but must not publish it by
+  // basename before the original initializer has succeeded.
+  private static void initialize(long handle, ClassLoader of, Path module, boolean feature) {
+    Initialization previous = initialization.putIfAbsent(handle, Initialization.RUNNING);
+    if (previous == Initialization.FAILED)
+      throw new UnsatisfiedLinkError("JNI_OnLoad previously failed for " + module.getFileName());
+    if (previous == Initialization.RUNNING) return;
+    if (previous == null) {
+      Path outer = initializing;
+      initializing = feature ? module : null;
+      try {
+        nativeOnLoad(handle, of);
+        initialization.put(handle, Initialization.READY);
+      } finally {
+        initializing = outer;
+        initialization.replace(handle, Initialization.RUNNING, Initialization.FAILED);
+      }
+    }
+    if (feature)
+      appModules.merge(module.getFileName().toString(), handle, (prior, current) -> prior.equals(current) ? prior : 0L);
   }
 
   /** The loader that has each library file open ({@code libraries_} in ART's JavaVMExt), by the path it was given as. */
@@ -221,11 +268,11 @@ final class ElfLoader {
       if (HostOs.ARM64_BRIDGE) {
         // The guest linker owns its handles, including dependencies. A handle is not an elfloader.c Module.
         Arm64Libraries.bind(handle, so, dir, of);
-        if (Arm64Libraries.firstLoad(handle)) nativeOnLoad(handle, of);
       } else {
         bindJavaSymbols(handle, of);
-        nativeOnLoad(handle, of);
       }
+      boolean feature = loader == null && so.isAbsolute() && !so.getParent().equals(dir) && !name.contains("!/");
+      initialize(handle, of, so, feature);
       return handle;
     } catch (UnsatisfiedLinkError e) {
       throw refused(so.getFileName().toString(), e);

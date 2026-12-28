@@ -727,9 +727,24 @@ __attribute__((constructor)) static void keep_go_keys(void) {
 
 static void keep_log_output(void) {
   int fd = fcntl(STDERR_FILENO, F_DUPFD_CLOEXEC, 3);
-  FILE *out = fd < 0 ? NULL : fdopen(fd, "w");
-  if (out) setvbuf(out, NULL, _IONBF, 0), atomic_store(&log_fd, fd);
+  if (fd < 0) return;
+  FILE *out = fdopen(fd, "w");
+  if (!out) {
+    close(fd);
+    return;
+  }
+  setvbuf(out, NULL, _IONBF, 0);
+  atomic_store(&log_fd, fd);
   atomic_store(&bionic_log_output, out);
+}
+
+// Guest runtimes can invoke dup3 without going through bionic_lookup. Keep
+// liblog's destination independent of the pipe that feeds it, for the life
+// of the process. Share the descriptor with the native Go path.
+int bionic_keep_log_output(void) {
+  static pthread_once_t once = PTHREAD_ONCE_INIT;
+  pthread_once(&once, keep_log_output);
+  return atomic_load(&bionic_log_output) != NULL;
 }
 
 int bionic_is_go_asking(const char *name, const void *caller) {
@@ -738,8 +753,7 @@ int bionic_is_go_asking(const char *name, const void *caller) {
   if (!m || !elf_find(m, "x_cgo_inittls")) return 0;
   // gomobile then puts a pipe over 1 and 2 with a system call of its own, which nothing here sees (bionic_keeps_output),
   // and logs what it reads from it. So from here on the log goes to a copy of the stderr there is now.
-  static pthread_once_t once = PTHREAD_ONCE_INIT;
-  pthread_once(&once, keep_log_output);
+  bionic_keep_log_output();
   // Go makes its key next, and pthread_key_create gives the lowest that is free.
   int n = atomic_fetch_sub(&go_keys_left, 1);
   if (n > 0) pthread_key_delete(go_keys[n - 1]);

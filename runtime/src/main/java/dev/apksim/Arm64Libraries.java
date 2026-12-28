@@ -23,13 +23,8 @@ import java.util.WeakHashMap;
  */
 final class Arm64Libraries {
   private static final Map<ClassLoader, Set<Path>> BOUND = new WeakHashMap<>();
-  private static final Set<Long> LOADED = new HashSet<>();
 
   private Arm64Libraries() {}
-
-  static boolean firstLoad(long handle) {
-    return LOADED.add(handle);
-  }
 
   static void bind(long handle, Path library, Path appDir, ClassLoader loader) {
     Set<Path> bound = BOUND.computeIfAbsent(loader, k -> new HashSet<>());

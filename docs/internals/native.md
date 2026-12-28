@@ -21,6 +21,11 @@ once per JVM. It translates JNI registration, static bindings, JNI_OnLoad and th
 `Arm64Libraries` walks dynamic symbols and local dependencies using the ELF program headers. One handle gets
 one JNI_OnLoad, while static methods must be bound separately for each app class loader.
 
+Translated libraries can redirect process descriptors 1 and 2. After hand-off, the
+launcher keeps close-on-exec duplicates for Java output. The host log sink keeps its own
+stderr before starting the bridge. This keeps diagnostics in the original stream and
+prevents a guest logcat pipe from feeding its own writes back into itself.
+
 The bridge asks the host resolver about a library before it asks about individual symbols.
 Keep libc and libm on their bridge implementations. Android system libraries belong to
 the host shim even when an entire API is unavailable. In that case use the same
@@ -103,10 +108,14 @@ See [Linux packaging](../linux-docker.md) for the external runtime and the selec
   `aNativeMethodsArrayDoesNotInitializeItsClass`, `findClassDoesNotWaitForAnotherThreadsInitializer` and
   `aSubclassIsNotUsableWhileItsBaseRegistersItsNatives` (`onloadfixture.c`), and `DexLoadingTest`'s
   `aLoadersLibraryPathIsLookedIn` and `aNativeMethodCalledByJniOnLoadFindsItsOwnLoadersClasses` (`pluginfixture.c`).
-- `System.load(path)` from the app's own code loads the file there when it is a library of this machine's and not one of
-  the extracted ones; anything else is looked up in the APK by its file name, as all paths were before.
+- `System.load(path)` can open a library of the app ABI outside the APK. For the main class loader,
+  `loadLibrary` checks the APK first. During an external module's `JNI_OnLoad` it can then load a
+  sibling file from that directory. Once initialization returns, a name can reuse a successfully
+  initialized handle only when unambiguous. Other class loaders keep their own search paths.
 - `JNI_OnLoad` runs at a library's first `System.load`/`loadLibrary`, even when it is already in the process as another
-  library's DT_NEEDED (`Module.jni_onload_done`), as ART keeps its own list of libraries loaded from Java. Before it
+  library's DT_NEEDED. `ElfLoader` tracks initialization per handle on both native and translated paths.
+  A recursive call can use the in-progress module. A failed initializer remains failed. The shared JNI
+  wrapper restores the outer loader after a nested call and surfaces `JNI_ERR` to the caller. Before it
   ran only for a library not loaded yet: libfbjni, which React Native's libreactnative needs and `HybridData` then loads,
   never registered its natives (`UnsatisfiedLinkError: NativeRunnable.run()` on the JS thread). `onloadfixture.c` /
   `NativeLoaderTest.jniOnLoadRunsForALibraryFirstLoadedAsADependency`; the parent library there has a `JNI_OnLoad` of its
