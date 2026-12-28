@@ -16,14 +16,14 @@ import org.robolectric.shadows.ShadowVMRuntime;
  * <p>The framework reports every native allocation it registers ({@code NativeAllocationRegistry}): one of 300 KB or
  * more (a Bitmap's pixels) and every 384th smaller one call {@code VMRuntime.notifyNativeAllocationsInternal}, a no-op
  * in Robolectric, and non-malloced ones {@code registerNativeAllocation(bytes)}. Each call (at most every 5 ms) reads
- * the process's footprint; past {@code -Dapksim.nativeGcMB} (64) above what the last collection left, a thread of
+ * the native allocation counter. When it grows by {@code -Dapksim.nativeGcMB} (64) since the last collection, a thread of
  * its own runs a young collection (HeapTrim's: eden filled with garbage), then a full one if the young one gave back
  * less than a quarter of that, or what young ones left has added up to twice that since the last full one (the
  * pixels' objects had reached the old generation). Full collections stop the app
  * (~100 ms), so at most one every 2 s. A collection that gives nothing back doubles the threshold, up to 8 times
  * (a large live set is not garbage); one that gives back resets it. Running instances only (SimRunner): test runs
- * keep Robolectric's behaviour; enabled on macOS (phys_footprint) and Linux (RssAnon + malloc_trim) from 2 s after the
- * first frame ({@link #start}). {@code -Dapksim.nativeGcMB=0} turns it off.
+ * keep Robolectric's behaviour. Enabled on macOS (phys_footprint) and Linux (allocator usage and malloc_trim)
+ * from 2 s after the first frame ({@link #start}). {@code -Dapksim.nativeGcMB=0} turns it off.
  */
 final class NativeMemory {
   private NativeMemory() {}
@@ -35,7 +35,7 @@ final class NativeMemory {
 
   private static volatile boolean started;
   private static volatile long nextCheck;
-  /** The footprint the last collection left, -1 before the first check. */
+  /** The native allocation counter after the last collection, -1 before the first check. */
   private static volatile long floor = -1;
   private static volatile long threshold = THRESHOLD;
   private static volatile boolean collecting;
@@ -44,7 +44,7 @@ final class NativeMemory {
   private static long fullFloor = -1;
   private static int young, full;
 
-  /** Enabled on both macOS (phys_footprint) and Linux (RssAnon from /proc/self/status). */
+  /** Enabled on both macOS (phys_footprint) and Linux (native allocator usage). */
   static boolean on() {
     return THRESHOLD > 0;
   }
@@ -64,7 +64,7 @@ final class NativeMemory {
     long now = System.nanoTime();
     if (!started || now - nextCheck < 0 || collecting) return;
     nextCheck = now + CHECK_EVERY_NANOS;
-    long fp = Footprint.anonBytes();
+    long fp = Footprint.nativeAllocationBytes();
     if (fp < 0) return;
     long f = floor;
     if (f < 0 || fp < f) {
@@ -107,8 +107,9 @@ final class NativeMemory {
       threshold = before - after < threshold / 4 ? Math.min(threshold * 2, THRESHOLD * 8) : THRESHOLD;
       floor = after;
       if (LOG) {
-        System.err.printf("[apksim] native gc: %s, %d ms, footprint %d -> %d MB, next past +%d MB (%d young, %d full)%n",
-            wentFull ? "full" : "young", (System.nanoTime() - t0) / 1_000_000, before >> 20, after >> 20,
+        System.err.printf("[apksim] native gc: %s, %d ms, %s %d -> %d MB, next past +%d MB (%d young, %d full)%n",
+            wentFull ? "full" : "young", (System.nanoTime() - t0) / 1_000_000,
+            HostOs.MAC ? "footprint" : "allocated", before >> 20, after >> 20,
             threshold >> 20, young, full);
       }
     } catch (Throwable e) {
@@ -118,15 +119,15 @@ final class NativeMemory {
     }
   }
 
-  /** The footprint once the collection's Cleaners have freed what they free (they run just after it, on their thread). */
+  /** The counter once the collection's Cleaners have freed what they free (they run just after it, on their thread). */
   private static long settled() throws InterruptedException {
     Thread.sleep(50);
     if (!HostOs.MAC) HeapTrim.trimMalloc();
-    long fp = Footprint.anonBytes();
+    long fp = Footprint.nativeAllocationBytes();
     for (int i = 0; i < 4; i++) {
       Thread.sleep(25);
       if (!HostOs.MAC) HeapTrim.trimMalloc();
-      long next = Footprint.anonBytes();
+      long next = Footprint.nativeAllocationBytes();
       if (next >= fp - (1 << 20)) return Math.min(fp, next);
       fp = next;
     }

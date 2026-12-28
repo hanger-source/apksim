@@ -21,11 +21,17 @@ public final class Footprint {
     }
   }
 
-  private static final String[] STATUS = {"VmRSS:", "RssAnon:"};
+  private static final String[] STATUS = {"VmRSS:"};
 
   static long residentBytes() {
     if (HostOs.MAC) return HeapTrim.residentBytes();
-    return linuxStatusBytes(false);
+    long[] kb = {-1};
+    try {
+      DevicePaths.readProcLines(Path.of("/proc/self/status"), STATUS, kb);
+    } catch (java.io.IOException e) {
+      return -1;
+    }
+    return kb[0] < 0 ? -1 : kb[0] * 1024;
   }
 
   /** One sample for Android's memory APIs, in KiB. Keep the more expensive rollup off the frame and GC paths. */
@@ -52,22 +58,12 @@ public final class Footprint {
   }
 
   /**
-   * Private anonymous bytes, excluding shared file-backed pages: phys_footprint on macOS, RssAnon from
-   * /proc/self/status on Linux (falling back to VmRSS). Used by NativeMemory so Linux image scrolling triggers GC.
+   * Growth to charge against the native allocation budget. Linux RssAnon includes HotSpot's Java
+   * heap and code caches. A large Java array followed by one small bitmap would trigger a full
+   * collection even with no native garbage. The allocator includes large malloc-backed mappings.
    */
-  static long anonBytes() {
-    return HostOs.MAC ? bytes() : linuxStatusBytes(true);
-  }
-
-  private static long linuxStatusBytes(boolean anonymous) {
-    long[] kb = {-1, -1};
-    try {
-      DevicePaths.readProcLines(Path.of("/proc/self/status"), STATUS, kb);
-    } catch (java.io.IOException e) {
-      return -1;
-    }
-    long value = anonymous && kb[1] >= 0 ? kb[1] : kb[0];
-    return value < 0 ? -1 : value * 1024;
+  static long nativeAllocationBytes() {
+    return HostOs.MAC ? bytes() : HeapTrim.mallocBytes()[0];
   }
 
   /** The system's memory pressure: 1 normal, 2 warning, 4 critical (macOS's levels); 1 where it cannot be read. */

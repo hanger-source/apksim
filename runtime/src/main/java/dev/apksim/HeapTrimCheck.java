@@ -102,6 +102,23 @@ public final class HeapTrimCheck {
     return n;
   }
 
+  /** Only the direct buffer should count against Linux's native allocation budget. */
+  private static void checkNativeAllocation() {
+    int size = 8 << 20;
+    long before = Footprint.nativeAllocationBytes();
+    byte[] managed = new byte[size];
+    java.util.Arrays.fill(managed, (byte) 1);
+    long middle = Footprint.nativeAllocationBytes();
+    java.nio.ByteBuffer direct = java.nio.ByteBuffer.allocateDirect(size);
+    long after = Footprint.nativeAllocationBytes();
+    java.lang.ref.Reference.reachabilityFence(managed);
+    java.lang.ref.Reference.reachabilityFence(direct);
+    if (middle - before > size / 2 || after - middle < size / 2) {
+      throw new AssertionError("native allocation growth for 8 MiB each: byte[] " + (middle - before)
+          + ", direct buffer " + (after - middle));
+    }
+  }
+
   public static void main(String[] args) throws Exception {
     long seconds = args.length > 0 ? Long.parseLong(args[0]) : 6;
     if (!HeapTrim.available()) {
@@ -188,6 +205,7 @@ public final class HeapTrimCheck {
       System.err.println("FAIL: " + failure.get());
       System.exit(1);
     }
+    if (!HostOs.MAC) checkNativeAllocation();
     System.out.printf("heap trim check passed: heap %d MB, eden %d MB, a trim returned %d MB; %d objects verified through %d young"
         + " and %d full collections, armed %d times, full trims %d, disarmed %d%n", max >> 20, eden >> 20,
         (before - after) >> 20, verified.get(), young, full, idles, fulls, busies);

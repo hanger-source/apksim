@@ -383,13 +383,16 @@ native code, with a readback of its own (native.md "Native EGL").
    then the other three pinned journeys.
 
 ## Rules
-- **Native memory counts towards collection** (`NativeMemory`, running instances on macOS via `phys_footprint` and on
-  Linux via `RssAnon` from `/proc/self/status` plus `HeapTrim.trimMalloc()`, from 2 s after the
-  first frame). HotSpot never counts a Bitmap's pixels or HWUI's buffers, which a Cleaner frees only once the Java object
-  is collected: flinging the test app's `apksim://bitmaps?list=1` (a new 720x400 bitmap per bound row) reached 8.5 GB
+- **Native memory counts towards collection** (`NativeMemory`, from 2 s after the first frame). macOS uses
+  `phys_footprint`. Linux reads the same allocator counters as Android's `Debug.getNativeHeapAllocatedSize()`,
+  including large malloc-backed mappings. `RssAnon` also grows with the Java heap, so using it here made a small
+  native allocation after a large Java allocation trigger an unnecessary full collection. Process pressure and
+  idle trimming still use the process and system totals. HotSpot never counts a Bitmap's pixels or HWUI's buffers,
+  which a Cleaner frees only once the Java object is collected. Flinging the test app's `apksim://bitmaps?list=1`
+  (a new 720x400 bitmap per bound row) reached 8.5 GB
   and stayed at 6.2 GB idle, since a scroll allocates too little Java heap to fill the 64 MB young generation. Its
   shadow of `VMRuntime` gets what `NativeAllocationRegistry` reports (every allocation of 300 KB or more, every 384th
-  smaller one) and reads the footprint, at most every 5 ms; past `-Dapksim.nativeGcMB` (64; 0 off; cold launches
+  smaller one) and reads the counter at most every 5 ms. Past `-Dapksim.nativeGcMB` (64; 0 off; cold launches
   only, a standby reads it at boot) above what the last collection left, a thread `apksim-native-gc` runs a young
   collection (HeapTrim's eden fill), and a full one (at most every 2 s) when the young one freed under a quarter of
   that or what young ones leave has added up to twice it. A collection that frees nothing doubles the threshold (up to
