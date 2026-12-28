@@ -147,15 +147,16 @@ static CanvasLaunch *canvasLaunch;
 static BOOL restoreCanvasWindow, canvasPreview, shareCanvasPreview;
 static void presentCanvasSheets(void);
 static BOOL hideWhenDeminiaturized, minimizeWhenUnhidden;
-// The host loop must not dispatch synchronously to AppKit to ask this on every turn. Canvas windows
-// can supply a live preview even while ordered out. An inactive but partly visible window still needs frames.
+// AppKit owns visibility and the preview callback. Host only reads the published state.
+static NSTimer *previewExpiry;
 enum { EXPOSURE_NONE, EXPOSURE_HIDDEN, EXPOSURE_UNFOCUSED, EXPOSURE_KEY };  // SimWindow.windowExposure
 static _Atomic int windowExposure;
 static void updateWindowExposure(void) {
   int exposure = EXPOSURE_NONE;
-  if (launchMode != WIN_CANVAS && simWindow) {
+  if (simWindow) {
     if (NSApp.hidden || !simWindow.visible || simWindow.miniaturized ||
-        !(simWindow.occlusionState & NSWindowOcclusionStateVisible)) exposure = EXPOSURE_HIDDEN;
+        !(simWindow.occlusionState & NSWindowOcclusionStateVisible))
+      exposure = previewExpiry ? EXPOSURE_UNFOCUSED : EXPOSURE_HIDDEN;
     else exposure = simWindow.isKeyWindow ? EXPOSURE_KEY : EXPOSURE_UNFOCUSED;
   }
   if (windowExposure == exposure) return;
@@ -166,6 +167,23 @@ static void updateWindowExposure(void) {
   pthread_cond_broadcast(&qPosted);
   pthread_mutex_unlock(&qLock);
 }
+
+// Local and shared Canvas rows sample at 5 Hz while in view. Expire after two missed
+// requests, including when the menu owner exits without sending a final message.
+static void notePreviewSample(void) {
+  const NSTimeInterval timeout = .5;
+  if (previewExpiry) {
+    previewExpiry.fireDate = [NSDate dateWithTimeIntervalSinceNow:timeout];
+    return;
+  }
+  previewExpiry = [NSTimer timerWithTimeInterval:timeout repeats:NO block:^(NSTimer *timer) {
+    previewExpiry = nil;
+    updateWindowExposure();
+  }];
+  [NSRunLoop.mainRunLoop addTimer:previewExpiry forMode:NSRunLoopCommonModes];
+  updateWindowExposure();
+}
+
 // The Dock tile is created when the application becomes regular. Setting
 // the icon before that transition leaves a command-line launcher with exec.
 static void updateDockIcon(void) {
@@ -276,11 +294,13 @@ static void setZoom(int how);
     canvasJoin(canvasLaunch, simWindow, shareCanvasPreview, ^(BOOL show) {
       if (show || simWindow.visible || simWindow.miniaturized || NSApp.hidden) applyWindowMode(show ? WIN_FRONT : WIN_HIDDEN);
     }, openFixed ? NULL : ^{ [self quit:nil]; }, canvasPreview ? ^IOSurfaceRef(long *serial) {
+      notePreviewSample();
       *serial = commits;
       return (__bridge IOSurfaceRef)frameLayer.contents;
     } : NULL);
     // Preserve a selected window across a process restart, without asking for activation on the user's behalf.
     if (restoreCanvasWindow) applyWindowMode(WIN_BACKGROUND);
+    else updateWindowExposure();
     return;
   }
   if (launchMode != WIN_FRONT) {

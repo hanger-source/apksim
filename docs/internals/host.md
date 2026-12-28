@@ -72,7 +72,8 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   at idle keeps a separate interactive CPU budget until it pauses. Starting a codec does not
   lift the limit on unrelated continuous work. New workers run unrestricted. See native.md
   for the worker policy.
-  Off-screen display-list updates alone need no idle pixel buffers. Canvas and headless keep their own policies.
+  Off-screen display-list updates alone need no idle pixel buffers. A sampled Canvas thumbnail counts
+  as a background window (mac-window.md). Headless rendering has its own policy.
 
   `Host.Memory`: once the screen has been still for 2 s and the footprint has grown by
   cold `-Dapksim.idleGcMB` (64, lowered from 256) since the last check, GPU/HWUI caches are trimmed (`TRIM_MEMORY_UI_HIDDEN`) and a full collection runs then (HotSpot does not count native memory);
