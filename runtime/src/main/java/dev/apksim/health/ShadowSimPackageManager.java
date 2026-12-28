@@ -8,10 +8,9 @@ import android.content.pm.SigningDetails;
 import android.content.pm.SigningInfo;
 import android.os.Parcel;
 import android.os.Process;
-import dev.apksim.serve.ApkSigners;
+import android.util.apk.ApkSignatureVerifier;
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
-import java.nio.file.Path;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
@@ -245,8 +244,11 @@ public class ShadowSimPackageManager extends ShadowApplicationPackageManager {
     SigningDetails details = ownSigningDetails();
     if (details == null) return;
     if (wantLegacy && pi.signatures == null) {
-      Signature[] sigs = details.getSignatures();
-      if (sigs != null) pi.signatures = sigs.clone();
+      // Android's legacy PackageInfo field reports the original signer after a
+      // verified key rotation. SigningInfo retains the current signer and history.
+      pi.signatures = details.hasPastSigningCertificates()
+          ? new Signature[] {details.getPastSigningCertificates()[0]}
+          : details.getSignatures().clone();
     }
     if (wantInfo && pi.signingInfo == null) pi.signingInfo = new SigningInfo(details);
   }
@@ -260,24 +262,17 @@ public class ShadowSimPackageManager extends ShadowApplicationPackageManager {
     if (apk == null || apk.isEmpty()) return null;
     CachedSigners c = cachedSigners;
     if (c != null && apk.equals(c.apkPath())) return c.details();
-    SigningDetails loaded = loadSigningDetails(apk);
+    int target = app == null ? android.os.Build.VERSION.SDK_INT : app.getApplicationInfo().targetSdkVersion;
+    SigningDetails loaded = loadSigningDetails(apk, target);
     cachedSigners = new CachedSigners(apk, loaded);
     return loaded;
   }
 
-  private static SigningDetails loadSigningDetails(String apkPath) {
+  private static SigningDetails loadSigningDetails(String apkPath, int target) {
     try {
-      ApkSigners.Certificates parsed = ApkSigners.certificatesOf(Path.of(apkPath));
-      if (parsed == null || parsed.certs().isEmpty()) return null;
-      Signature[] sigs = new Signature[parsed.certs().size()];
-      for (int i = 0; i < sigs.length; i++) sigs[i] = new Signature(parsed.certs().get(i));
-      int version = switch (parsed.scheme()) {
-        case "v3" -> SigningInfo.VERSION_SIGNING_BLOCK_V3;
-        case "v2" -> SigningInfo.VERSION_SIGNING_BLOCK_V2;
-        default -> SigningInfo.VERSION_JAR;
-      };
-      return new SigningDetails(sigs, version);
-    } catch (Exception e) {
+      int minimum = ApkSignatureVerifier.getMinimumSignatureSchemeVersionForTargetSdk(target);
+      return PackageManager.getVerifiedSigningInfo(apkPath, minimum).getSigningDetails();
+    } catch (android.content.pm.SigningInfoException e) {
       System.err.println("[apksim] APK signing certificates: " + e);
       return null;
     }
