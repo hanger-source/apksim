@@ -18,6 +18,9 @@ Set `APKSIM_OPENJFX` to the directory of Linux JavaFX modules at build and launc
 Glass runs headless with software Prism. `FxPage` hosts a WebView on the JavaFX thread.
 `AndroidSurface` implements OpenJFX's embedding interface. Its `EmbeddedWindow` uses the Android
 viewport size independently of the virtual desktop. WebView zoom accounts for Android density.
+Both the WebKit page fill and its enclosing Scene are transparent. Android supplies the
+WebView background before drawing the premultiplied page pixels. An empty HTML overlay
+therefore preserves the native view beneath it, while an explicit CSS background still paints.
 The build and launcher grant only the `javafx.web` module access to JavaFX's internal embedding,
 stage and cursor packages. Check these interfaces when upgrading OpenJFX.
 
