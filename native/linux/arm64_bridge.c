@@ -108,7 +108,12 @@ static void log_message(const struct LogMessage *m) {
 static void *host_symbol(const char *library, const char *name) {
   // The bridge already translates libc (including pthreads and resolver layouts) and libm.
   if (!strcmp(library, "libc.so") || !strcmp(library, "libm.so") || !strcmp(library, "libdl.so")) return NULL;
-  if (!name) return elf_system_lib(library) == ELF_SYSTEM ? (void *)library : NULL;
+  // The proxy asks who owns the SONAME before resolving any symbols. Even an unavailable
+  // Android API is an NDK dependency, not a glibc library to dlopen (which would abort here).
+  // Use the native loader's failure values for functions and zero storage for data imports.
+  int system = elf_system_lib(library);
+  if (!name) return system ? (void *)library : NULL;
+  if (system == ELF_SYSTEM_UNIMPLEMENTED) return missing_stub(name);
   if (!strcmp(library, "liblog.so") && !strcmp(name, "__android_log_write_log_message")) return log_message;
   // The native loader handles EGL's display/window overrides directly and forwards the remaining
   // calls (including eglCreatePbufferSurface) to Mesa through the context-aware GLES trampolines.

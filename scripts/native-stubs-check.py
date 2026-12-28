@@ -295,9 +295,12 @@ def checks(path):
 
     # A slot per name, not per library that imports it, and stubs for every name past them.
     check("a name has one stub", lib.missing_stub(b"inotify_init1"), lib.missing_stub(b"inotify_init1"))
-    many = [lib.missing_stub(b"filler_%d" % i) for i in range(1100)]
+    # The bridge can resolve over 1,300 graphics and audio exports at load time.
+    many = [lib.missing_stub(b"filler_%d" % i) for i in range(2200)]
+    check("graphics and audio imports retain distinct call targets", len(set(many[:1400])), 1400)
     check("every name has a stub", all(many), True)
-    check("a function past the last slot is -1", call("filler_1099"), MINUS_ONE)
+    check("untracked names share a failure stub", many[-1], many[-2])
+    check("a function past the last slot is -1", call("filler_2199"), MINUS_ONE)
     check("one that returns a pointer is still NULL", call("ANativeWindow_fromSurface", 0, 0), 0)
     check("an error number is still one", call("pthread_mutexattr_getprotocol", 0, 0), 38)
     return failed
@@ -312,7 +315,7 @@ def main():
         status = subprocess.run([sys.executable, "-u", __file__, "--in-process", path], stderr=log).returncode
         log.seek(0)
         said = log.read()
-    for line in ("unsupported function: glGetStringi\n", "unsupported function: one of those past the first 1024"):
+    for line in ("unsupported function: glGetStringi\n", "unsupported function: one of those past the first "):
         if line not in said:
             print(f"FAILED: no line with {line.strip()!r}")
             status = status or 1

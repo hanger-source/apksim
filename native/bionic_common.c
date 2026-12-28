@@ -44,7 +44,12 @@ static int fail(int host_errno) {
 // else -1 with errno ENOSYS. One slot per name for the whole process; past the last slot each kind of failure has one
 // stub all further names share. A gl* or egl* stub is that only where nothing answers the call: with a real GLES context
 // current on the thread, or for EGL a GLES library to load, it calls the real function (gles_target, jnigraphics.c).
-enum { STUBS = 1024, KINDS = 3 };
+// A proxy resolves whole NDK export tables up front. GLES, EGL, Vulkan and audio together
+// need over 1,300 distinct names before the app has made its first call.
+#define STUBS 2048
+#define KINDS 3
+#define STR_(x) #x
+#define STR(x) STR_(x)
 static const char kinds[KINDS] = {'-', '0', 'E'};
 
 // What a failing call leaves in variables a caller reads without looking at the result first (GL calls return
@@ -113,7 +118,7 @@ Hit stub_hit(int i, Frame *f) {
     dprintf(bionic_log_fd(), no_context && gles_stand_in() ? "[apksim] native code called %s in a context of Java's EGL, which is a stand-in without --gles on%s\n"
                     : no_context ? "[apksim] native code called %s with no GLES context current on its thread%s\n"
                                : "[apksim] native code called unsupported function: %s%s\n",
-            s->name ? s->name : "one of those past the first 1024 with no implementation (named as their library loaded)",
+            s->name ? s->name : "one of those past the first " STR(STUBS) " with no implementation",
             calls == 19 ? " (further calls are not logged)" : "");
   }
   if (s->name) {
@@ -141,10 +146,7 @@ void stub_left(Frame *f) { if (f->locked) gles_unlock(); }  // the real function
 // the real function if that names one, and zeroes the other result registers (a floating-point function's failure is
 // 0, a struct's is zeros; no GL function returns either).
 extern char stub_table[];
-#define STR_(x) #x
-#define STR(x) STR_(x)
-#define STUB_TOTAL 1027  // STUBS + KINDS, for the assembler
-_Static_assert(STUB_TOTAL == STUBS + KINDS, "stub_table's size");
+#define STUB_TOTAL (STUBS + KINDS)
 #ifdef __APPLE__
 #define SYM(x) "_" #x
 #else

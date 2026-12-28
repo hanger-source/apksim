@@ -21,6 +21,13 @@ once per JVM. It translates JNI registration, static bindings, JNI_OnLoad and th
 `Arm64Libraries` walks dynamic symbols and local dependencies using the ELF program headers. One handle gets
 one JNI_OnLoad, while static methods must be bound separately for each app class loader.
 
+The bridge asks the host resolver about a library before it asks about individual symbols.
+Keep libc and libm on their bridge implementations. Android system libraries belong to
+the host shim even when an entire API is unavailable. In that case use the same
+`missing_stub` results for required imports as the native loader. Asking glibc to load
+a nonexistent Android library instead makes the proxy abort during dependency loading.
+Loading an audio dependency alone does not imply that playback or recording is available.
+
 The guest reserves the low code window. The launcher raises the heap base and disables standby reuse.
 For a translated process the launcher selects `Standby.leave` after the normal halt hooks and flushes.
 Guest threads can still call JNI while HotSpot exits. Looking up a method signature with JVMTI after
@@ -493,7 +500,7 @@ See [Linux packaging](../linux-docker.md) for the external runtime and the selec
   undeclared `gl*`/`egl*` name is 0, and `UNDECLARED_POINTERS` there has the names no header declares that return a pointer, `__memrchr_chk` say). Stubs also zero what callers read unasked: one value of `glGetIntegerv` and its kin, the
   names of `glGen*`, `eglInitialize`'s version, `eglChooseConfig`'s count (`outs`). `eglGetError` is EGL_NOT_INITIALIZED
   once after a failed EGL stub, then EGL_SUCCESS, so a loop until EGL_SUCCESS ends. A `gl*` stub calls the real function instead on a
-  thread with a context of a real GLES current, Java's or native code's, and an `egl*` one where there is a GLES library (rendering.md "GLES", "Native EGL" below). One slot per name, 1024 for the process; names past them
+  thread with a context of a real GLES current, Java's or native code's, and an `egl*` one where there is a GLES library (rendering.md "GLES", "Native EGL" below). One slot per name, 2048 for the process; names past them
   share a stub per kind that still logs, without the name or the zeroing. Before, every stub returned -1 (a pointer an
   app read through: issue 897, `glGetStringi` then `strlen`; a `while (glGetError())` without end), each importing
   library took a slot of its own, and past the last (512 then) the import was NULL. Checks: `scripts/native-stubs-check.py` (the
@@ -982,7 +989,7 @@ DT_NEEDED name must appear in this ABI's directory or the referring library cann
 also shares the import check with `corpus.py`, and reads the shim's names by following `bionic_lookup` to the
 `*_lookup` functions it asks and the tables they walk (a new table or lookup needs no change there). An APK library's definitions count even if it might load
 later. Missing functions are partial findings because the loader can substitute stubs until called. The
-1024 stub slots are process-wide, one per name (later names share stubs), and the scan cannot predict their use. Weak imports may stay null.
+2048 stub slots are process-wide, one per name (later names share stubs), and the scan cannot predict their use. Weak imports may stay null.
 Strong imports need another library, a shim entry or a `host-same` row of scripts/native-census.tsv: what the loader binds,
 whatever machine the scan runs on. Never load the APK's libraries. Desktop GL exports cannot supply Android GL. The
 `glGetString` exception is jnigraphics_lookup's. The scanner checks PT_LOAD alignment and also mirrors
