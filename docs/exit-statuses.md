@@ -55,8 +55,10 @@ apksim --headless --timeout 120 --control 7400 app.apk     # a CI step cannot ha
 
 A device shows "Application Not Responding" when an app blocks its main thread; here a main thread that has not
 finished a turn of Host's loop for `N` seconds ends the run with status 11. The line is
-`[apksim] exit 11: the main thread did not answer for 5006 ms (--anr-timeout 5)`, followed by every thread's name,
-state and stack, the main thread first.
+`[apksim] exit 11: the main thread did not answer for 5006 ms (--anr-timeout 5), longest watchdog interval 252 ms (poll 250 ms)`,
+followed by every thread's name, state and stack, the main thread first. The interval is the longest time between
+watchdog observations during that turn. A long gap means the watcher also stopped making progress. Compare it with
+JVM pauses and host scheduling before attributing the whole delay to the main thread's final stack.
 
 - A quiet app never trips it: a thread waiting for the next message, frame or input is answering. Nor does what Host
   does on the main thread itself (`settle`, `wait-tree` and `wait until` run between turns; `shot`, `wshot`, `record`, `rec`,

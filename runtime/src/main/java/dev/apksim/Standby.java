@@ -299,7 +299,7 @@ final class Standby {
     } catch (Throwable ignored) {
       // The client then reports that the instance died without an exit code.
     } finally {
-      Runtime.getRuntime().halt(code);
+      endProcess(code);
     }
   }
 
@@ -425,8 +425,16 @@ final class Standby {
     }
     exiting = true;
     if (adopted) nativeSendExit(code);
-    if (System.getProperty("apksim.quickExit") != null) leave(code);
-    Runtime.getRuntime().halt(code);
+    endProcess(code);
+  }
+
+  private static void endProcess(int code) {
+    try {
+      if (System.getProperty("apksim.quickExit") != null) leave(code);
+    } finally {
+      // Also reached if a crash left too little memory to resolve the native exit.
+      Runtime.getRuntime().halt(code);
+    }
   }
 
   /**
