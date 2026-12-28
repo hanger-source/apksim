@@ -1845,6 +1845,10 @@ public final class TestActivities {
     protected Instrumentation.ActivityResult execStartActivity(Context who, IBinder contextThread, IBinder token,
         String target, Intent intent, int requestCode, Bundle options) {
       Instrumentation.ActivityResult r = super.execStartActivity(who, contextThread, token, target, intent, requestCode, options);
+      if (!testRun() && target != null && requestCode >= 0) {
+        var start = org.robolectric.Shadows.shadowOf(RuntimeEnvironment.getApplication()).peekNextStartedActivityForResult();
+        if (start != null && start.intent == intent && start.requestCode == requestCode) ActivityResults.target(start, target);
+      }
       Restarts.started(intent);
       AppTasks.requested(intent, who);
       Permissions.asked(who, target, intent, requestCode);

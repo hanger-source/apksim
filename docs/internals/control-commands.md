@@ -119,8 +119,11 @@ on success. MCP reconnects and requires the same ID from `kill-restore status` b
 A failed save or relaunch returns a previously visible task to the foreground. An exec can keep the PID. A failed launch before Host starts can leave the file until the slot is cleared.
 Other controls include `debug layout on|off|toggle` (Show layout bounds, Views and Compose; minified
 Compose apps need a `recreate`), `a11y [show]` (unlabeled controls, touch targets under 48 dp), `pick FILE...|cancel`
-(answers a document/photo picker). Activities started for a result now get one (`ActivityResults`): an in-app
-activity's setResult when it finishes (to the one that asked, also when either was recreated meanwhile: a request is kept by `ActivityController`, not by instance); OPEN_DOCUMENT/GET_CONTENT/PICK/PICK_IMAGES open the Mac file panel (sheet;
+(answers a document/photo picker). `ActivityResults` records the request code and optional fragment name with
+each queued launch. The caller receives the result even if the child changes its Intent or another launch
+matches the same filter. An in-app
+activity returns its setResult when it finishes. The request follows the caller's `ActivityController` across
+recreation of either activity. OPEN_DOCUMENT/GET_CONTENT/PICK/PICK_IMAGES open the Mac file panel (sheet;
 headless: `pick`) and return `content://dev.apksim.files/N/NAME` (`PickedFiles`: name, size, stream); ACTION_OPEN_DOCUMENT_TREE (a folder)
 and ACTION_CREATE_DOCUMENT (saving a file) are chosen on the device's own storage, below; anything else
 leaving the app answers RESULT_CANCELED. They resolve to a stand-in for the system's documents app (`InstallState.standInPicker`), as
