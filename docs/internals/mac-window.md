@@ -41,6 +41,9 @@ for changes since the last commit seen. Each instance scales the current BGRA IO
 to at most 248 × 304 pixels. No work on the frame path, control port, disk images, window capture, system overlays
 or sheets. Both sample and reply are one-way with zero send timeout. A dropped frame can retry next tick.
 Closing the popover invalidates the timer and drops the views and images. Only choosing Show requests activation.
+An ordered-out instance uses the hidden-window budget. Each thumbnail request keeps rasters coming at the
+background window rate for 500 ms. This also expires when the row scrolls out of view or the menu owner exits.
+Showing a window and streaming its frames use the same pacing rules as a standalone window.
 The close button or Window > Return to Canvas (Cmd+W) puts it back. Cmd+Q quits. Attaching a sheet orders its hidden parent in.
 `presentCanvasSheets` queues questions and file panels until the window is shown. The menu icon and
 the row flag the wait, including across host death, and a control reply clears it without a window. `--headless`, explicit standalone modes and `apksim os` stay separate.
