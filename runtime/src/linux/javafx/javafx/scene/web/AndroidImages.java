@@ -25,14 +25,19 @@ public final class AndroidImages {
     var document = engine.getDocument();
     if (document == null) return "no document";
     var images = document.getElementsByTagName("img");
-    int total = images.getLength(), pending = 0, ready = 0, broken = 0;
+    int total = images.getLength(), pending = 0, ready = 0, unassigned = 0, zeroWidth = 0;
     for (int i = 0; i < Math.min(total, 128); i++) {
       if (!(images.item(i) instanceof HTMLImageElementImpl image)) continue;
       if (!image.getComplete()) pending++;
       else if (image.getNaturalWidth() > 0) ready++;
-      else broken++;
+      // WebKit also reports complete for an empty <img> awaiting a script.
+      // A <picture> can supply the source through a sibling <source>.
+      else if (!image.hasAttribute("src") && !image.hasAttribute("srcset")
+          && !"picture".equalsIgnoreCase(image.getParentNode().getNodeName())) unassigned++;
+      else zeroWidth++;
     }
-    return "images=" + total + " ready=" + ready + " pending=" + pending + " broken=" + broken;
+    return "images=" + total + " ready=" + ready + " pending=" + pending
+        + " unassigned=" + unassigned + " zeroWidth=" + zeroWidth;
   }
 
   public record Raster(int width, int height, int[] pixels) {}

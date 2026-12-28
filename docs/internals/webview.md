@@ -37,8 +37,11 @@ document. On the Android thread, `LinuxWebView` hides the old bitmap before call
 be loading. The worker's successful completion delivers progress 100 and `onPageFinished`.
 Logs include elapsed time for commit, first frame and completion. For a load still pending
 after five seconds, one observation distinguishes a missing main document from outstanding
-images. Image counts cover the first 128 img elements in the main document. A ready image
-has completed and reports a positive natural width. This does not prove it was painted.
+images. The snapshot samples up to 128 img elements in the main document. A ready image
+has completed and reports a positive natural width. A complete image without a width is
+counted as unassigned when it has neither src nor srcset and sits outside a picture element.
+The rest are counted as zeroWidth. These counts alone cannot establish a failed download
+or prove that the image was painted. Scripts may assign images after the load event.
 
 For static PNG and WebP, `AndroidImages` registers image loaders with JavaFX. `WebImages`
 uses Android's native `BitmapFactory` for bounds and pixels. It reports dimensions as bytes
