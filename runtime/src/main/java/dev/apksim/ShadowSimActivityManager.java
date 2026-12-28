@@ -34,22 +34,20 @@ public class ShadowSimActivityManager extends ShadowActivityManager {
   private static final long CACHED = 2600 * MB;
   private static final long THRESHOLD = 216 * MB;
 
-  /**
-   * ActivityManagerService normally fills these through the kernel. The host has one app process; other PIDs are
-   * inaccessible. macOS has no smaps PSS, so its private physical footprint is the total, as in the control stats.
-   * Keep the Java heap separate; the remainder includes native allocations, code and graphics, not just malloc.
-   */
+  /** One process per instance. Other pids get an empty entry in the position the caller requested. */
   @Implementation
   protected Debug.MemoryInfo[] getProcessMemoryInfo(int[] pids) {
     Debug.MemoryInfo[] result = new Debug.MemoryInfo[pids.length];
-    long footprintKb = Math.max(0L, Footprint.bytes()) >> 10;
-    Runtime runtime = Runtime.getRuntime();
-    long javaKb = Math.min(footprintKb, (runtime.totalMemory() - runtime.freeMemory()) >> 10);
+    Debug.MemoryInfo current = null;
     for (int i = 0; i < pids.length; i++) {
       Debug.MemoryInfo info = result[i] = new Debug.MemoryInfo();
       if (pids[i] != Process.myPid()) continue;
-      info.dalvikPss = (int)Math.min(Integer.MAX_VALUE, javaKb);
-      info.otherPss = (int)Math.min(Integer.MAX_VALUE, footprintKb - javaKb);
+      if (current == null) {
+        Debug.getMemoryInfo(info);
+        current = info;
+      } else {
+        info.set(current);
+      }
     }
     return result;
   }

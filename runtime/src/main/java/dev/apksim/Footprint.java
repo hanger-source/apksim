@@ -15,15 +15,40 @@ public final class Footprint {
   /** Bytes, or -1 if it cannot be read. */
   static long bytes() {
     try {
-      if (!HostOs.MAC) return linuxRss();
-      return HeapTrim.physFootprint();
+      return HostOs.MAC ? HeapTrim.physFootprint() : residentBytes();
     } catch (Throwable e) {
       return -1;
     }
   }
 
-  private static long linuxRss() throws java.io.IOException {
-    return linuxStatusField("VmRSS:", null);
+  private static final String[] STATUS = {"VmRSS:", "RssAnon:"};
+
+  static long residentBytes() {
+    if (HostOs.MAC) return HeapTrim.residentBytes();
+    return linuxStatusBytes(false);
+  }
+
+  /** One sample for Android's memory APIs, in KiB. Keep the more expensive rollup off the frame and GC paths. */
+  record Usage(int pss, int rss, int privateClean, int privateDirty, int swapPss) {}
+
+  private static final String[] ROLLUP = {"Pss:", "Rss:", "Private_Clean:", "Private_Dirty:", "SwapPss:"};
+
+  static Usage usage() {
+    if (HostOs.MAC) {
+      // Darwin has no proportional-set accounting. Report private physical footprint as before.
+      int privateKb = (int) (HeapTrim.physFootprint() >> 10);
+      int rssKb = (int) (residentBytes() >> 10);
+      if (privateKb < 0 || rssKb < 0) return null;
+      return new Usage(privateKb, rssKb, 0, privateKb, 0);
+    }
+    long[] kb = {-1, -1, 0, 0, 0};
+    try {
+      DevicePaths.readProcLines(Path.of("/proc/self/smaps_rollup"), ROLLUP, kb);
+    } catch (java.io.IOException e) {
+      return null;
+    }
+    if (kb[0] < 0 || kb[1] < 0) return null;
+    return new Usage((int) kb[0], (int) kb[1], (int) kb[2], (int) kb[3], (int) kb[4]);
   }
 
   /**
@@ -31,21 +56,18 @@ public final class Footprint {
    * /proc/self/status on Linux (falling back to VmRSS). Used by NativeMemory so Linux image scrolling triggers GC.
    */
   static long anonBytes() {
-    if (HostOs.MAC) return bytes();
-    try {
-      return linuxStatusField("RssAnon:", "VmRSS:");
-    } catch (Throwable e) {
-      return -1;
-    }
+    return HostOs.MAC ? bytes() : linuxStatusBytes(true);
   }
 
-  private static long linuxStatusField(String primary, String fallback) throws java.io.IOException {
-    long fb = -1;
-    for (String line : Files.readAllLines(Path.of("/proc/self/status"))) {
-      if (line.startsWith(primary)) return Long.parseLong(line.replaceAll("[^0-9]", "")) * 1024;
-      if (fallback != null && line.startsWith(fallback)) fb = Long.parseLong(line.replaceAll("[^0-9]", "")) * 1024;
+  private static long linuxStatusBytes(boolean anonymous) {
+    long[] kb = {-1, -1};
+    try {
+      DevicePaths.readProcLines(Path.of("/proc/self/status"), STATUS, kb);
+    } catch (java.io.IOException e) {
+      return -1;
     }
-    return fb;
+    long value = anonymous && kb[1] >= 0 ? kb[1] : kb[0];
+    return value < 0 ? -1 : value * 1024;
   }
 
   /** The system's memory pressure: 1 normal, 2 warning, 4 critical (macOS's levels); 1 where it cannot be read. */

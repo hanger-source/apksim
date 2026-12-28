@@ -790,16 +790,16 @@ android.graphics.MeshSpecification	nativeGetFinalizer	()J	unshadowed	internal
 android.graphics.MeshSpecification	nativeMake	([Landroid/graphics/MeshSpecification$Attribute;I[Landroid/graphics/MeshSpecification$Varying;Ljava/lang/String;Ljava/lang/String;)J	unshadowed	internal
 android.graphics.MeshSpecification	nativeMakeWithAlpha	([Landroid/graphics/MeshSpecification$Attribute;I[Landroid/graphics/MeshSpecification$Varying;Ljava/lang/String;Ljava/lang/String;JI)J	unshadowed	internal
 android.graphics.MeshSpecification	nativeMakeWithCS	([Landroid/graphics/MeshSpecification$Attribute;I[Landroid/graphics/MeshSpecification$Varying;Ljava/lang/String;Ljava/lang/String;J)J	unshadowed	internal
-android.graphics.Movie	decodeByteArray	([BII)Landroid/graphics/Movie;	unshadowed	public
-android.graphics.Movie	duration	()I	unshadowed	public
-android.graphics.Movie	height	()I	unshadowed	public
-android.graphics.Movie	isOpaque	()Z	unshadowed	public
+android.graphics.Movie	decodeByteArray	([BII)Landroid/graphics/Movie;	shadowed-by dev.apksim.video.ShadowSimMovie	public
+android.graphics.Movie	duration	()I	shadowed-by dev.apksim.video.ShadowSimMovie	public
+android.graphics.Movie	height	()I	shadowed-by dev.apksim.video.ShadowSimMovie	public
+android.graphics.Movie	isOpaque	()Z	shadowed-by dev.apksim.video.ShadowSimMovie	public
 android.graphics.Movie	nDraw	(JFFJ)V	unshadowed	internal
 android.graphics.Movie	nativeDecodeAsset	(J)Landroid/graphics/Movie;	unshadowed	internal
 android.graphics.Movie	nativeDecodeStream	(Ljava/io/InputStream;)Landroid/graphics/Movie;	unshadowed	internal
-android.graphics.Movie	nativeDestructor	(J)V	unshadowed	internal
-android.graphics.Movie	setTime	(I)Z	unshadowed	public
-android.graphics.Movie	width	()I	unshadowed	public
+android.graphics.Movie	nativeDestructor	(J)V	shadowed-by dev.apksim.video.ShadowSimMovie	internal
+android.graphics.Movie	setTime	(I)Z	shadowed-by dev.apksim.video.ShadowSimMovie	public
+android.graphics.Movie	width	()I	shadowed-by dev.apksim.video.ShadowSimMovie	public
 android.graphics.NinePatch	isNinePatchChunk	([B)Z	shadowed-by org.robolectric.shadows.ShadowNinePatch	public
 android.graphics.NinePatch	nativeFinalize	(J)V	native-runtime	internal
 android.graphics.NinePatch	nativeGetTransparentRegion	(JJLandroid/graphics/Rect;)J	native-runtime	internal
@@ -3578,14 +3578,14 @@ android.os.Debug	getGpuPrivateMemoryKb	()J	unshadowed	public
 android.os.Debug	getGpuTotalUsageKb	()J	unshadowed	public
 android.os.Debug	getKernelCmaUsageKb	()J	unshadowed	public
 android.os.Debug	getMemInfo	([J)V	unshadowed	public
-android.os.Debug	getMemoryInfo	(ILandroid/os/Debug$MemoryInfo;)Z	unshadowed	public
-android.os.Debug	getMemoryInfo	(Landroid/os/Debug$MemoryInfo;)V	unshadowed	public
-android.os.Debug	getNativeHeapAllocatedSize	()J	shadowed-by org.robolectric.shadows.ShadowDebug	public
-android.os.Debug	getNativeHeapFreeSize	()J	unshadowed	public
-android.os.Debug	getNativeHeapSize	()J	unshadowed	public
-android.os.Debug	getPss	()J	unshadowed	public
-android.os.Debug	getPss	(I[J[J)J	unshadowed	public
-android.os.Debug	getRss	()J	unshadowed	public
+android.os.Debug	getMemoryInfo	(ILandroid/os/Debug$MemoryInfo;)Z	shadowed-by dev.apksim.ShadowSimDebug	public
+android.os.Debug	getMemoryInfo	(Landroid/os/Debug$MemoryInfo;)V	shadowed-by dev.apksim.ShadowSimDebug	public
+android.os.Debug	getNativeHeapAllocatedSize	()J	shadowed-by dev.apksim.ShadowSimDebug	public
+android.os.Debug	getNativeHeapFreeSize	()J	shadowed-by dev.apksim.ShadowSimDebug	public
+android.os.Debug	getNativeHeapSize	()J	shadowed-by dev.apksim.ShadowSimDebug	public
+android.os.Debug	getPss	()J	shadowed-by dev.apksim.ShadowSimDebug	public
+android.os.Debug	getPss	(I[J[J)J	shadowed-by dev.apksim.ShadowSimDebug	public
+android.os.Debug	getRss	()J	shadowed-by dev.apksim.ShadowSimDebug	public
 android.os.Debug	getRss	(I[J)J	unshadowed	public
 android.os.Debug	getUnreachableMemory	(IZ)Ljava/lang/String;	unshadowed	public
 android.os.Debug	getZramFreeKb	()J	unshadowed	public
@@ -3818,7 +3818,7 @@ android.os.Process	killProcessGroup	(II)Z	unshadowed	public
 android.os.Process	nativePidFdOpen	(II)I	unshadowed	internal
 android.os.Process	parseProcLine	([BII[I[Ljava/lang/String;[J[F)Z	unshadowed	public
 android.os.Process	readProcFile	(Ljava/lang/String;[I[Ljava/lang/String;[J[F)Z	unshadowed	public
-android.os.Process	readProcLines	(Ljava/lang/String;[Ljava/lang/String;[J)V	unshadowed	public
+android.os.Process	readProcLines	(Ljava/lang/String;[Ljava/lang/String;[J)V	shadowed-by dev.apksim.Exits$ShadowKillableProcess	public
 android.os.Process	removeAllProcessGroups	()V	unshadowed	public
 android.os.Process	sendSignal	(II)V	shadowed-by dev.apksim.Exits$ShadowKillableProcess	public
 android.os.Process	sendSignalQuiet	(II)V	unshadowed	public
@@ -3910,7 +3910,7 @@ android.os.incremental.IncrementalManager	nativeIsIncrementalPath	(Ljava/lang/St
 android.os.incremental.IncrementalManager	nativeIsV2Available	()Z	unshadowed	internal
 android.os.incremental.IncrementalManager	nativeUnsafeGetFileSignature	(Ljava/lang/String;)[B	unshadowed	internal
 android.os.storage.StorageManager	setQuotaProjectId	(Ljava/lang/String;J)Z	unshadowed	internal
-android.renderscript.RenderScript	_nInit	()V	unshadowed	internal
+android.renderscript.RenderScript	_nInit	()V	shadowed-by dev.apksim.ShadowSimRenderScript	internal
 android.renderscript.RenderScript	nContextDeinitToClient	(J)V	unshadowed	internal
 android.renderscript.RenderScript	nContextGetErrorMessage	(J)Ljava/lang/String;	unshadowed	internal
 android.renderscript.RenderScript	nContextGetUserMessage	(J[I)I	unshadowed	internal
@@ -3921,11 +3921,11 @@ android.renderscript.RenderScript	nDeviceDestroy	(J)V	unshadowed	internal
 android.renderscript.RenderScript	nDeviceSetConfig	(JII)V	unshadowed	internal
 android.renderscript.RenderScript	rsnAllocationAdapterCreate	(JJJ)J	unshadowed	internal
 android.renderscript.RenderScript	rsnAllocationAdapterOffset	(JJIIIIIIIII)V	unshadowed	internal
-android.renderscript.RenderScript	rsnAllocationCopyFromBitmap	(JJLandroid/graphics/Bitmap;)V	unshadowed	internal
-android.renderscript.RenderScript	rsnAllocationCopyToBitmap	(JJLandroid/graphics/Bitmap;)V	unshadowed	internal
-android.renderscript.RenderScript	rsnAllocationCreateBitmapBackedAllocation	(JJILandroid/graphics/Bitmap;I)J	shadowed-by org.robolectric.shadows.ShadowRenderScript	internal
-android.renderscript.RenderScript	rsnAllocationCreateFromBitmap	(JJILandroid/graphics/Bitmap;I)J	shadowed-by org.robolectric.shadows.ShadowRenderScript	internal
-android.renderscript.RenderScript	rsnAllocationCreateTyped	(JJIIJ)J	shadowed-by org.robolectric.shadows.ShadowRenderScript	internal
+android.renderscript.RenderScript	rsnAllocationCopyFromBitmap	(JJLandroid/graphics/Bitmap;)V	shadowed-by dev.apksim.ShadowSimRenderScript	internal
+android.renderscript.RenderScript	rsnAllocationCopyToBitmap	(JJLandroid/graphics/Bitmap;)V	shadowed-by dev.apksim.ShadowSimRenderScript	internal
+android.renderscript.RenderScript	rsnAllocationCreateBitmapBackedAllocation	(JJILandroid/graphics/Bitmap;I)J	shadowed-by dev.apksim.ShadowSimRenderScript	internal
+android.renderscript.RenderScript	rsnAllocationCreateFromBitmap	(JJILandroid/graphics/Bitmap;I)J	shadowed-by dev.apksim.ShadowSimRenderScript	internal
+android.renderscript.RenderScript	rsnAllocationCreateTyped	(JJIIJ)J	shadowed-by dev.apksim.ShadowSimRenderScript	internal
 android.renderscript.RenderScript	rsnAllocationCubeCreateFromBitmap	(JJILandroid/graphics/Bitmap;I)J	unshadowed	internal
 android.renderscript.RenderScript	rsnAllocationData1D	(JJIIILjava/lang/Object;IIIZ)V	unshadowed	internal
 android.renderscript.RenderScript	rsnAllocationData2D	(JJIIIIIIJIIII)V	unshadowed	internal
@@ -3972,7 +3972,7 @@ android.renderscript.RenderScript	rsnContextSetCacheDir	(JLjava/lang/String;)V	u
 android.renderscript.RenderScript	rsnContextSetPriority	(JI)V	unshadowed	internal
 android.renderscript.RenderScript	rsnContextSetSurface	(JIILandroid/view/Surface;)V	unshadowed	internal
 android.renderscript.RenderScript	rsnContextSetSurfaceTexture	(JIILandroid/graphics/SurfaceTexture;)V	unshadowed	internal
-android.renderscript.RenderScript	rsnElementCreate	(JJIZI)J	shadowed-by org.robolectric.shadows.ShadowRenderScript	internal
+android.renderscript.RenderScript	rsnElementCreate	(JJIZI)J	shadowed-by dev.apksim.ShadowSimRenderScript	internal
 android.renderscript.RenderScript	rsnElementCreate2	(J[J[Ljava/lang/String;[I)J	unshadowed	internal
 android.renderscript.RenderScript	rsnElementGetNativeData	(JJ[I)V	unshadowed	internal
 android.renderscript.RenderScript	rsnElementGetSubElements	(JJ[J[Ljava/lang/String;[I)V	unshadowed	internal
@@ -3992,7 +3992,7 @@ android.renderscript.RenderScript	rsnMeshGetIndexCount	(JJ)I	unshadowed	internal
 android.renderscript.RenderScript	rsnMeshGetIndices	(JJ[J[II)V	unshadowed	internal
 android.renderscript.RenderScript	rsnMeshGetVertexBufferCount	(JJ)I	unshadowed	internal
 android.renderscript.RenderScript	rsnMeshGetVertices	(JJ[JI)V	unshadowed	internal
-android.renderscript.RenderScript	rsnObjDestroy	(JJ)V	unshadowed	internal
+android.renderscript.RenderScript	rsnObjDestroy	(JJ)V	shadowed-by dev.apksim.ShadowSimRenderScript	internal
 android.renderscript.RenderScript	rsnProgramBindConstants	(JJIJ)V	unshadowed	internal
 android.renderscript.RenderScript	rsnProgramBindSampler	(JJIJ)V	unshadowed	internal
 android.renderscript.RenderScript	rsnProgramBindTexture	(JJIJ)V	unshadowed	internal
@@ -4004,7 +4004,7 @@ android.renderscript.RenderScript	rsnSamplerCreate	(JIIIIIF)J	unshadowed	interna
 android.renderscript.RenderScript	rsnScriptBindAllocation	(JJJI)V	unshadowed	internal
 android.renderscript.RenderScript	rsnScriptCCreate	(JLjava/lang/String;Ljava/lang/String;[BI)J	unshadowed	internal
 android.renderscript.RenderScript	rsnScriptFieldIDCreate	(JJI)J	unshadowed	internal
-android.renderscript.RenderScript	rsnScriptForEach	(JJI[JJ[B[I)V	unshadowed	internal
+android.renderscript.RenderScript	rsnScriptForEach	(JJI[JJ[B[I)V	shadowed-by dev.apksim.ShadowSimRenderScript	internal
 android.renderscript.RenderScript	rsnScriptGetVarD	(JJI)D	unshadowed	internal
 android.renderscript.RenderScript	rsnScriptGetVarF	(JJI)F	unshadowed	internal
 android.renderscript.RenderScript	rsnScriptGetVarI	(JJI)I	unshadowed	internal
@@ -4021,7 +4021,7 @@ android.renderscript.RenderScript	rsnScriptIntrinsicBLAS_Complex	(JJIIIIIIIIIFFJ
 android.renderscript.RenderScript	rsnScriptIntrinsicBLAS_Double	(JJIIIIIIIIIDJJDJIIII)V	unshadowed	internal
 android.renderscript.RenderScript	rsnScriptIntrinsicBLAS_Single	(JJIIIIIIIIIFJJFJIIII)V	unshadowed	internal
 android.renderscript.RenderScript	rsnScriptIntrinsicBLAS_Z	(JJIIIIIIIIIDDJJDDJIIII)V	unshadowed	internal
-android.renderscript.RenderScript	rsnScriptIntrinsicCreate	(JIJ)J	shadowed-by org.robolectric.shadows.ShadowRenderScript	internal
+android.renderscript.RenderScript	rsnScriptIntrinsicCreate	(JIJ)J	shadowed-by dev.apksim.ShadowSimRenderScript	internal
 android.renderscript.RenderScript	rsnScriptInvoke	(JJI)V	unshadowed	internal
 android.renderscript.RenderScript	rsnScriptInvokeIDCreate	(JJI)J	unshadowed	internal
 android.renderscript.RenderScript	rsnScriptInvokeV	(JJI[B)V	unshadowed	internal
@@ -4029,14 +4029,14 @@ android.renderscript.RenderScript	rsnScriptKernelIDCreate	(JJII)J	unshadowed	int
 android.renderscript.RenderScript	rsnScriptReduce	(JJI[JJ[I)V	unshadowed	internal
 android.renderscript.RenderScript	rsnScriptSetTimeZone	(JJ[B)V	unshadowed	internal
 android.renderscript.RenderScript	rsnScriptSetVarD	(JJID)V	unshadowed	internal
-android.renderscript.RenderScript	rsnScriptSetVarF	(JJIF)V	unshadowed	internal
+android.renderscript.RenderScript	rsnScriptSetVarF	(JJIF)V	shadowed-by dev.apksim.ShadowSimRenderScript	internal
 android.renderscript.RenderScript	rsnScriptSetVarI	(JJII)V	unshadowed	internal
 android.renderscript.RenderScript	rsnScriptSetVarJ	(JJIJ)V	unshadowed	internal
-android.renderscript.RenderScript	rsnScriptSetVarObj	(JJIJ)V	unshadowed	internal
+android.renderscript.RenderScript	rsnScriptSetVarObj	(JJIJ)V	shadowed-by dev.apksim.ShadowSimRenderScript	internal
 android.renderscript.RenderScript	rsnScriptSetVarV	(JJI[B)V	unshadowed	internal
 android.renderscript.RenderScript	rsnScriptSetVarVE	(JJI[BJ[I)V	unshadowed	internal
-android.renderscript.RenderScript	rsnSystemGetPointerSize	()I	unshadowed	internal
-android.renderscript.RenderScript	rsnTypeCreate	(JJIIIZZI)J	shadowed-by org.robolectric.shadows.ShadowRenderScript	internal
+android.renderscript.RenderScript	rsnSystemGetPointerSize	()I	shadowed-by dev.apksim.ShadowSimRenderScript	internal
+android.renderscript.RenderScript	rsnTypeCreate	(JJIIIZZI)J	shadowed-by dev.apksim.ShadowSimRenderScript	internal
 android.renderscript.RenderScript	rsnTypeGetNativeData	(JJ[J)V	unshadowed	internal
 android.security.Scrypt	nativeScrypt	([B[BIIII)[B	unshadowed	internal
 android.service.dataloader.DataLoaderService	nativeCreateDataLoader	(ILandroid/content/pm/FileSystemControlParcel;Landroid/content/pm/DataLoaderParamsParcel;Landroid/content/pm/IDataLoaderStatusListener;)Z	unshadowed	internal

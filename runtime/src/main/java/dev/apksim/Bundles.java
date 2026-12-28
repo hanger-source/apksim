@@ -781,22 +781,7 @@ public final class Bundles {
       try {
         rasterizer.setSurface(surface);
         rasterizer.setContentRoot(node);
-        rasterizer.createRenderRequest().syncAndDraw();
-        try (android.media.Image image = reader.acquireNextImage()) {
-          android.media.Image.Plane plane = image.getPlanes()[0];
-          java.nio.ByteBuffer pixels = plane.getBuffer();
-          if (plane.getRowStride() == w * 4) {
-            into.copyPixelsFromBuffer(pixels);
-          } else {
-            java.nio.ByteBuffer packed = java.nio.ByteBuffer.allocate(w * h * 4);
-            for (int y = 0; y < h; y++) {
-              pixels.limit(y * plane.getRowStride() + w * 4).position(y * plane.getRowStride());
-              packed.put(pixels);
-            }
-            packed.flip();
-            into.copyPixelsFromBuffer(packed);
-          }
-        }
+        dev.apksim.video.ShadowSimHardwareRenderer.drawInto(rasterizer, reader, into);
       } finally {
         rasterizer.setContentRoot(null);
         rasterizer.setSurface(null);

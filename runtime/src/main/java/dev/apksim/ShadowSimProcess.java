@@ -2,6 +2,8 @@ package dev.apksim;
 
 import android.os.Process;
 import android.os.SystemClock;
+import java.io.IOException;
+import java.nio.file.Path;
 import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
 import org.robolectric.shadows.ShadowProcess;
@@ -57,6 +59,19 @@ public class ShadowSimProcess extends ShadowProcess {
   @Implementation
   protected static int getThreadPriority(int tid) {
     return ShadowProcess.getThreadPriority(tid == 0 ? myTid() : tid);
+  }
+
+  /** Read the first numeric column from the device files, including Uid, PPid and Tgid for this process. */
+  @Implementation
+  protected static void readProcLines(String file, String[] fields, long[] values) {
+    if (values.length < fields.length) throw new IllegalArgumentException("Output array is too small");
+    if (!file.equals("/proc/meminfo") && !file.equals("/proc/self/status")
+        && !file.equals("/proc/" + Process.myPid() + "/status")) return;
+    try {
+      DevicePaths.readProcLines(Path.of(file), fields, values);
+    } catch (IOException e) {
+      // The framework initializes missing fields to its own sentinel (e.g. -1 for a pid lookup).
+    }
   }
 
   /**

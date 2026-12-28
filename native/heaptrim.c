@@ -233,14 +233,33 @@ JNIEXPORT void JNICALL Java_dev_apksim_HeapTrim_nativeReleaseRefBase(JNIEnv *env
   if (fn) fn((const void *)(uintptr_t)ptr, NULL);
 }
 
-JNIEXPORT jlong JNICALL Java_dev_apksim_HeapTrim_nativePhysFootprint(JNIEnv *env, jclass cls) {
+JNIEXPORT jlong JNICALL Java_dev_apksim_HeapTrim_nativePhysicalBytes(JNIEnv *env, jclass cls, jboolean resident) {
 #ifdef __APPLE__
   struct rusage_info_v0 ri;
   if (proc_pid_rusage(getpid(), RUSAGE_INFO_V0, (rusage_info_t *)&ri) == 0) {
-    return (jlong)ri.ri_phys_footprint;
+    return (jlong)(resident ? ri.ri_resident_size : ri.ri_phys_footprint);
   }
 #endif
   return -1;
+}
+
+// The process allocator, in bytes. Android's Debug.getNativeHeap* includes large allocations that
+// malloc maps directly. The JVM's managed heap is a separate mapping.
+JNIEXPORT jlongArray JNICALL Java_dev_apksim_HeapTrim_nativeHeap(JNIEnv *env, jclass cls) {
+#ifdef __APPLE__
+  malloc_statistics_t stats;
+  malloc_zone_statistics(NULL, &stats);
+  jlong used = stats.size_in_use;
+  jlong free_bytes = stats.size_allocated > stats.size_in_use ? stats.size_allocated - stats.size_in_use : 0;
+#else
+  struct mallinfo2 stats = mallinfo2();
+  jlong used = stats.uordblks + stats.hblkhd;
+  jlong free_bytes = stats.fordblks;
+#endif
+  jlong bytes[] = {used, free_bytes};
+  jlongArray result = (*env)->NewLongArray(env, 2);
+  if (result) (*env)->SetLongArrayRegion(env, result, 0, 2, bytes);
+  return result;
 }
 
 JNIEXPORT jint JNICALL Java_dev_apksim_HeapTrim_nativeSysctlInt(JNIEnv *env, jclass cls, jstring jname) {

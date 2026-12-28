@@ -80,8 +80,7 @@ public class ShadowSimHardwareRenderer extends ShadowNativeHardwareRenderer {
     if (image == null) return result;
     try {
       int w = image.getWidth(), h = image.getHeight();
-      Image.Plane plane = image.getPlanes()[0];
-      ByteBuffer pixels = packed(plane.getBuffer(), plane.getRowStride(), w * 4, h);
+      ByteBuffer pixels = packed(image);
       if (t.keeps()) {
         Bitmap picture = pictures.spare(w, h);
         picture.copyPixelsFromBuffer(pixels);
@@ -95,11 +94,25 @@ public class ShadowSimHardwareRenderer extends ShadowNativeHardwareRenderer {
     return result;
   }
 
-  private static ByteBuffer packed(ByteBuffer rows, int stride, int bytes, int h) {
+  /** Draw into an apksim raster reader and consume that frame, including any padding between RGBA rows. */
+  public static void drawInto(HardwareRenderer renderer, ImageReader reader, Bitmap into) {
+    int status = renderer.createRenderRequest().setWaitForPresent(true).syncAndDraw();
+    try (Image image = reader.acquireNextImage()) {
+      if ((status & NOT_DRAWN) != 0 || image == null) {
+        throw new IllegalStateException("HWUI did not draw a frame (status " + status + ")");
+      }
+      into.copyPixelsFromBuffer(packed(image));
+    }
+  }
+
+  private static ByteBuffer packed(Image image) {
+    Image.Plane plane = image.getPlanes()[0];
+    ByteBuffer rows = plane.getBuffer();
+    int stride = plane.getRowStride(), bytes = image.getWidth() * 4, h = image.getHeight();
     if (stride == bytes) return rows;
     ByteBuffer out = ByteBuffer.allocate(bytes * h);
-    for (int y = 0; y < h; y++) out.put(rows.duplicate().position(y * stride).limit(y * stride + bytes));
-    return out.flip();
+    for (int y = 0; y < h; y++) out.put(y * bytes, rows, y * stride, bytes);
+    return out;
   }
 
   @Implementation

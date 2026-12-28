@@ -22,6 +22,22 @@ public final class DevicePaths {
 
   private DevicePaths() {}
 
+  /** First numeric column of named /proc fields. Leave the caller's value alone for a missing field. */
+  static void readProcLines(Path file, String[] fields, long[] values) throws java.io.IOException {
+    try (var reader = Files.newBufferedReader(file)) {
+      for (String line; (line = reader.readLine()) != null; ) {
+        for (int i = 0; i < fields.length; i++) {
+          if (!line.startsWith(fields[i])) continue;
+          int start = fields[i].length();
+          while (start < line.length() && Character.isWhitespace(line.charAt(start))) start++;
+          int end = start;
+          while (end < line.length() && Character.isDigit(line.charAt(end))) end++;
+          if (end > start) values[i] = Long.parseLong(line, start, end, 10);
+        }
+      }
+    }
+  }
+
   private static native boolean nativePreloaded();
 
   private static native boolean nativeMap(String folder, String skeleton);

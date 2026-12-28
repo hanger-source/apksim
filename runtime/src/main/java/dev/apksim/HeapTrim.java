@@ -249,7 +249,15 @@ public final class HeapTrim {
 
   private static native void nativeReleaseRefBase(long ptr);
 
-  private static native long nativePhysFootprint();
+  private static native long nativePhysicalBytes(boolean resident);
+
+  private static native long[] nativeHeap();
+
+  /** Allocated and free bytes in the process's malloc arenas, including large mapped allocations. */
+  static long[] mallocBytes() {
+    if (!ensureLibLoaded()) throw new IllegalStateException("Cannot read the native allocator without libheaptrim");
+    return nativeHeap();
+  }
 
   private static native int nativeSysctlInt(String name);
 
@@ -265,7 +273,11 @@ public final class HeapTrim {
   }
 
   static long physFootprint() {
-    return ensureLibLoaded() ? nativePhysFootprint() : -1;
+    return ensureLibLoaded() ? nativePhysicalBytes(false) : -1;
+  }
+
+  static long residentBytes() {
+    return ensureLibLoaded() ? nativePhysicalBytes(true) : -1;
   }
 
   static int sysctlInt(String name) {

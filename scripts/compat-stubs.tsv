@@ -19,12 +19,6 @@ android.graphics.Camera	save()V
 android.graphics.Camera	setLocation(FFF)V
 android.graphics.Camera	translate(FFF)V
 android.graphics.HardwareRenderer	setupPersistentGraphicsCache(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V
-android.graphics.Movie	decodeByteArray([BII)Landroid/graphics/Movie;
-android.graphics.Movie	duration()I
-android.graphics.Movie	height()I
-android.graphics.Movie	isOpaque()Z
-android.graphics.Movie	setTime(I)Z
-android.graphics.Movie	width()I
 android.graphics.pdf.PdfDocumentProxy	addPageAnnotation(ILandroid/graphics/pdf/component/PdfAnnotation;)I
 android.graphics.pdf.PdfDocumentProxy	addPageObject(ILandroid/graphics/pdf/component/PdfPageObject;)I
 android.graphics.pdf.PdfDocumentProxy	clickOnPage(III)Ljava/util/List;
@@ -988,13 +982,6 @@ android.os.Debug	getGpuPrivateMemoryKb()J
 android.os.Debug	getGpuTotalUsageKb()J
 android.os.Debug	getKernelCmaUsageKb()J
 android.os.Debug	getMemInfo([J)V
-android.os.Debug	getMemoryInfo(ILandroid/os/Debug$MemoryInfo;)Z
-android.os.Debug	getMemoryInfo(Landroid/os/Debug$MemoryInfo;)V
-android.os.Debug	getNativeHeapFreeSize()J
-android.os.Debug	getNativeHeapSize()J
-android.os.Debug	getPss()J
-android.os.Debug	getPss(I[J[J)J
-android.os.Debug	getRss()J
 android.os.Debug	getRss(I[J)J
 android.os.Debug	getUnreachableMemory(IZ)Ljava/lang/String;
 android.os.Debug	getZramFreeKb()J
@@ -1103,7 +1090,6 @@ android.os.Process	isProcessFrozen(II)Z
 android.os.Process	killProcessGroup(II)Z
 android.os.Process	parseProcLine([BII[I[Ljava/lang/String;[J[F)Z
 android.os.Process	readProcFile(Ljava/lang/String;[I[Ljava/lang/String;[J[F)Z
-android.os.Process	readProcLines(Ljava/lang/String;[Ljava/lang/String;[J)V
 android.os.Process	removeAllProcessGroups()V
 android.os.Process	sendSignalQuiet(II)V
 android.os.Process	sendSignalToProcessGroup(III)Z

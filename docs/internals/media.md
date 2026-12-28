@@ -3,6 +3,20 @@
 Agent reference notes, moved out of AGENTS.md so they are read only when needed. A section another doc or a
 code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's index says which.
 
+## Bitmap effects and animations
+
+`ShadowSimRenderScript` implements bitmap allocations and `ScriptIntrinsicBlur` in the Android context that
+owns them. An input copy survives changes to the caller's bitmap. The blur script reuses an HWUI renderer and
+reader until the size changes or the script is destroyed. A clipped launch writes only its rectangle. As for a
+window capture, `ShadowSimHardwareRenderer.drawInto` packs RGBA rows according to the image stride. This is
+the bitmap blur path, with HWUI's approximation of the blur kernel. Other intrinsics and general RS kernels
+are unsupported.
+
+`ShadowSimMovie` implements the legacy `android.graphics.Movie` GIF player. ImageIO decodes frames on demand,
+including after the app closes the source asset. A seek back replays frame disposal from the beginning.
+It holds the canvas and, for restore-to-previous, the affected rectangle. Modern animated drawables still use
+the framework's native decoder.
+
 ## Video
 WebRTC (libwebrtc in the APK) works end to end: `bionic_net.c` translates sockets and emulates the netlink
 interface dump; `HostNetworks` shows the host's interfaces to ConnectivityManager (libwebrtc ignores unnamed ones);

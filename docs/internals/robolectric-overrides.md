@@ -4,6 +4,13 @@ Agent reference notes, moved out of AGENTS.md so they are read only when needed.
 code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's index says which.
 
 ## Code notes
+- `Debug` and `ActivityManager.getProcessMemoryInfo` share one process sample. `Footprint` reads Linux's
+  `smaps_rollup` for PSS and `status` for a cheap RSS reading. Darwin reports resident bytes and private physical
+  footprint, an approximation for PSS. `libheaptrim` reads the host malloc allocator. The split between the managed
+  heap, native heap and other mappings is an estimate bounded by the process total. Another instance's pid yields
+  no information. `Process.readProcLines` reads the same device status and memory files as the app.
+- `ShadowSimSelectionToolbar` asks for a remote selection toolbar only when its binder exists. Otherwise the
+  framework's own floating toolbar handles text selection inside the activity.
 - `RemoteBinders` (binder calls across apps, docs/multi-app.md phase 4) reads and fills Robolectric's Parcel by
   reflection on private names of `ShadowParcel`: `NATIVE_BYTE_BUFFER_REGISTRY`, `ByteBuffer.data`, `dataSize` and
   `writeItem`, and `FakeEncodedItem(int, Object)` with its `sizeBytes` and `value`. Re-check them at every Robolectric
