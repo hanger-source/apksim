@@ -2,6 +2,9 @@
 // Linux. The CPU is the same, so code runs natively; what needs translating is the loader, the C library (bionic.c
 // on macOS, linux/bionic_linux.c on Linux), the thread pointer on arm64 and, on macOS, the variadic ABI.
 #include "elfloader.h"
+#if defined(__APPLE__) && defined(__aarch64__)
+#include "darwin_arm64.h"
+#endif
 
 #include <dlfcn.h>
 #include <errno.h>
@@ -26,6 +29,7 @@
 
 #define PT_LOAD 1
 #define PT_DYNAMIC 2
+#define PT_NOTE 4
 #define PT_TLS 7
 #define PT_GNU_RELRO 0x6474e552
 // Error messages name the APK entry a library came from, so it is clear which dependency brought it.
@@ -1300,14 +1304,37 @@ static Module *load_in(uint64_t space, const char *path, char *err, size_t errle
       if (code) raw_count(code, to - from, &calls, &reads, &cache_types);
     }
   }
-  if (calls) {
+  int redirects = 0;
+  int per_thread = calls > 0;
+#ifdef __APPLE__
+  const DarwinArm64Image *image = NULL;
+  for (int i = 0; i < phnum && !image; i++) {
+    const Phdr *p = &ph[i];
+    if (p->type == PT_NOTE && p->offset <= (uint64_t)st.st_size && p->filesz <= st.st_size - p->offset)
+      image = darwin_arm64_image(base_name, file + p->offset, p->filesz);
+  }
+  int dart = image && image->kind == DART_X18;
+  const X18Range *ranges = image ? image->ranges : NULL;
+  for (const X18Range *r = ranges; r && r->end; r++) {
+    const uint8_t *body = in_file(file, st.st_size, ph, phnum, r->begin, r->end);
+    if (!body) {
+      close(fd);
+      munmap(file, st.st_size);
+      snprintf(err, errlen, APK_ENTRY " lacks the expected arm64 code at 0x%x", base_name, r->begin);
+      goto done;
+    }
+    redirects += redirect_x18((uint32_t *)body, (r->end - r->begin)/4, NULL, dart);
+  }
+  per_thread |= redirects != 0;
+#endif
+  if (per_thread) {
     if (!raw_ready()) {
       close(fd);
       munmap(file, st.st_size);
       snprintf(err, errlen, APK_ENTRY " needs per-thread storage but this system has no slot for it", base_name);
       goto done;
     }
-    total += (raw_thunks_size(calls, reads) + page - 1) & ~(page - 1);
+    total += (raw_thunks_size(calls, reads + redirects) + page - 1) & ~(page - 1);
   }
 #endif
   uintptr_t base = arena_next;
@@ -1384,7 +1411,7 @@ static Module *load_in(uint64_t space, const char *path, char *err, size_t errle
 #endif
 #ifdef __aarch64__
   m->tp = base + total;  // after any moved data, before relocations (TLSDESC)
-  m->raw = calls > 0;
+  m->raw = per_thread;
   if (map_tp_page(m, page)) {
     munmap(file, st.st_size);
     free_module(m);
@@ -1573,6 +1600,17 @@ static Module *load_in(uint64_t space, const char *path, char *err, size_t errle
     for (int i = 0; !failed && next_code(file, st.st_size, ph, phnum, &i, &from, &to);) {
       if (in_file(file, st.st_size, ph, phnum, from, to)) failed = raw_patch((uint8_t *)(base + from), to - from, &thunks);
     }
+#ifdef __APPLE__
+    if (!failed && redirects) {
+      int emitted = 0;
+      for (const X18Range *r = ranges; r->end; r++) {
+        int n = redirect_x18((uint32_t *)(base + r->begin), (r->end - r->begin)/4, &thunks, dart);
+        if (n < 0) { failed = 1; break; }
+        emitted += n;
+      }
+      failed |= emitted != redirects;
+    }
+#endif
     __builtin___clear_cache((char *)(base + thunks_at), (char *)(base + total));
     if (failed || mprotect((void *)(base + thunks_at), total - thunks_at, PROT_READ | PROT_EXEC)) {
       snprintf(err, errlen, APK_ENTRY " makes its own system calls (svc), as Go code does, which cannot be redirected: %s", base_name,

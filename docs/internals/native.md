@@ -761,6 +761,27 @@ On macOS, setting `APKSIM_ZSTD_PREFIX` to a zstd installation when running
 bound, error check and level limits from libzstd.so. Older Android compressors can clobber
 Darwin's reserved x18. Stateful contexts stay with the app's library.
 
+### Android arm64 registers on Apple Silicon
+
+`native/darwin_arm64.h` pairs a library name with its GNU build ID, read from
+the ELF PT_NOTE segments. The host loader consults the table only on Apple
+Silicon. Each entry describes an engine or the executable ranges using x18.
+Both thunk sizing and emission use the same ranges. An unlisted build keeps
+its usual loading path. Neither the APK nor the extracted file is modified.
+
+Check a new build with `llvm-readelf -lnS` for identity and section boundaries
+and `llvm-objdump -d` for GPR x18 and w18 uses. Check the addresses against
+`redirect_x18` before enabling a range. A whole .text is suitable only when
+it contains instructions throughout. For mixed code and data, review the
+function bounds with `llvm-dwarfdump --eh-frame` and include the definition,
+updates and uses of each live register. Data can decode as valid instructions.
+
+The default table is empty. A downstream build can define
+`APKSIM_DARWIN_IMAGES` as a quoted include path. The file supplies
+`DarwinArm64Image` initializers with reviewed ranges for each build.
+For example, a single code range uses `X18_TEXT(start, size)`.
+Use `DART_X18` for a Dart snapshot and `NATIVE_X18` for ordinary native code.
+
 For JNI GetFieldID on java.io.FileDescriptor, Android’s `descriptor:I` maps to the
 Unix JDK’s `fd:I`. The macOS CPU set shims support allocation and release.
 Thread affinity remains under host control.
