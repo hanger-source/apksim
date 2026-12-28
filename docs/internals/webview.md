@@ -20,6 +20,12 @@ node has the Android viewport size independent of the tiny Stage, so a tall phon
 Glass's virtual screen. Only one frame can be waiting for Android. `LinuxWebView` hands it to the Android
 canvas, forwards input and dispatches client callbacks. The normal frame encoder captures the composed display.
 
+`LinuxWebView` converts pointer wheel notches with Android's scroll factors. A drag starts at touch slop
+and keeps its initial hit point. Both go to `FxPage` as JavaFX scroll events in view pixels so WebKit
+can select nested scrollers, honor wheel handlers and apply the page zoom. Scrolling the window alone
+left lists inside a fixed document stationary. A headless page at 1.125 zoom with hidden body overflow
+scrolled its list in both directions while the document stayed at zero. A drag has no inertial fling.
+
 Android can supply extra headers to `loadUrl`. The Linux build produces `work/javafx-web.jar` for
 `--patch-module` alongside `apksim.jar`, using the same JavaFX modules as the launcher. AndroidNavigation
 adds these fields only to the initial matching GET of that view, before WebKit selects an HTTP loader.

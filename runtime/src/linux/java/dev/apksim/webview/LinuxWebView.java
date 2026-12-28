@@ -5,6 +5,7 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.os.Handler;
 import android.os.Looper;
+import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
@@ -300,6 +301,15 @@ final class LinuxWebView {
     visible = now;
   }
 
+  public boolean onGenericMotionEvent(MotionEvent e) {
+    if (page == null || e.getActionMasked() != MotionEvent.ACTION_SCROLL ||
+        !e.isFromSource(InputDevice.SOURCE_CLASS_POINTER)) return view.super_onGenericMotionEvent(e);
+    page.scroll(e.getX(), e.getY(),
+        -e.getAxisValue(MotionEvent.AXIS_HSCROLL) * view.getHorizontalScrollFactor(),
+        e.getAxisValue(MotionEvent.AXIS_VSCROLL) * view.getVerticalScrollFactor(), false);
+    return true;
+  }
+
   public boolean onTouchEvent(MotionEvent e) {
     if (page == null) return true;
     float x = e.getX(), y = e.getY();
@@ -313,9 +323,11 @@ final class LinuxWebView {
         dragging = true;
         web.requestDisallowInterceptTouchEvent(true);
       }
-      if (dragging) page.scroll(lastX - x, lastY - y);
-      lastX = x;
-      lastY = y;
+      if (dragging) {
+        page.scroll(downX, downY, x - lastX, y - lastY, true);
+        lastX = x;
+        lastY = y;
+      }
     } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
       if (action == MotionEvent.ACTION_UP && !dragging) { web.requestFocus(); page.tap(x, y); }
       dragging = false;

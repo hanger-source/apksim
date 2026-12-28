@@ -21,6 +21,7 @@ import javafx.scene.input.KeyEvent;
 import javafx.scene.input.MouseButton;
 import javafx.scene.input.MouseEvent;
 import javafx.scene.input.PickResult;
+import javafx.scene.input.ScrollEvent;
 import javafx.scene.web.AndroidNavigation;
 import javafx.scene.web.WebEngine;
 import javafx.scene.web.WebView;
@@ -362,8 +363,13 @@ final class FxPage implements Runnable {
     });
   }
 
-  void scroll(float dx, float dy) {
-    submit(() -> engine.executeScript("window.scrollBy(" + dx / density + "," + dy / density + ")"));
+  void scroll(float x, float y, float dx, float dy, boolean direct) {
+    // The WebView is sized in Android pixels. WebKit handles zoom, hit testing and
+    // scroll chaining through nested overflow containers at the event location.
+    submit(() -> view.fireEvent(new ScrollEvent(ScrollEvent.SCROLL, x, y, x, y,
+        false, false, false, false, direct, false, dx, dy, dx, dy,
+        ScrollEvent.HorizontalTextScrollUnits.NONE, 0, ScrollEvent.VerticalTextScrollUnits.NONE, 0,
+        direct ? 1 : 0, new PickResult(view, x, y))));
   }
 
   void type(String text) {
