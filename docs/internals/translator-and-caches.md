@@ -665,6 +665,10 @@ but `dalvik.system.DexFile`'s natives, where ART opens the files and defines a c
   `findLibrary` (its library path, then its archive's `!/lib/ABI/`) and fails as ART does when it is not there; it does
   not fall back to the app's. `System.load(path)` loads the file at the path. The caller's loader comes from
   `StackWalker`, looked for only once the app has made a loader. native.md "Libraries of a loader the app made".
+- **The boot loader** (`SystemLoader.BOOT`) is the system loader's parent. APK code can call
+  `Object.class.getClassLoader().loadClass(name)` to look up platform classes, including the Android framework.
+  `AppLoader.of` supplies this loader for classes the JVM bootstraps. Primitive types and void still answer null.
+  Its class lookup shares `DexLoading.platformClass` with delegate-last loading and excludes APK classes.
 - **`ClassLoader.getSystemClassLoader()`** in the APK's code is `SystemLoader`'s (the translator rewrites the call): a
   loader that has the platform's classes and none of the app's, as a device's. Byte Buddy and Mockito are left the
   JVM's: they look for their agent's classes there. A loader with it as parent is kept apart from the app.

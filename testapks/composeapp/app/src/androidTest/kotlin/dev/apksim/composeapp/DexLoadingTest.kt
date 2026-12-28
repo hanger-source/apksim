@@ -717,6 +717,17 @@ class DexLoadingTest {
   // ---- What a loader sees through its parent
 
   @Test
+  fun bootClassesHaveALoaderThatCanFindTheFramework() {
+    val boot = Any::class.java.classLoader!!
+    assertSame(boot, String::class.java.classLoader)
+    assertSame(boot, ByteArray::class.java.classLoader)
+    assertSame(boot, ClassLoader.getSystemClassLoader().parent)
+    assertNull(Int::class.javaPrimitiveType!!.classLoader)
+    assertSame(android.util.Base64::class.java, boot.loadClass("android.util.Base64"))
+    assertThrows(ClassNotFoundException::class.java) { boot.loadClass(MainActivity::class.java.name) }
+  }
+
+  @Test
   fun theSystemLoaderHasNothingOfTheApp() {
     val system = ClassLoader.getSystemClassLoader()
     assertSame(system, ClassLoader.getSystemClassLoader())
