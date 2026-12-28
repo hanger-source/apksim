@@ -22,7 +22,7 @@ def require_host_arch(library, arch):
         raise ValueError(f"{library.name} targets {actual}. Supply {arch} libraries for this target.")
 
 
-def add_runtime(archive, components, jars, arch, *, arm64_bridge=None, openjfx=None, file_filter=None):
+def add_runtime(archive, components, jars, arch, *, arm64_bridge=None, openjfx=None, d3d12=None, file_filter=None):
     """Write the engine to a standalone or embedded distribution. No guest data is copied."""
     if arm64_bridge is not None:
         if arch != "x86_64":
@@ -80,6 +80,13 @@ def add_runtime(archive, components, jars, arch, *, arm64_bridge=None, openjfx=N
         add(arm64_bridge, "arm64")
         for name in ("libicui18n.so", "libicuuc.so"):
             add(components / "icu" / name, f"arm64/system/lib64/arm64/{name}")
+    if d3d12 is not None:
+        # The driver runs in the host process, independently of the APK ABI.
+        (gallium,) = d3d12.glob("libgallium-*.so")
+        for name in ("libEGL_mesa.so.0", "libGLX_mesa.so.0", "libgbm.so.1", gallium.name,
+                     "dri/d3d12_dri.so", "gbm/dri_gbm.so"):
+            require_host_arch(d3d12 / name, arch)
+        add(d3d12, "engine/work/runtime/graphics/d3d12")
 
 
 if __name__ == "__main__":
@@ -87,6 +94,7 @@ if __name__ == "__main__":
     parser.add_argument("--arch", choices=("x86_64", "arm64"), required=True)
     parser.add_argument("--arm64-bridge", type=Path, metavar="DIR", help="complete bridge component for this Linux target")
     parser.add_argument("--openjfx", type=Path, help="include the matching Linux WebView modules")
+    parser.add_argument("--d3d12", type=Path, metavar="DIR", help="Mesa D3D12 component for this Linux target")
     parser.add_argument("--components", type=Path, default=ROOT / "work/linux-guest")
     parser.add_argument("--jars", type=Path, default=ROOT / "work")
     args = parser.parse_args()
@@ -95,6 +103,6 @@ if __name__ == "__main__":
     try:
         with tarfile.open(fileobj=sys.stdout.buffer, mode="w|", dereference=True) as archive:
             add_runtime(archive, args.components, args.jars, args.arch,
-                        arm64_bridge=args.arm64_bridge, openjfx=args.openjfx)
+                        arm64_bridge=args.arm64_bridge, openjfx=args.openjfx, d3d12=args.d3d12)
     except (FileNotFoundError, KeyError, ValueError) as exc:
         parser.error(str(exc))

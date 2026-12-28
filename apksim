@@ -1753,6 +1753,14 @@ elif [[ -n "$PRELOAD" ]]; then
   for P in "${PRE_PARTS[@]+"${PRE_PARTS[@]}"}"; do [[ -n "$P" && "$P" != */libdevicepaths.so ]] && OLD_PRELOAD="${OLD_PRELOAD:+$OLD_PRELOAD:}$P"; done
   ENVP=(/usr/bin/env "LD_PRELOAD=$PRELOAD${OLD_PRELOAD:+:$OLD_PRELOAD}")
 fi
+# Select the whole Mesa vendor stack together. The bridge may already need
+# a library path of its own. Keep both local to this JVM, including headless EGL.
+if [[ "$OS" == Linux && "${GALLIUM_DRIVER:-}" == d3d12 && -d "$ROOT/work/runtime/graphics/d3d12" ]]; then
+  D3D12_DIR="$ROOT/work/runtime/graphics/d3d12"
+  [[ ${#ENVP[@]} -eq 0 ]] && ENVP=(/usr/bin/env)
+  ENVP+=("LD_LIBRARY_PATH=$D3D12_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+         "LIBGL_DRIVERS_PATH=$D3D12_DIR/dri" "GBM_BACKENDS_PATH=$D3D12_DIR/gbm")
+fi
 # Issue 743: the environment variables the beam agent's owner set for every beamed app (`apksim beam config env`), as
 # one value (NAME=VALUE pairs separated by U+001F, checked by the agent): added to the JVM's command only, so none is
 # ever a variable of this shell (a SERVE or SHELLOPTS there would change what this script does before the sandbox).

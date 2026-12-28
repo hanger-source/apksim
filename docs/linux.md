@@ -32,11 +32,41 @@ Optional build inputs
 - `--components DIR` selects the component directory (default `work/linux-guest`).
   `--jars DIR` selects the Java build output (default `work`).
 - `--openjfx DIR` includes the target CPU's JavaFX modules and the WebView adapter.
+- `--d3d12 DIR` packages a Mesa vendor stack for Linux hosts with a DXG device.
+  It is independent of the window backend and Android ABI.
 - `--arm64-bridge DIR` includes a complete translation component for ARM64 APKs
   on x86_64 Linux. The component supplies the host libraries, matching proxies and
   guest `system/` tree. Package the JNI entry library and translator from one build.
   Build them against a glibc baseline supported by the target. The same CPU can run
   distributions with different glibc versions.
+
+### Mesa D3D12 on WSL2
+
+Mesa 26.2.4 can deadlock when a D3D12 allocation reclaims a buffer while holding
+the slab manager mutex. [Mesa 26.2.6](https://docs.mesa3d.org/relnotes/26.2.6.html)
+moved reclamation outside that lock. Build from the upstream `mesa-26.2.8` tag
+(`36cc09f44f7b267b27c399e039265c21bc98e691`) for the target CPU on Ubuntu 26.04.
+The input source directory must contain the release's `VERSION` and `meson.build`.
+
+```sh
+sudo apt-get install build-essential pkg-config meson ninja-build python3-mako python3-yaml \
+  python3-packaging python3-ply directx-headers-dev bison flex libglvnd-dev \
+  libx11-xcb-dev libxcb-dri2-0-dev libxcb-dri3-dev libxcb-present-dev libxcb-randr0-dev \
+  libxcb-glx0-dev libxcb-xfixes0-dev libxcb-sync-dev libxcb-shm0-dev libxshmfence-dev \
+  libxdamage-dev libxext-dev libxxf86vm-dev libxrandr-dev libdrm-dev libudev-dev \
+  libwayland-dev libwayland-egl-backend-dev wayland-protocols \
+  libzstd-dev libelf-dev libexpat1-dev zlib1g-dev mesa-libgallium
+bash scripts/build-mesa-d3d12.sh "$MESA_SRC" "$BUILD_DIR" "$D3D12_DIR"
+```
+
+Use a new output directory, and pass it to `scripts/package-linux.py --d3d12`.
+The builder needs no GPU. Set `GALLIUM_DRIVER=d3d12` for an installed engine
+on a host with a working `/dev/dxg` and WSL GPU libraries. apksim then supplies
+the packaged EGL, GLX, GBM and Gallium libraries to the JVM. Other processes
+and drivers keep their own library paths. The system provides GLVND and the
+Mesa vendor registration. The same component serves offscreen EGL and SDL.
+Check the loaded `libgallium` in `/proc/PID/maps` and exercise a sustained
+workload with repeated bitmap resampling. A first frame can precede the stall.
 
 ## Install and launch
 
