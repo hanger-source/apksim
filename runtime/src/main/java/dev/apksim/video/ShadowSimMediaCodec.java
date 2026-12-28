@@ -8,6 +8,7 @@ import android.media.MediaCodecInfo;
 import android.media.MediaCrypto;
 import android.media.MediaFormat;
 import android.view.Surface;
+import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -307,10 +308,31 @@ public class ShadowSimMediaCodec extends ShadowMediaCodec {
     return b.toString();
   }
 
+  // The Android factories declare IOException, but ShadowMediaCodec omits it from the constructor.
+  @SuppressWarnings("unchecked")
+  private static <T extends Throwable> void raise(Throwable e) throws T { throw (T) e; }
+
   @Implementation
   @Override
   protected void __constructor__(String name, boolean nameIsType, boolean encoder) {
     ensureInstalled();
+    // Resolve app requests against what the platform lists before Robolectric
+    // can give a missing codec a 512-byte pass-through. Tests may register
+    // processors by type alone, independently of MediaCodecList.
+    if (System.getProperty("apksim.instrument") == null) {
+      if (nameIsType) {
+        int slash = name.indexOf('/');
+        if (slash <= 0 || slash == name.length() - 1) throw new IllegalArgumentException("Invalid media type " + name);
+        String selected = nameOfType(name, encoder);
+        if (selected == null) {
+          ShadowSimMediaCodec.<RuntimeException>raise(new IOException("No " + (encoder ? "encoder" : "decoder") + " for " + name));
+        }
+        name = selected;
+        nameIsType = false;
+      } else if (infoForName(java.util.Objects.requireNonNull(name)) == null) {
+        throw new IllegalArgumentException("Unknown codec " + name);
+      }
+    }
     super.__constructor__(name, nameIsType, encoder);
     Object codec = ReflectionHelpers.getField(this, "fakeCodec");
     if (codec == AVC || codec == HEVC || codec == VP9) {
@@ -325,7 +347,8 @@ public class ShadowSimMediaCodec extends ShadowMediaCodec {
       this.encoder = codec == AAC_OUT ? new SimEncoder.Aac(AAC_ENCODER, events) : new SimEncoder.Avc(AVC_ENCODER, events);
       ReflectionHelpers.setField(this, "fakeCodec", new EncoderSettings(this));
     }
-    canonicalName = !nameIsType ? name : decoder != null ? decoder.name : audio != null ? audio.name : this.encoder != null ? this.encoder.name : nameOfType(name, encoder);
+    canonicalName = !nameIsType ? name : nameOfType(name, encoder);
+    if (canonicalName == null) canonicalName = "apksim." + name.substring(name.indexOf('/') + 1) + (encoder ? ".encoder" : ".decoder");
   }
 
   /** Robolectric tells an encoder its settings as it does a decoder; the rest goes to {@link SimEncoder} from the calls themselves. */
@@ -348,17 +371,16 @@ public class ShadowSimMediaCodec extends ShadowMediaCodec {
         ReflectionHelpers.ClassParameter.from(int.class, index), ReflectionHelpers.ClassParameter.from(Object.class, what));
   }
 
-  /**
-   * The name of a codec made by a type with no decoder here: a listed one's (a test may add its own to Robolectric's
-   * list), else one made up from the type ("apksim.flac.decoder"), as a device would have refused to make the codec and
-   * Robolectric's copies its input to its output.
-   */
+  private static MediaCodecInfo[] codecs() {
+    return new android.media.MediaCodecList(android.media.MediaCodecList.ALL_CODECS).getCodecInfos();
+  }
+
   private static String nameOfType(String type, boolean encoder) {
-    for (MediaCodecInfo info : new android.media.MediaCodecList(android.media.MediaCodecList.ALL_CODECS).getCodecInfos()) {
+    for (MediaCodecInfo info : codecs()) {
       if (info.isEncoder() != encoder) continue;
       for (String t : info.getSupportedTypes()) if (t.equalsIgnoreCase(type)) return info.getName();
     }
-    return "apksim." + type.substring(type.indexOf('/') + 1) + (encoder ? ".encoder" : ".decoder");
+    return null;
   }
 
   /** The codec's name in MediaCodecList, which getName answers too for one made by type (both were null). */
@@ -370,8 +392,12 @@ public class ShadowSimMediaCodec extends ShadowMediaCodec {
   /** getCodecInfo: the entry of the list this codec is; without it the framework took the list's first, an H.264 decoder's. */
   @Implementation
   protected MediaCodecInfo getOwnCodecInfo() {
-    for (MediaCodecInfo info : new android.media.MediaCodecList(android.media.MediaCodecList.ALL_CODECS).getCodecInfos()) {
-      if (info.getName().equals(canonicalName)) return info;
+    return infoForName(canonicalName);
+  }
+
+  private static MediaCodecInfo infoForName(String name) {
+    for (MediaCodecInfo info : codecs()) {
+      if (name.equals(info.getName())) return info;
     }
     return null;
   }
