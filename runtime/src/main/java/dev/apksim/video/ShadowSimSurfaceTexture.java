@@ -38,6 +38,7 @@ public class ShadowSimSurfaceTexture extends ShadowSurfaceTexture {
   private final ArrayDeque<Queued> queue = new ArrayDeque<>();
   private WeakReference<SurfaceTexture> self;
   private Queued shown;
+  private long received, latched;
   private boolean attached;
   private boolean released;
   private int texture;
@@ -65,6 +66,19 @@ public class ShadowSimSurfaceTexture extends ShadowSurfaceTexture {
     }
   }
 
+  /** Per texture, over its lifetime. Latching a buffer does not prove that the app drew it on screen. */
+  static String report(SurfaceTexture texture) {
+    ShadowSimSurfaceTexture s = shadow(texture);
+    if (s == null) return "SurfaceTexture";
+    synchronized (s.lock) {
+      if (s.released) return "SurfaceTexture released";
+      Queued sample = s.shown != null ? s.shown : s.queue.peek();
+      return "SurfaceTexture " + (s.attached ? "attached" : "detached")
+          + (sample == null ? "" : " " + sample.frame.width + "x" + sample.frame.height)
+          + " received=" + s.received + " latched=" + s.latched + " queued=" + s.queue.size();
+    }
+  }
+
   /** Queues [frame], which is this one's now, as the next of [texture] and calls its listener; false for a released one. */
   static boolean offer(SurfaceTexture texture, GraphicFrame frame, long timestamp) {
     ShadowSimSurfaceTexture s = shadow(texture);
@@ -79,6 +93,7 @@ public class ShadowSimSurfaceTexture extends ShadowSurfaceTexture {
       }
       if (s.queue.size() >= MAX_QUEUED) s.queue.poll().frame.release();
       s.queue.add(new Queued(frame, timestamp));
+      s.received++;
     }
     reflector(Direct_.class).postEventFromNative(s.self);
     return true;
@@ -98,6 +113,7 @@ public class ShadowSimSurfaceTexture extends ShadowSurfaceTexture {
       if (next != null) {
         if (shown != null) shown.frame.release();
         shown = next;
+        latched++;
       }
       if (!attached) return;
       if (next != null) fill();

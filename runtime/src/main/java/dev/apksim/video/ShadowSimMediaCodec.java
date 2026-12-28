@@ -294,16 +294,28 @@ public class ShadowSimMediaCodec extends ShadowMediaCodec {
     return b.toString();
   }
 
-  /** Each live video codec's output: the view size it draws at, or the Surface name when no TextureView owns it. */
+  /** Use the same consumer as Decoder.draw, including textures an app samples without a View. */
+  private static String outputTarget(Surface surface) {
+    if (surface == null || !surface.isValid()) return "no surface";
+    if (surface instanceof ShadowSimMediaSync.Input) return "MediaSync";
+    SurfaceTarget target = SurfaceTarget.of(surface);
+    if (target == null) return "untracked " + ReflectionHelpers.getField(surface, "mName");
+    if (target.reader() != null) return "ImageReader " + target.reader().getWidth() + "x" + target.reader().getHeight();
+    SurfaceTexture t = target.texture();
+    if (target.view() != null) {
+      int[] view = VideoSurfaces.viewSize(t);
+      return view == null ? "view not laid out" : view[0] + "x" + view[1];
+    }
+    InputSurface encoder = InputSurface.of(t);
+    if (encoder != null) return "encoder " + encoder.width() + "x" + encoder.height();
+    return ShadowSimSurfaceTexture.report(t);
+  }
+
   static String liveReport() {
     StringBuilder b = new StringBuilder();
     for (Decoder d : LIVE) {
-      Surface s = d.surface;
-      SurfaceTexture t = VideoSurfaces.textureOf(s);
-      int[] view = VideoSurfaces.viewSize(t);
       b.append(" [").append(d.kind == VideoToolbox.CODEC_VP9 ? "vp9" : d.kind == VideoToolbox.CODEC_HEVC ? "hevc" : "avc").append(d.blank ? " blank" : "").append(" -> ")
-          .append(s == null || !s.isValid() ? "no surface" : t == null ? "untracked " + ReflectionHelpers.getField(s, "mName")
-              : view == null ? "view not laid out" : view[0] + "x" + view[1]).append(']');
+          .append(outputTarget(d.surface)).append(']');
     }
     return b.toString();
   }
