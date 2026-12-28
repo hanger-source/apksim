@@ -100,8 +100,10 @@ command `video` to check drawing separately from decoder input.
 
 Recorded video: `ShadowSimMediaCodec` lists `apksim.avc.decoder` (H.264) and `apksim.hevc.decoder` (HEVC Main/Main10),
 both on VideoToolbox, and `apksim.aac.decoder` / `apksim.mp3.decoder` on AudioToolbox (`native/audio.m`) in
-MediaCodecList, and registers each with Robolectric's MediaCodec under both its type and its name (players create
-codecs by name; a miss falls back to Robolectric's 512-byte fake). The AAC decoder takes its format from the stream's
+MediaCodecList, and registers each with Robolectric's MediaCodec under both its type and its name. Running apps
+select the registered MIME type and direction from that list. An unavailable codec fails at creation, before the
+player can write a compressed packet into Robolectric's 512-byte pass-through. Instrumentation can still supply its
+own codec processors independently of the list. The AAC decoder takes its format from the stream's
 AudioSpecificConfig (csd-0), not the app's rate: AudioToolbox lists the layers it describes and the richest it plays is
 decoded (HE-AAC v2, HE-AAC, AAC-LC), and the codec's output format (`getOutputFormat`, and Media3's asynchronous
 output-format callback, which Robolectric rebuilds from the configure call's keys) gets that layer's rate and channels,
