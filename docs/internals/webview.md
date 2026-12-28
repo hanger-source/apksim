@@ -28,6 +28,15 @@ could block input for another full paint. At most two reusable buffers are neede
 Android receives the newest frame even if the page then goes idle. Hiding a page releases its
 window peer and buffers. The normal encoder captures the composed Android display.
 
+When WebKit exposes the main document, `FxPage` discards any pending frame from the previous
+document. On the Android thread, `LinuxWebView` hides the old bitmap before calling
+`onPageCommitVisible`. This happens even if JavaScript is disabled. Subresources may still
+be loading. The worker's successful completion delivers progress 100 and `onPageFinished`.
+Logs include elapsed time for commit, first frame and completion. For a load still pending
+after five seconds, one observation distinguishes a missing main document from outstanding
+images. Image counts cover the first 128 img elements in the main document. A ready image
+has completed and reports a positive natural width. This does not prove it was painted.
+
 For static PNG and WebP, `AndroidImages` registers image loaders with JavaFX. `WebImages`
 uses Android's native `BitmapFactory` for bounds and pixels. It reports dimensions as bytes
 arrive and waits for complete image data before decoding pixels. WebKit can ask for the same

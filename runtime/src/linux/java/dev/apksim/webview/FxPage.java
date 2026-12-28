@@ -5,6 +5,7 @@ import java.io.File;
 import java.lang.ref.WeakReference;
 import java.util.ArrayDeque;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
@@ -42,7 +43,8 @@ final class FxPage implements Runnable {
   private WebEngine engine;
   private AndroidSurface surface;
   private int width, height, generation;
-  private boolean visible, closed, inline, committed, reported;
+  private boolean visible, closed, inline, committed, bridgeInstalled, reported;
+  private long started;
   private String base, script;
   private int pageWidth, pageHeight, field;
 
@@ -118,7 +120,7 @@ final class FxPage implements Runnable {
         if (title != null) post(app -> app.title(title));
       });
       engine.documentProperty().addListener((o, old, doc) -> {
-        if (doc != null) installBridge();
+        if (doc != null && !closed && engine.getLoadWorker().isRunning()) commit(base);
       });
       var worker = engine.getLoadWorker();
       worker.progressProperty().addListener((o, old, fraction) -> {
@@ -130,16 +132,23 @@ final class FxPage implements Runnable {
         String to = base;
         switch (state) {
           case RUNNING -> {
-            committed = false;
+            started = System.nanoTime();
+            committed = bridgeInstalled = reported = false;
             post(app -> app.started(to));
+            long navigation = started;
+            CompletableFuture.delayedExecutor(5, TimeUnit.SECONDS, Platform::runLater).execute(() -> {
+              if (!closed && navigation == started && worker.isRunning()) {
+                report("loading " + (committed ? AndroidImages.status(engine) : "waiting for document"));
+              }
+            });
           }
           case SUCCEEDED -> {
             AndroidNavigation.clear(engine);
-            installBridge();
+            commit(to);
             var history = engine.getHistory();
             int index = history.getCurrentIndex(), size = history.getEntries().size();
             post(app -> { app.history(index, size); app.finished(to); });
-            System.err.println("[apksim] webview: Linux document loaded");
+            report("document loaded " + AndroidImages.status(engine));
           }
           case FAILED -> {
             AndroidNavigation.clear(engine);
@@ -147,7 +156,10 @@ final class FxPage implements Runnable {
             String reason = cause == null ? "navigation failed" : cause.getClass().getSimpleName();
             post(app -> app.failed(to, reason));
           }
-          case CANCELLED -> AndroidNavigation.clear(engine);
+          case CANCELLED -> {
+            AndroidNavigation.clear(engine);
+            report("load stopped");
+          }
           default -> {}
         }
       });
@@ -191,7 +203,6 @@ final class FxPage implements Runnable {
       if (engine == null) { post(app -> app.failed(to, "WebKit unavailable")); return; }
       base = to;
       inline = data != null;
-      committed = reported = false;
       surface.discard();
       script = js ? bridge : null;
       try {
@@ -224,12 +235,25 @@ final class FxPage implements Runnable {
     return data.substring(0, match.end()) + prefix + data.substring(match.end());
   }
 
-  private void installBridge() {
-    if (committed || script == null || !engine.isJavaScriptEnabled()) return;
-    try { engine.executeScript(script); committed = true; }
+  // The main document can paint while subresources are still loading. Notify
+  // Android once per navigation, even with JavaScript or the bridge disabled.
+  private void commit(String to) {
+    if (!committed) {
+      committed = true;
+      surface.discard();
+      post(app -> app.committed(to));
+      report("document committed");
+    }
+    if (bridgeInstalled || script == null || !engine.isJavaScriptEnabled()) return;
+    try { engine.executeScript(script); bridgeInstalled = true; }
     catch (RuntimeException e) {
       System.err.println("[apksim] webview: interface installation failed: " + e.getClass().getSimpleName());
     }
+  }
+
+  private void report(String event) {
+    System.err.println("[apksim] webview: Linux " + event + " view=" + Integer.toHexString(System.identityHashCode(this))
+        + " load=" + generation + " elapsedMs=" + TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
   }
 
   void evaluate(String source, ValueCallback<String> result) {
@@ -272,8 +296,9 @@ final class FxPage implements Runnable {
   private void draw(int[] pixels, Runnable consumed) {
     LinuxWebView app = owner.get();
     if (app == null) { consumed.run(); release(); return; }
+    if (!committed && engine.getLoadWorker().isRunning()) { consumed.run(); return; }
     if (!reported) {
-      System.err.println("[apksim] webview: Linux frame " + width + "x" + height);
+      report("frame " + width + "x" + height);
       reported = true;
     }
     app.frame(generation, width, height, pixels, consumed);

@@ -47,7 +47,7 @@ final class LinuxWebView {
   private Bitmap front, spare;
   private FxPage page;
   private Cleaner.Cleanable cleanup;
-  private boolean attached, paused, visible, dragging, editable, password;
+  private boolean attached, paused, visible, dragging, editable, password, frameReady;
   private float downX, downY, lastX, lastY;
   private int generation, progress, contentWidth, contentHeight, index, entries;
   private String url, original, title;
@@ -167,6 +167,7 @@ final class LinuxWebView {
     if (page == null && data == null && "about:blank".equals(to) && bridge.isEmpty()) {
       post(current, () -> {
         started(to);
+        if (generation == current && !destroyed) committed(to);
         if (generation == current && !destroyed) finished(to);
       });
       return;
@@ -216,13 +217,19 @@ final class LinuxWebView {
     if (chrome != null) chrome.onReceivedTitle(web, value);
   }
 
-  void finished(String to) {
-    int current = generation;
+  void committed(String to) {
     url = to;
     bridge.committed();
-    progress(100);
-    if (destroyed || current != generation) return;
+    // Retain the buffers for reuse, but never paint the previous document
+    // after onPageCommitVisible, even if Android draws before WebKit does.
+    frameReady = false;
+    web.invalidate();
     client.onPageCommitVisible(web, to);
+  }
+
+  void finished(String to) {
+    int current = generation;
+    progress(100);
     if (!destroyed && current == generation) client.onPageFinished(web, to);
   }
 
@@ -266,6 +273,7 @@ final class LinuxWebView {
         Bitmap b = front;
         front = spare;
         spare = b;
+        frameReady = true;
         web.invalidate();
       } finally { consumed.run(); }
     });
@@ -273,7 +281,7 @@ final class LinuxWebView {
 
   public void onDraw(Canvas canvas) {
     canvas.drawColor(background);
-    if (front != null) canvas.drawBitmap(front, web.getScrollX(), web.getScrollY(), null);
+    if (frameReady && front != null) canvas.drawBitmap(front, web.getScrollX(), web.getScrollY(), null);
   }
 
   public void setBackgroundColor(int color) { background = color; web.invalidate(); }
