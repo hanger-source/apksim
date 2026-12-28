@@ -217,10 +217,12 @@ starts one. The command returns once that process has loaded the app, and the re
 
 ## Code notes
 - `AdbServer`, `AdbShell`, `AdbLog`, `UiDump`: the adb device (`--adb PORT`, see "adb device").
-- On Linux, translated calls to `Runtime.exec` and `ProcessBuilder.start` for `getprop` and `/system/bin/getprop`
+- Translated calls to `Runtime.exec` and `ProcessBuilder.start` for `getprop` and `/system/bin/getprop`
   use `AppProcesses` to read the same device properties as `adb shell getprop`. No adb server or host subprocess
   is needed. Shell scripts and other executables still go to the host. `--jvm -Dapksim.traceGetprop=true`
   records each successful lookup without its arguments or output.
+- `uname -m`, `uname -a` and translated Java's `os.arch` describe the same ABI as `ro.product.cpu.abi`.
+  For example, an ARM64 APK under translation sees `aarch64` while the host JVM still runs on x86_64.
 
 `--adb emulator` (issue 879; `EmulatorConsole`): adb's client sends `adb emu CMD` to an emulator's console, not to the
 device: `adb_send_emulator_command` takes the console port from an `emulator-N` serial (N; any other serial fails

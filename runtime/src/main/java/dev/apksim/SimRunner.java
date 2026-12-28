@@ -359,6 +359,7 @@ public class SimRunner extends RobolectricTestRunner {
         org.robolectric.nativeruntime.DefaultNativeRuntimeLoader.injectAndLoad();
         manifest = deferred.get();
       }
+      DeviceIdentity.configureCpu();  // before Application.attachBaseContext, including startup native library selection
       TimeZones.applyLaunchZone();  // --timezone: the JDK's, android.icu's and user.timezone (Joda-Time)
       // --clock: before the Application and its startup providers run, so nothing they cache saw real time.
       SimClock.applyLaunchOption();

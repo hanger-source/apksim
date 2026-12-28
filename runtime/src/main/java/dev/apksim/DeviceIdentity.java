@@ -12,11 +12,13 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
 import org.robolectric.shadows.ShadowBuild;
+import org.robolectric.shadows.ShadowSystemProperties;
+import org.robolectric.shadows.ShadowVMRuntime;
 import org.robolectric.util.ReflectionHelpers;
 
 /**
- * Who the device says it is, set just before Application.onCreate in running instances and test runs alike
- * (ShadowSimInstrumentation.callApplicationOnCreate), so an app reads it from its first line of startup:
+ * Who the device says it is in running instances and tests. SimRunner sets the process ABI before
+ * Application.attachBaseContext. ShadowSimInstrumentation.callApplicationOnCreate then applies:
  * <ul>
  *   <li>its serial number, Build.getSerial() and Build.SERIAL ({@code --serial VALUE}, -Dapksim.serial). Robolectric
  *       answers "unknown", which a backend that checks a serial's format rejects, so by default it is 16 letters and
@@ -38,6 +40,24 @@ final class DeviceIdentity {
 
   /** Build.TIME, Android 17's (the API 37 emulator's image, 2026-10-12). Robolectric leaves it at the one of a device without the property, -1 s. */
   private static final long BUILD_TIME = 1_791_779_392_000L;
+
+  static Map<String, String> cpuProperties() {
+    String abi = HostOs.APP_ABI.android;
+    return Map.of("ro.product.cpu.abi", abi, "ro.product.cpu.abi2", "",
+        "ro.product.cpu.abilist", abi, "ro.product.cpu.abilist64", abi, "ro.product.cpu.abilist32", "");
+  }
+
+  /** Build may already have cached Robolectric's 32-bit defaults. Reset these together before app code runs. */
+  static void configureCpu() {
+    String abi = HostOs.APP_ABI.android;
+    cpuProperties().forEach(ShadowSystemProperties::override);
+    ShadowVMRuntime.setCurrentInstructionSet(HostOs.APP_ABI.instructionSet);
+    ShadowBuild.setSupportedAbis(new String[] {abi});
+    ShadowBuild.setSupported64BitAbis(new String[] {abi});
+    ShadowBuild.setSupported32BitAbis(new String[0]);
+    ReflectionHelpers.setStaticField(Build.class, "CPU_ABI", abi);
+    ReflectionHelpers.setStaticField(Build.class, "CPU_ABI2", "");
+  }
 
   static void beforeApplicationOnCreate(Application app) {
     try {

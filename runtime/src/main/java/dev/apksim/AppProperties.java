@@ -11,7 +11,8 @@ package dev.apksim;
  * properties.
  *
  * <p>Code outside those libraries' packages gets {@link #getHostProperty}: the host's values but for
- * {@code java.runtime.name}. libGDX looks for {@code "Android Runtime"} there before it picks libgdx.so over the
+ * {@code os.arch} (the ABI an APK can load) and {@code java.runtime.name}. libGDX looks for
+ * {@code "Android Runtime"} there before it picks libgdx.so over the
  * desktop's libgdxarm64.dylib, and an app's R8 build leaves no package name to know it by.
  */
 public final class AppProperties {
@@ -30,18 +31,18 @@ public final class AppProperties {
   }
 
   public static String getHostProperty(String key) {
-    return RUNTIME_NAME.equals(key) ? androidProperty(key) : System.getProperty(key);
+    return getHostProperty(key, null);
   }
 
   public static String getHostProperty(String key, String def) {
-    return RUNTIME_NAME.equals(key) ? androidProperty(key) : System.getProperty(key, def);
+    return RUNTIME_NAME.equals(key) || "os.arch".equals(key) ? androidProperty(key) : System.getProperty(key, def);
   }
 
   private static String androidProperty(String key) {
     if (key == null) return null;
     return switch (key) {
       case "os.name" -> "Linux";
-      case "os.arch" -> "x86_64".equals(HostOs.apkAbi()) ? "x86_64" : "aarch64";
+      case "os.arch" -> HostOs.APP_ABI.machine;
       case "java.vm.name" -> "Dalvik";
       case "java.vm.version" -> "2.1.0";
       case "java.vm.vendor" -> "The Android Project";

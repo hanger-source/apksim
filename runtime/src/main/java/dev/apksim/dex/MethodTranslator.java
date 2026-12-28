@@ -3667,7 +3667,7 @@ final class MethodTranslator implements Opcodes {
     }
     if (opcode == INVOKESTATIC && "java/lang/System".equals(ownerName) && "getProperty".equals(m.name())
         && !owner.startsWith("net/bytebuddy/") && !owner.startsWith("org/mockito/") && !owner.startsWith("org/objenesis/")) {
-      // java.runtime.name alone for all other code: libGDX tells Android by it, also under the names R8 gives it.
+      // App code chooses native libraries by os.arch and java.runtime.name, even after R8 renames classes.
       mv.visitMethodInsn(INVOKESTATIC, "dev/apksim/AppProperties", "getHostProperty", m.descriptor(), false);
       return;
     }

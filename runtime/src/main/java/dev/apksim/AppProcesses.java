@@ -13,10 +13,8 @@ import java.util.List;
 import java.util.Objects;
 import java.util.StringTokenizer;
 
-/** Direct calls from translated code. The Linux host has no Android getprop executable. */
+/** Direct calls from translated code. Android properties belong to the device on every host. */
 public final class AppProcesses {
-  private static final boolean LINUX = "Linux".equals(System.getProperty("os.name"));
-
   private AppProcesses() {}
 
   private static boolean getprop(String name) {
@@ -34,7 +32,7 @@ public final class AppProcesses {
   @SuppressWarnings("deprecation")
   public static Process exec(Runtime runtime, String command, String[] env, File dir) throws IOException {
     Objects.requireNonNull(runtime);
-    if (LINUX && command != null) {
+    if (command != null) {
       // Runtime.exec splits on whitespace. Never pass an app's arguments through a shell.
       StringTokenizer tokens = new StringTokenizer(command);
       if (tokens.hasMoreTokens() && getprop(tokens.nextToken())) {
@@ -56,14 +54,14 @@ public final class AppProcesses {
 
   public static Process exec(Runtime runtime, String[] command, String[] env, File dir) throws IOException {
     Objects.requireNonNull(runtime);
-    if (LINUX && command != null && command.length > 0 && getprop(command[0]))
+    if (command != null && command.length > 0 && getprop(command[0]))
       return new PropertyRead(Arrays.asList(command).subList(1, command.length), Redirect.PIPE);
     return runtime.exec(command, env, dir);
   }
 
   public static Process start(ProcessBuilder builder) throws IOException {
     List<String> cmd = builder.command();
-    if (!LINUX || cmd.isEmpty() || !getprop(cmd.get(0))) return builder.start();
+    if (cmd.isEmpty() || !getprop(cmd.get(0))) return builder.start();
     return new PropertyRead(cmd.subList(1, cmd.size()), builder.redirectOutput());
   }
 

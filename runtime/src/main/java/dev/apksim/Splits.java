@@ -249,7 +249,7 @@ final class Splits {
       }
     }
     if (base == null) throw new IOException("no base APK in " + target.getFileName() + " (every APK is a split)");
-    String abi = "config." + HostOs.apkAbi().replace('-', '_');
+    String abi = "config." + HostOs.APP_ABI.android.replace('-', '_');
     List<Path> splits = new ArrayList<>();
     List<String> names = new ArrayList<>();
     List<String> dropped = new ArrayList<>();
@@ -289,7 +289,7 @@ final class Splits {
 
   /** The own ABI's split name on this machine ("config.arm64_v8a"). */
   static String ownAbiSplit() {
-    return "config." + HostOs.apkAbi().replace('-', '_');
+    return "config." + HostOs.APP_ABI.android.replace('-', '_');
   }
 
   static List<Path> all(Apks s) {

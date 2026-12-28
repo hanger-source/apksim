@@ -1006,7 +1006,7 @@ public final class Net {
   // A reader sees the stack of the read, not the concurrent close. Opt in for a diagnostic run.
   // Keep no socket alive and never record a peer, thread name, message, or payload.
   private static final Map<Socket, String> closers = Boolean.getBoolean("apksim.traceSocketClose")
-      && "Linux".equals(System.getProperty("os.name")) ? Collections.synchronizedMap(new WeakHashMap<>()) : null;
+      ? Collections.synchronizedMap(new WeakHashMap<>()) : null;
 
   private static void closing(Socket s) {
     if (closers == null || s.isClosed()) return;

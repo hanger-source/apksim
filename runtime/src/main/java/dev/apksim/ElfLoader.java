@@ -13,7 +13,7 @@ import java.util.zip.ZipFile;
 
 /** Loads the APK's Android .so files (native/elfloader.c) and connects them to Java's native methods. */
 final class ElfLoader {
-  private static final String ABI_DIR = "lib/" + HostOs.apkAbi() + "/";
+  private static final String ABI_DIR = "lib/" + HostOs.APP_ABI.android + "/";
   private static Path libDir;
   // The low two bits of the worker epoch in bionic.c.
   static final int WORKERS_FREE = 0, WORKERS_IDLE = 1, WORKERS_ACTIVE = 2;
@@ -163,7 +163,7 @@ final class ElfLoader {
     }
     int machine = (h[18] & 0xff) | (h[19] & 0xff) << 8;
     return h[0] == 0x7f && h[1] == 'E' && h[2] == 'L' && h[3] == 'F' && h[4] == 2
-        && machine == ("x86_64".equals(HostOs.apkAbi()) ? 62 : 183);
+        && machine == HostOs.APP_ABI.elfMachine;
   }
 
   /**

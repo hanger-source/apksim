@@ -5,6 +5,13 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
 
 ## Code notes
 
+### Host and app ABI
+
+`HostOs.HOST_ABI` describes the running JVM and the native host libraries. `HostOs.APP_ABI`
+selects the APK's native code, including ABI splits. Android Build, system properties, ART's
+instruction set and the shell derive their CPU names from that same selection before
+`Application.attachBaseContext`. The two ABIs are equal on a native launch.
+
 ### ARM64 guest on x86_64 Linux
 
 With `APKSIM_ARM64_BRIDGE`, HostOs selects arm64-v8a for the app and ElfLoader extracts it under `lib-arm64`.
@@ -969,7 +976,7 @@ GLES alike) has them on `GL_TEXTURE_2D`, on both hosts, and `native/hwbuffer.c` 
 ## Checking an APK before launch
 
 On a Mac `scripts/compat.py` asks `gles.sh` for the OpenGL ES library a launch would use and says so for Flutter and any library that imports `egl*` (`glesLibrary` in `--json`);
-`vk*` imports are a finding of their own. It estimates HostOs.apkAbi from Python's machine architecture (a translated Python may
+`vk*` imports are a finding of their own. It estimates the APK ABI for a native launch from Python's machine architecture (a translated Python may
 differ from the JVM). `so-imports.py` reads the loader's `is_system_lib` list from elfloader.c. Every other
 DT_NEEDED name must appear in this ABI's directory or the referring library cannot load. The scanner
 also shares the import check with `corpus.py`, and reads the shim's names by following `bionic_lookup` to the

@@ -8,11 +8,33 @@ import java.nio.file.Path;
  */
 public final class HostOs {
   public static final boolean MAC = System.getProperty("os.name", "").startsWith("Mac");
-  public static final boolean LINUX_WEBKIT = "Linux".equals(System.getProperty("os.name")) && Boolean.getBoolean("apksim.linuxWebKit");
-  static final boolean X86_64 = System.getProperty("os.arch", "").matches("amd64|x86_64");
-  // One ABI per app process. Host calls (Libc, the JVM and the renderer) keep the host's ABI.
-  static final boolean ARM64_BRIDGE = X86_64 && !MAC && System.getenv("APKSIM_ARM64_BRIDGE") != null
-      && !System.getenv("APKSIM_ARM64_BRIDGE").isEmpty();
+  private static final boolean LINUX = "Linux".equals(System.getProperty("os.name"));
+  public static final boolean LINUX_WEBKIT = LINUX && Boolean.getBoolean("apksim.linuxWebKit");
+
+  /** Android, uname, ART and ELF name the same CPU differently. */
+  enum Abi {
+    ARM64("arm64-v8a", "aarch64", "arm64", 183),
+    X86_64("x86_64", "x86_64", "x86_64", 62);
+
+    final String android, machine, instructionSet;
+    final int elfMachine;
+
+    Abi(String android, String machine, String instructionSet, int elfMachine) {
+      this.android = android;
+      this.machine = machine;
+      this.instructionSet = instructionSet;
+      this.elfMachine = elfMachine;
+    }
+  }
+
+  static final Abi HOST_ABI = switch (System.getProperty("os.arch", "")) {
+    case "aarch64", "arm64" -> Abi.ARM64;
+    case "amd64", "x86_64" -> Abi.X86_64;
+    default -> throw new UnsupportedOperationException("Unsupported host CPU: " + System.getProperty("os.arch"));
+  };
+  static final boolean ARM64_BRIDGE = LINUX && HOST_ABI == Abi.X86_64
+      && !System.getenv().getOrDefault("APKSIM_ARM64_BRIDGE", "").isEmpty();
+  static final Abi APP_ABI = ARM64_BRIDGE ? Abi.ARM64 : HOST_ABI;
 
   private HostOs() {}
 
@@ -31,10 +53,5 @@ public final class HostOs {
   /** One of apksim's own native libraries, by base name ("libelfloader"). */
   public static Path runtimeLib(String baseName) {
     return Path.of(System.getProperty("apksim.runtime"), baseName + (MAC ? ".dylib" : ".so"));
-  }
-
-  /** The APK's native code directory for this process. */
-  static String apkAbi() {
-    return X86_64 && !ARM64_BRIDGE ? "x86_64" : "arm64-v8a";
   }
 }

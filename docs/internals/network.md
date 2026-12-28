@@ -12,7 +12,7 @@ reset between tests), and `ShadowSimTrafficStats` returns those counts for total
 of `UNSUPPORTED` while keeping `getAndSetThreadStatsTag` shared with Robolectric's thread-local (`TrafficStatsTest`,
 `SystemSourcesTest.networkStatsService`).
 
-On Linux, `--jvm -Dapksim.traceSocketClose=true` helps locate a local close that interrupts a socket read.
+`--jvm -Dapksim.traceSocketClose=true` helps locate a local close that interrupts a socket read.
 `Net` keeps the first observed close site in a weak map for translated socket closes, stream closes and
 runtime network changes. On a matching `Socket closed` read error it logs up to six class and method names,
 or `untracked` if the socket closed outside those paths. The trace omits addresses and data. The reader

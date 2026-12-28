@@ -446,8 +446,8 @@ final class AdbShell {
         return 0;
       }
       case "uname" -> {
-        print(args.contains("-a") ? "Linux localhost " + KERNEL_VERSION + "-apksim #1 SMP PREEMPT " + System.getProperty("os.arch") + " Toybox\n"
-            : args.contains("-m") ? (HostOs.apkAbi().equals("x86_64") ? "x86_64" : "aarch64") + "\n" : "Linux\n");
+        print(args.contains("-a") ? "Linux localhost " + KERNEL_VERSION + "-apksim #1 SMP PREEMPT " + HostOs.APP_ABI.machine + " Toybox\n"
+            : args.contains("-m") ? HostOs.APP_ABI.machine + "\n" : "Linux\n");
         return 0;
       }
       case "pwd" -> {
@@ -649,9 +649,7 @@ final class AdbShell {
     p.put("ro.product.model", "apksim_" + d.name());
     p.put("ro.product.device", "apksim_" + d.name());
     p.put("ro.hardware", "apksim");
-    p.put("ro.product.cpu.abi", HostOs.apkAbi());
-    p.put("ro.product.cpu.abilist", HostOs.apkAbi());
-    p.put("ro.product.cpu.abilist64", HostOs.apkAbi());
+    p.putAll(DeviceIdentity.cpuProperties());
     p.put("ro.build.characteristics", d.characteristics());
     p.put("ro.sf.lcd_density", String.valueOf(Math.round(d.density() * 160)));
     p.put("ro.serialno", "apksim-" + AdbServer.port);
