@@ -10,6 +10,12 @@ Why processes and not several apps in one JVM: apksim loads the Android framewor
 the startup cache can hold it, and Robolectric keeps one Application and one main looper per JVM. Separate processes
 also keep a crash to one app and a macOS sandbox per app.
 
+On macOS, separately launched embedded SDKs can share one read-only installation. Both JVMs can map
+the same JDK, platform libraries, framework class archive, resource table, font map and class path indices.
+Each app keeps a private heap, JIT code, window, account data and APK cache. The installer must prepare
+the framework at its final path and give each SDK a distinct state directory. Measure both PIDs together
+with `footprint` to avoid counting shared memory twice.
+
 ## Using it
 
 ```bash

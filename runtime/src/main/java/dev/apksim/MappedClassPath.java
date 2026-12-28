@@ -41,13 +41,13 @@ import java.util.zip.ZipEntry;
  * URL at the end of {@code URLClassPath}, every app class lookup walks the class-path jars first.
  *
  * <p>To keep warm launches fast, {@code android-all-flat.jar} stays its own {@link MappedGroup} (preserving its exact
- * {@code file:/.../android-all-flat.jar} {@code CodeSource}) and the remaining library jars are merged into one
- * {@link MappedGroup} (splitting only if two jars share a {@code META-INF/services/} file), shrinking
- * {@code URLClassPath.loaders} from ~37 entries to ~3. Each group's compact open-addressed CEN hash table (~0.8 MB
- * total) is pre-built during {@link Standby#await()} off the launch path, and dropped on idle trim ({@link #trimIdle}).
+ * {@code file:/.../android-all-flat.jar} {@code CodeSource}). The other jars merge by directory, splitting
+ * groups if two jars share a {@code META-INF/services/} file. SDK-only jars have their own index so other
+ * apps can map the same public class path index. The compact CEN hash tables are pre-built before use and
+ * retained across idle trims ({@link #trimIdle}).
  *
- * <p>Installed only in single-threaded {@link Standby#await()} (never while app threads run, and never during
- * {@code -XX:AOTMode=record} training). Disable with {@code APKSIM_MAPPED_CLASS_PATH=0} (standbys/warm launches) or
+ * <p>Installed in {@link Standby#await()} or at cold start in Main, before app threads run and never during
+ * {@code -XX:AOTMode=record} training. Disable with {@code APKSIM_MAPPED_CLASS_PATH=0} (standbys/warm launches) or
  * {@code -Dapksim.mappedClassPath=false} (cold).
  */
 final class MappedClassPath {
@@ -244,7 +244,9 @@ final class MappedClassPath {
           break;
         }
       }
-      if (collision && !chunk.isEmpty()) {
+      // Optional SDK dependencies live in a different folder. A separate index
+      // keeps the common class path's index identical across applications.
+      if (!chunk.isEmpty() && (collision || !java.util.Objects.equals(chunk.get(0).getParent(), f.getParent()))) {
         addGroup(chunk, chunkKeys, newLoaders, lmap, installedGroups, loaderCtor);
         chunk = new ArrayList<>();
         chunkKeys = new ArrayList<>();
@@ -638,8 +640,8 @@ final class MappedClassPath {
     }
 
     private static java.nio.file.Path indexCachePath(List<File> files) {
-      String cacheRoot = System.getProperty("apksim.cacheRoot");
-      if (cacheRoot == null || cacheRoot.isEmpty()) return null;
+      java.nio.file.Path framework = HostOs.frameworkDir();
+      if (framework == null) return null;
       try {
         // The JDK's, by name: this runs at a group's first class load, which may be inside an app's provider's (ClassHash).
         java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256", "SUN");
@@ -655,7 +657,7 @@ final class MappedClassPath {
         }
         byte[] d = md.digest();
         String hex = java.util.HexFormat.of().formatHex(d, 0, 8);
-        return java.nio.file.Path.of(cacheRoot, "framework", "cp-" + hex + ".idx");
+        return framework.resolve("cp-" + hex + ".idx");
       } catch (Exception e) {
         return null;
       }
@@ -787,7 +789,7 @@ final class MappedClassPath {
       }
       packed.flip();
 
-      if (cacheFile != null && !BeamSandbox.ON) {
+      if (cacheFile != null && HostOs.writableFramework()) {
         try {
           java.nio.file.Files.createDirectories(cacheFile.getParent());
           java.nio.file.Path tmp = cacheFile.resolveSibling(cacheFile.getFileName() + ".tmp." + ProcessHandle.current().pid());

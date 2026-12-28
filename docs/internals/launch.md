@@ -77,6 +77,23 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   The SDK builds it from the final jars, before installation and without launching an APK. Retain their
   timestamps and order when packaging. A matching trained archive has priority. Beam and `APKSIM_NOCACHE`
   leave it unused. For a selected archive, `-Xshare:on` makes the JVM report an inconsistent installation.
+  macOS SDKs using one installed runtime can prepare `work/framework.aot` with JDK 24 at its final path.
+  Before activation, run `python3 scripts/prepare-shared-framework.py RUNTIME --state first-sdk --state second-sdk`
+  on a fresh embedded runtime. The two names designate the folders containing each `state` under
+  `~/Library/Application Support`. The helper starts only the repository's offline reader fixture.
+  It records the common class path, builds the AOT cache, generates class indices, the system resource table
+  and font map in `work/framework/`, checks both the class source and the first frame, then removes write
+  permission on the runtime. Install optional platform jars under `work/optional/GROUP/` before preparation.
+  Only the SDK choosing `APKSIM_SDK_LIBS=GROUP` appends them. The class path prefix stays unchanged.
+
+  Start each app from that directory with `APKSIM_NO_TRAIN=1`, `APKSIM_STANDBY=0` and its own `APKSIM_HOME`.
+  Provision all registered state directories before the first shared launch. The launcher resolves each
+  member of `work/sdk-states` and denies sandbox access to the other state folders. A missing member
+  or a launch without a new sandbox stops startup. The other SDK processes need not be running.
+  It selects the installed archive with `-XX:AOTMode=on`. A runtime update gets a new directory and archive.
+  Never include an APK, its cache, or an application plugin in the image. Inspect the file identities in
+  `lsof`, the clean read-only region of the archive in `vmmap` and both PIDs together in `footprint`.
+  The latter's dirty footprint and reclaimable clean file pages measure different things.
   Cold launches, standbys and test runs stop the JIT at C1 (`TieredStopAtLevel=1`), which shrinks the JVM's code cache to
   48 MB; the launcher reserves more (`-XX:ReservedCodeCacheSize=64m`, address space only; 240m, tiered's size, until
   0.92.0) and runs one C1 compiler thread (`-XX:CICompilerCount=1`): at 48 MB every ~7 MB of new code started a full
@@ -488,12 +505,12 @@ before the hand-off and after the first frame (`jcmd` cannot attach inside the s
 - `MappedClassPath`: replaces `AppClassLoader`'s `URLClassPath$JarLoader` entries (other than `apksim.jar`) with
   read-only `MappedByteBuffer` ZIP readers and evicts `sun.net.www.protocol.jar.JarFileFactory`'s static `fileCache`
   (`--add-opens=java.base/sun.net.www.protocol.jar=ALL-UNNAMED`). `android-all-flat.jar` stays its own group (exact
-  `file:` `CodeSource` for `InstallState` and `health.Store`) and the remaining library jars merge into one unified
-  group (splitting only on `META-INF/services/` collisions, shrinking `URLClassPath.loaders` from ~37 to ~3). Multi-
+  `file:` `CodeSource` for `InstallState` and `health.Store`) and other library jars merge within their folder.
+  Service collisions split groups too. SDK-only jars have their own index, leaving the shared group intact. Multi-
   release entries are resolved at index build time; the compact open-addressed CEN hash tables are pre-built during
   single-threaded `Standby.await()` (0 ms on launch) and kept across idle trims to avoid post-idle rehash hitches
   (`DexFile` string/member caches and `ClassCache` parsed pack indices are dropped on `HeapTrim.idle(true)`). Installed
-  only in single-threaded `Standby.await()`, never while app threads run and never during `-XX:AOTMode=record`.
+  in single-threaded `Standby.await()` or at cold start in `Main`, before app threads run. Training disables it during record.
   `APKSIM_MAPPED_CLASS_PATH=0` (standbys/warm launches) or `-Dapksim.mappedClassPath=false` (cold) disables it.
   `SimRunner$FlatLoader` also delegates `getResource`/`getResources`/`getResourceAsStream` to the system class loader
   and closes its inherited `URLClassLoader` so context-classloader resource lookups never reopen a second copy of the

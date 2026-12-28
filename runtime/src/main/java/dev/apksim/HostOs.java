@@ -12,6 +12,18 @@ public final class HostOs {
 
   private HostOs() {}
 
+  /** Only framework artifacts use the SDK's immutable image. APKs always use their own cache root. */
+  static Path frameworkDir() {
+    String image = System.getProperty("apksim.frameworkImage");
+    if (image != null) return Path.of(image);
+    String root = System.getProperty("apksim.cacheRoot");
+    return root == null || root.isEmpty() ? null : Path.of(root, "framework");
+  }
+
+  static boolean writableFramework() {
+    return System.getProperty("apksim.frameworkImage") == null && !BeamSandbox.ON;
+  }
+
   /** One of apksim's own native libraries, by base name ("libelfloader"). */
   public static Path runtimeLib(String baseName) {
     return Path.of(System.getProperty("apksim.runtime"), baseName + (MAC ? ".dylib" : ".so"));

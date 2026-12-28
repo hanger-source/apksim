@@ -60,7 +60,7 @@ public final class FastNativeLoader extends DefaultNativeRuntimeLoader {
   }
 
   /**
-   * Loads the preinstalled system font map from a serialized cache file in {@code STATE/cache/framework/} when
+   * Loads the preinstalled system font map from the SDK's read-only image or {@code STATE/cache/framework/} when
    * available (~1 ms instead of opening all 236 font files, ~35-48 ms). Builds the file once per fonts directory
    * and native runtime binary.
    */
@@ -74,13 +74,13 @@ public final class FastNativeLoader extends DefaultNativeRuntimeLoader {
       if (tryDeserializeFontMap(cacheFile)) return;
     }
     android.graphics.Typeface.loadPreinstalledSystemFontMap();
-    if (cacheFile != null && !BeamSandbox.ON) {
+    if (cacheFile != null && HostOs.writableFramework()) {
       saveFontMapAsync(cacheFile);
     }
   }
 
   private static Path fontMapCacheFile(Path runtimeDir, Path fontsDir, String libName) {
-    String root = System.getProperty("apksim.cacheRoot");
+    Path root = HostOs.frameworkDir();
     if (root == null) return null;
     try {
       Path xml = fontsDir.resolve("fonts.xml");
@@ -92,7 +92,7 @@ public final class FastNativeLoader extends DefaultNativeRuntimeLoader {
       String stamp = fontsDir.toAbsolutePath().normalize() + "|" + xmlLen + "|" + xmlMtime + "|" + libLen + "|" + libMtime;
       java.util.zip.CRC32 crc = new java.util.zip.CRC32();
       crc.update(stamp.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-      return Path.of(root, "framework", "fontmap-" + Long.toHexString(crc.getValue()) + ".bin");
+      return root.resolve("fontmap-" + Long.toHexString(crc.getValue()) + ".bin");
     } catch (Exception e) {
       return null;
     }

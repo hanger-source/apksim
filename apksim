@@ -169,7 +169,7 @@ find_java() {
 EXTRA_CP=""  # not from the environment: only opt-in experimental flags add jars
 build_base_cp() {
   # Match the order of the SDK's archived class path in every locale.
-  if [[ -f "$ROOT/work/framework.jsa" ]]; then local LC_ALL=C; export LC_ALL; fi
+  if [[ -f "$ROOT/work/framework.jsa" || -f "$ROOT/work/framework.aot" || -d "$ROOT/work/optional" ]]; then local LC_ALL=C; export LC_ALL; fi
   TMP="${TMPDIR:-/tmp}"
   LIBDIR="$ROOT/work/runtime/lib"
   LIBS="${TMP%/}/apksim-rt-$(printf '%s' "$ROOT" | { shasum 2>/dev/null || sha1sum; } | cut -c1-12)"
@@ -187,6 +187,19 @@ build_base_cp() {
     CP="$ROOT/work/apksim.jar:$(ls "$LIBS"/ | sed "s#^#$LIBS/#" | grep "\.jar$" | grep -v nativeruntime-dist | tr '\n' ':')"
   fi
   CP="${CP%:}"
+  # Optional platform jars follow the common archived class path. Only a named group
+  # packaged with this SDK may be selected. Nothing is loaded out of application state.
+  if [[ -n "${APKSIM_SDK_LIBS:-}" ]]; then
+    local group="$APKSIM_SDK_LIBS" jar
+    if [[ -z "${APKSIM_NO_TRAIN:-}" || -n "${APKSIM_BEAM_SANDBOX:-}" || ! "$group" =~ ^[a-zA-Z0-9_-]+$ ||
+          -L "$ROOT/work/optional" || -L "$ROOT/work/optional/$group" ]]; then
+      echo "[apksim] invalid embedded library group" >&2; exit 2
+    fi
+    for jar in "$ROOT/work/optional/$group"/*.jar; do
+      [[ -f "$jar" && ! -L "$jar" ]] || { echo "[apksim] missing embedded library group: $group" >&2; exit 2; }
+      CP="$CP:$jar"
+    done
+  fi
   if [[ -n "${EXTRA_CP:-}" ]]; then CP="$CP:$EXTRA_CP"; fi
 }
 # An installed release builds the startup cache in the background (once, and after an upgrade: a new folder or release), from the
@@ -1403,6 +1416,9 @@ unset APKSIM_RESTART APKSIM_RELAUNCH
 # copy of Guava is the one its code gets (scripts/build.sh, relocate-libs.java). Robolectric mishandles spaces in its
 # dependency path, so always go through a link without any.
 build_base_cp
+if [[ -n "${APKSIM_NO_TRAIN:-}" && -d "$ROOT/work/framework" && -z "${APKSIM_BEAM_SANDBOX:-}" ]]; then
+  EXTRA+=("-Dapksim.frameworkImage=$ROOT/work/framework")
+fi
 # `exec` keeps this PID, which is how a later launch knows whether this scratch dir is still in use.
 mkdir -p "$STATE/tmp/$$"
 # An APK runs as ordinary code in this process, with no VM around it, so confine it: it can only
@@ -1636,7 +1652,32 @@ ${BEAM_LB_RULES}(deny network-outbound (remote unix-socket))
     # Its crash report where it may write (its scratch), for the agent to summarise (Session.beamHsErr).
     EXTRA+=("-XX:ErrorFile=$RS/tmp/$$/hs_err_pid%p.log")
   fi
+  # Each member of a shared SDK installation can only read its own state.
+  # Resolve links in Application Support before adding the sandbox rules.
+  if [[ -f "$ROOT/work/sdk-states" ]]; then
+    SELF="$(cd "$STATE" && pwd -P)" || exit 2
+    MEMBERS=0
+    while IFS= read -r SDK; do
+      [[ "$SDK" =~ ^[a-zA-Z0-9_-]+$ ]] || { echo "[apksim] invalid SDK state name" >&2; exit 2; }
+      OTHER="$HOME/Library/Application Support/$SDK/state"
+      [[ -d "$OTHER" ]] || { echo "[apksim] missing registered SDK state: $SDK" >&2; exit 2; }
+      PEER="$(cd "$OTHER" && pwd -P)" || exit 2
+      if [[ "$PEER" -ef "$SELF" ]]; then
+        MEMBERS=$((MEMBERS + 1)); continue
+      fi
+      if [[ "$PEER" == *[\"\\]* || "$PEER" == *$'\n'* || "$PEER" == *$'\r'* || "$PEER/" == "$SELF/"* || "$SELF/" == "$PEER/"* || "$PEER" == / ]]; then
+        echo "[apksim] invalid or overlapping app state roots" >&2; exit 2
+      fi
+      PROFILE="$PROFILE
+(deny file-read* file-write* (subpath \"$PEER\"))"
+    done < "$ROOT/work/sdk-states"
+    [[ "$MEMBERS" == 1 ]] || { echo "[apksim] expected exactly one matching SDK state" >&2; exit 2; }
+  fi
   SANDBOX=(sandbox-exec -p "$PROFILE")
+fi
+# Embedded SDKs launch independently, with no standby to inherit a sandbox from.
+if [[ -f "$ROOT/work/sdk-states" && ${#SANDBOX[@]} -eq 0 ]]; then
+  echo "[apksim] a shared SDK requires its application sandbox" >&2; exit 2
 fi
 # Fail closed: a beamed instance runs in the beam profile or inside one, never otherwise (not on Linux either, which
 # has none yet).
@@ -1792,6 +1833,12 @@ elif [[ "$AOT_ROOT" == "$ROOT" ]]; then
       fi
     fi
   fi
+elif [[ -n "${APKSIM_NO_TRAIN:-}" && -f "$ROOT/work/framework.aot" && "$PWD" -ef "$ROOT" \
+        && -z "${APKSIM_NOCACHE:-}${APKSIM_BEAM_SANDBOX:-}" && "${APKSIM_FLAT_FRAMEWORK:-1}" != 0 ]]; then
+  # Trained without an application on the class path. Never load another
+  # instance's mutable state or its per-APK class archive.
+  AOT=(-XX:AOTMode=on "-XX:AOTCache=$ROOT/work/framework.aot")
+  if [[ "${APKSIM_AOT_RELOCATE:-}" != 1 ]]; then AOT+=(-XX:ArchiveRelocationMode=0); fi
 elif [[ -n "${APKSIM_NO_TRAIN:-}" && -f "$ROOT/work/framework.jsa" && "$PWD" -ef "$ROOT" \
         && -z "${APKSIM_NOCACHE:-}${APKSIM_BEAM_SANDBOX:-}" && "${APKSIM_FLAT_FRAMEWORK:-1}" != 0 ]]; then
   # An embedded SDK can ship the framework's classes without training on an APK.
@@ -1815,7 +1862,7 @@ if [[ -n "${APKSIM_NO_CORE:-}" ]]; then NOCORE=(-XX:-CreateCoredumpOnCrash); uli
 # libraries it mapped (their addresses are anonymous to the JVM) and the summary leaves its marker for the abort handler.
 unset APKSIM_SCRATCH
 CRASHREPORT=()
-if [[ -z "${APKSIM_NO_CORE:-}" && -z "${APKSIM_BEAM_SANDBOX:-}" && "$ROOT" =~ ^[A-Za-z0-9_./+@:,=-]+$ && "$STATE" =~ ^[A-Za-z0-9_./+@:,=\ -]+$ ]]; then
+if [[ -z "${APKSIM_NO_CORE:-}" && -z "${APKSIM_BEAM_SANDBOX:-}" && "$ROOT" =~ ^[A-Za-z0-9_./+@:,=\ -]+$ && "$STATE" =~ ^[A-Za-z0-9_./+@:,=\ -]+$ ]]; then
   export APKSIM_SCRATCH="$STATE/tmp/$$"
   # The paths are single-quoted for that shell: the state folder of an installed release has a space in it on a Mac.
   CRASHREPORT=("-XX:ErrorFile=$STATE/tmp/$$/hs_err_pid%p.log" "-XX:OnError='$ROOT/apksim' --crash-summary '$STATE/tmp/$$/hs_err_pid%p.log' 134")

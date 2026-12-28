@@ -20,8 +20,8 @@ import java.util.zip.ZipFile;
  * <p>Called by apksim's copy of Robolectric's {@code CppApkAssets.LoadImpl}, the one place a table becomes a buffer.
  * A stored table (an APK's, since targetSdk 30 requires it) is mapped where it lies in the APK, as AppClasses maps DEX
  * files. A deflated one (the framework jar's; APKs built for older Android versions) is inflated once into a file
- * named by the entry's CRC and length and mapped from there: the framework's in `STATE/cache/framework/`, which a
- * standby with no APK can reach, any other in the APK's cache entry (`arsc/`, beside `dex/`), swept with it.
+ * named by the entry's CRC and length. The framework uses the SDK image or `STATE/cache/framework/`. Other
+ * tables stay in the APK's own cache entry (`arsc/`, beside `dex/`) and are swept with it.
  *
  * <p>Whatever fails (no cache folder known, zip64, a mapping refused) answers null and the caller reads the table into
  * an array as before; a table inflated for a cache folder that cannot be written is handed over as that array. Old
@@ -63,7 +63,7 @@ public final class MappedResources {
         if (dir == null) return null;
         Path file = dir.resolve("resources-" + Long.toHexString(entry.getCrc() & 0xffffffffL) + "-" + size + ".arsc");
         boolean had = file.toFile().length() == size;
-        if (!had && system && BeamSandbox.ON) return null;
+        if (!had && system && !HostOs.writableFramework()) return null;
         byte[] bytes = had ? null : inflated(archive, entry, dataOffset, size);
         try {
           if (!had) write(file, bytes);
@@ -140,7 +140,7 @@ public final class MappedResources {
         boolean had = file.toFile().length() == size;
         // A beamed instance may read the framework's (the launcher's profile) but write nothing there: without
         // this, it would inflate the table here, fail to write it, and inflate it again the old way.
-        if (!had && system && BeamSandbox.ON) return null;
+        if (!had && system && !HostOs.writableFramework()) return null;
         byte[] bytes = had ? null : inflated(zip, entry, size);
         try {
           if (!had) write(file, bytes);
@@ -169,10 +169,7 @@ public final class MappedResources {
 
   /** Where an inflated table is kept, or null when this process has no such folder. */
   private static Path cacheDir(boolean system) {
-    if (system) {
-      String root = System.getProperty("apksim.cacheRoot");
-      return root == null ? null : Path.of(root, "framework");
-    }
+    if (system) return HostOs.frameworkDir();
     // The APK's cache entry (AppInfo sets it once the APK is known; a beamed instance's is in its own out folder).
     String apk = System.getProperty("apksim.cache");
     return apk == null ? null : Path.of(apk, "arsc");
