@@ -8,6 +8,9 @@ set -euo pipefail
 # A Linux launch without a requested window stays independent of desktop libraries.
 # Builtins only up to the warm-launch hand-off below: every fork costs a few ms there.
 case "${OSTYPE:-}" in darwin*) OS=Darwin ;; linux*) OS=Linux ;; *) OS="$(uname -s)" ;; esac
+if [[ "$OS" == Linux && -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}${EGL_PLATFORM:-}" ]]; then
+  export EGL_PLATFORM=surfaceless
+fi
 # Only the JVM gets the runtime's preloads (DYLD_INSERT_LIBRARIES, from ENVP below), never this script: an instance's
 # JVM has them, and the launchers it runs (the next standby, --crash-summary) inherit them wherever macOS passes DYLD_*
 # variables on (System Integrity Protection off, as on GitHub's Mac runners). There dyld refuses the arm64 libraries to
@@ -614,6 +617,9 @@ if [[ "${1:-}" == --stop-standbys ]]; then
 fi
 ORIG=("$@")
 EXTRA=()
+if [[ "$OS" == Linux ]]; then
+  EXTRA+=("-Dskija.library.path=$ROOT/work/runtime")
+fi
 if [[ -n "${APKSIM_OPENJFX:-}" ]]; then
   if [[ "$OS" != Linux || "$APKSIM_OPENJFX" != /* || ! -d "$APKSIM_OPENJFX" || -n "${APKSIM_BEAM_SANDBOX:-}" ]]; then
     echo "APKSIM_OPENJFX needs an absolute JavaFX module directory on a Linux host outside beam." >&2
@@ -623,7 +629,10 @@ if [[ -n "${APKSIM_OPENJFX:-}" ]]; then
           "--patch-module=javafx.web=$ROOT/work/javafx-web.jar"
           --add-exports=javafx.graphics/com.sun.javafx.{cursor,embed,stage}=javafx.web
           --enable-native-access=javafx.graphics,javafx.web,javafx.media
-          -Dglass.platform=headless -Dprism.order=sw -Dapksim.linuxWebKit=true)
+          -Dglass.platform=headless -Dapksim.linuxWebKit=true)
+  # OpenJFX's Linux ES2 factory requires X11 (including XWayland). Let Prism
+  # qualify the driver on a desktop. A server without X has no GLX display.
+  [[ -n "${DISPLAY:-}" ]] || EXTRA+=(-Dprism.order=sw)
   export APKSIM_STANDBY=0
 fi
 if [[ -n "${APKSIM_ARM64_BRIDGE:-}" ]]; then

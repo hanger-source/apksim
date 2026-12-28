@@ -93,7 +93,8 @@ public final class Gl {
   }
 
   private static boolean load() {
-    boolean wanted = nativeGl || System.getProperty("apksim.instrument") != null || Boolean.getBoolean("apksim.gles");
+    boolean wanted = nativeGl || System.getProperty("apksim.instrument") != null || Boolean.getBoolean("apksim.gles")
+        || !dev.apksim.HostOs.MAC;
     if (!wanted || "false".equals(System.getProperty("apksim.gles"))) return false;
     boolean mac = System.getProperty("os.name", "").toLowerCase().contains("mac");
     String eglName = mac ? "libEGL.dylib" : "libEGL.so";

@@ -299,7 +299,7 @@ remain unverified.
 ## Linux / Docker
 `docker/Dockerfile` builds a headless image for linux/amd64 (`scripts/docker-build.sh`; Colima with Rosetta on this
 Mac) or linux/arm64 (`scripts/docker-build.sh TAG --platform linux/arm64`: native in Colima here, no Rosetta).
-The image omits the desktop library. Linux uses CPU shaders and libavcodec for MediaCodec video
+The image omits the desktop library. Its software Mesa configuration uses CPU shaders and libavcodec for MediaCodec video
 decoding (see "Video"). `native/linux/` holds the
 bionic→glibc shim and a JNI bridge; `elfloader.c` is shared, with `#ifdef`s. On arm64 Linux, glibc owns TPIDR_EL0,
 and on the Mac Darwin's TPIDRRO_EL0 belongs to the host, so the loader rewrites Android code's `mrs xN, tpidr_el0`

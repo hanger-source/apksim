@@ -10,8 +10,8 @@ import java.util.Iterator;
 import java.util.Map;
 
 /**
- * Scaled bitmap draws cached at their destination size via native CPU bilinear resampling ({@link GpuNative#resampleCpu},
- * avoiding Metal initialization for bitmap-only screens). HWUI here samples a scaled bitmap with Skia's CPU pipeline,
+ * Scaled bitmap draws cached at their destination size via Skija on Linux or {@link GpuNative#resampleCpu}
+ * on Mac (avoiding Metal initialization for bitmap-only screens). HWUI here samples a scaled bitmap with Skia's CPU pipeline,
  * about 10 ns a pixel: map and photo tiles drawn scaled took most of a frame (a map screen, ~9 ms per full-screen
  * layer), and a full-screen ImageView or BitmapDrawable background on a 2560x1600 tablet ~20 ms. Here a draw of a
  * bitmap scaled to w x h device pixels gets a copy already that size, made once with matching bilinear sampling, which
@@ -32,7 +32,7 @@ public final class GpuBitmaps {
    * nothing and never freed.
    */
   static final boolean ENABLED = !"false".equals(System.getProperty("apksim.gpuBitmaps"))
-      && !Boolean.getBoolean("apksim.noGpu") && !dev.apksim.Snapshot.ON && dev.apksim.HostOs.MAC
+      && !Boolean.getBoolean("apksim.noGpu") && !dev.apksim.Snapshot.ON && (dev.apksim.HostOs.MAC || !"false".equals(System.getProperty("apksim.gles")))
       && System.getProperty("apksim.instrument") == null;
   private static final int MIN_PIXELS = 64 * 64;
   private static final long BUDGET_BYTES = 32L << 20;
@@ -142,16 +142,23 @@ public final class GpuBitmaps {
     if (bytes + (long) w * h * 4 > BUDGET_BYTES && !makeRoom((long) w * h * 4)) {
       return Reason.bitmapBudget.reject();
     }
-    GpuNative.ensureLoaded();
+    if (GpuPass.GLES && !SkijaRaster.available()) return Reason.bitmapResample.reject();
+    if (!GpuPass.GLES) GpuNative.ensureLoaded();
     Bitmap scaled = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
     boolean ok;
     synchronized (SCRATCH_LOCK) {
-      ByteBuffer srcPixels = srcScratchFor(b.getByteCount());
-      b.copyPixelsToBuffer(srcPixels);
+      // A source upload can resize the shared scratch buffer.
+      int input = GpuPass.GLES ? (int) texture(b) : 0;
       ByteBuffer out = scratchFor(w * h * 4);
-      ok = GpuNative.resampleCpu(srcPixels, b.getWidth(), b.getHeight(), b.getRowBytes(),
-          sl, st, (sr - sl) / (float) w, (sb - st) / (float) h, w, h, out);
-      srcPixels.clear();
+      float dx = (sr - sl) / (float) w, dy = (sb - st) / (float) h;
+      if (GpuPass.GLES) {
+        ok = input != 0 && SkijaRaster.scale(input, sl, st, sr, sb, w, h, out.clear());
+      } else {
+        ByteBuffer srcPixels = srcScratchFor(b.getByteCount());
+        b.copyPixelsToBuffer(srcPixels);
+        ok = GpuNative.resampleCpu(srcPixels, b.getWidth(), b.getHeight(), b.getRowBytes(), sl, st, dx, dy, w, h, out);
+        srcPixels.clear();
+      }
       if (ok) {
         out.position(0).limit(w * h * 4);
         scaled.copyPixelsFromBuffer(out);
@@ -194,7 +201,7 @@ public final class GpuBitmaps {
     e.scaled.recycle();
   }
 
-  /** [b] as a Metal texture, uploaded again when its pixels change; 0 if it cannot be. Main thread. */
+  /** [b] as a shader input, uploaded again when its pixels change; 0 if it cannot be. Main thread. */
   static long texture(Bitmap b) {
     if (b.isRecycled() || b.getConfig() != Bitmap.Config.ARGB_8888) return 0;
     Source s = source(b, b.getGenerationId());
@@ -211,13 +218,12 @@ public final class GpuBitmaps {
     if (s != null) releaseSource(id);
     long need = (long) b.getWidth() * b.getHeight() * 4;
     if (sourceBytes + need > SOURCE_BUDGET_BYTES && !makeSourceRoom(need)) return null;
-    GpuNative.ensureLoaded();
-    long texture = GpuNative.newInput(b.getWidth(), b.getHeight());
+    long texture = GpuPass.newInput(b.getWidth(), b.getHeight());
     if (texture == 0) return null;
     synchronized (SCRATCH_LOCK) {
       ByteBuffer pixels = scratchFor(b.getByteCount());
       b.copyPixelsToBuffer(pixels);
-      GpuNative.upload(texture, pixels, b.getRowBytes());
+      GpuPass.upload(texture, pixels, b.getRowBytes());
       pixels.clear();
     }
     s = new Source(texture, generation, need);
@@ -229,7 +235,7 @@ public final class GpuBitmaps {
 
   private static void releaseSource(Integer id) {
     Source s = SOURCES.remove(id);
-    GpuNative.releaseInput(s.texture);
+    GpuPass.releaseInput(s.texture);
     sourceBytes -= s.bytes;
   }
 
@@ -310,7 +316,7 @@ public final class GpuBitmaps {
     for (Iterator<Source> i = SOURCES.values().iterator(); i.hasNext(); ) {
       Source s = i.next();
       if (s.used < stale) {
-        GpuNative.releaseInput(s.texture);
+        GpuPass.releaseInput(s.texture);
         sourceBytes -= s.bytes;
         i.remove();
       }
@@ -325,7 +331,8 @@ public final class GpuBitmaps {
     TrackedRuntimeShader.trimIdle();
     release(frame);
     freeScratch();
-    GpuNative.trimPools();
+    if (GpuPass.GLES) SkijaRaster.trim();
+    else GpuNative.trimPools();
   }
 
   /** For the `shaders` command. */

@@ -9,6 +9,11 @@ source "$ROOT/scripts/jdk.sh"
 "$JDK/bin/java" -XX:+UseSerialGC -XX:TieredStopAtLevel=1 -cp "$(ls "$ROOT"/work/lib/asm*.jar | tr '\n' ':')" \
   "$ROOT/scripts/relocate-libs.java" "$ROOT/work/lib" "$ROOT/work/runtime/lib" "$ROOT/scripts/relocate-libs.java"
 CP="$(ls "$ROOT"/work/runtime/lib/*.jar | tr '\n' ':')"
+if [[ "$(uname -s)" == Linux ]]; then
+  case "$(uname -m)" in x86_64) cpu=x64 ;; aarch64) cpu=arm64 ;; esac
+  cp "$ROOT/work/skija/$cpu/libskija.so" "$ROOT/work/runtime/libskija.so.new"
+  mv -f "$ROOT/work/runtime/libskija.so.new" "$ROOT/work/runtime/libskija.so"
+fi
 rm -rf "$ROOT/work/classes"
 mkdir -p "$ROOT/work/classes"
 # Signatures of libraries that APKs bring (libwebrtc), compiled against but not packaged.

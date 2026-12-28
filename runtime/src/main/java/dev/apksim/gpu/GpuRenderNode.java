@@ -23,7 +23,7 @@ import java.util.List;
  * graphicsLayer reaches HWUI. A layer whose RenderEffect is a runtime shader over its own content
  * (`createRuntimeShaderEffect(shader, "content")`) would have HWUI run the shader per pixel on the CPU. Here
  * such a node keeps the app's drawing in a separate content node instead; every frame that content is
- * rasterized by its own HardwareRenderer, uploaded as a Metal texture, the translated shader runs on the GPU,
+ * rasterized by its own HardwareRenderer, uploaded as a shader input, the shader runs on the GPU,
  * and this node draws the result as a bitmap. Content can change without this node being recorded again
  * (video in a TextureView, child layers), so it is redrawn on every frame while the effect is set.
  *
@@ -237,7 +237,7 @@ public class GpuRenderNode extends RenderNode {
       closeRaster();
       r = raster = new Raster(w, h, content);
       long texture = r.input;
-      r.cleanable = CLEANER.register(this, () -> GpuNative.releaseInput(texture));
+      r.cleanable = CLEANER.register(this, () -> GpuPass.releaseInput(texture));
     }
     boolean fresh = r.draw();
     long t1 = System.nanoTime();
@@ -248,16 +248,16 @@ public class GpuRenderNode extends RenderNode {
       reused++;
       return;
     }
-    long handle = GpuNative.submitEffect(p.pipeline(), p.uniforms(), p.uniformBytes(), IDENTITY, w, h, r.input);
-    if (handle == 0) {
-      fallBack(Reason.layerMetal, "Metal could not run the shader");
+    GpuPass handle = GpuPass.submit(p.pipeline(), p.uniforms(), p.uniformBytes(), IDENTITY, w, h, new long[]{r.input}, 0);
+    if (handle == null) {
+      fallBack(Reason.layerMetal, "GPU could not run the shader");
       return;
     }
     long t2;
     try {
-      ByteBuffer pixels = GpuNative.collectView(handle);
+      ByteBuffer pixels = handle.read();
       if (pixels == null) {
-        fallBack(Reason.layerMetal, "Metal could not run the shader");
+        fallBack(Reason.layerMetal, "GPU could not run the shader");
         return;
       }
       t2 = System.nanoTime();
@@ -266,7 +266,7 @@ public class GpuRenderNode extends RenderNode {
       pixels.position(0).limit(w * h * 4);
       r.out.copyPixelsFromBuffer(pixels);
     } finally {
-      GpuNative.releaseHandle(handle);
+      handle.close();
     }
     RecordingCanvas c = super.beginRecording(w, h);
     c.drawBitmap(r.out, 0, 0, FILTER);
@@ -629,7 +629,7 @@ public class GpuRenderNode extends RenderNode {
         ACTIVE.size(), rastersOpen, discards, frames, reused, fallbacks, rasterNanos / n, shaderNanos / n, publishNanos / n);
   }
 
-  /** One effect layer's content raster: its own HardwareRenderer into an ImageReader, then a Metal texture. */
+  /** One effect layer's content raster: its own HardwareRenderer into an ImageReader, then a GPU input. */
   private static final class Raster {
     final int w;
     final int h;
@@ -649,9 +649,8 @@ public class GpuRenderNode extends RenderNode {
       this.w = w;
       this.h = h;
       rastersOpen++;
-      GpuNative.ensureLoaded();
-      input = GpuNative.newInput(w, h);
-      if (input == 0) throw new IllegalStateException("no Metal texture " + w + "x" + h);
+      input = GpuPass.newInput(w, h);
+      if (input == 0) throw new IllegalStateException("no GPU texture " + w + "x" + h);
       reader = dev.apksim.camera.ShadowSimImageReader.raster(w, h, 2);
       renderer.setOpaque(false);
       renderer.setSurface(reader.getSurface());
@@ -677,7 +676,7 @@ public class GpuRenderNode extends RenderNode {
       if (image == null) return false;
       try {
         Image.Plane plane = image.getPlanes()[0];
-        GpuNative.upload(input, plane.getBuffer(), plane.getRowStride());
+        GpuPass.upload(input, plane.getBuffer(), plane.getRowStride());
         hasInput = true;
       } finally {
         image.close();
@@ -708,7 +707,7 @@ public class GpuRenderNode extends RenderNode {
       renderer.destroy();
       reader.close();
       if (cleanable != null) cleanable.clean();
-      else GpuNative.releaseInput(input);
+      else GpuPass.releaseInput(input);
       // Its pixels now, not at the next full GC: HotSpot does not count native memory towards collecting. A display
       // list still drawing it keeps its own reference.
       if (out != null) out.recycle();

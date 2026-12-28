@@ -152,6 +152,21 @@ around the card in some toolkits, and the blend. Elevation shadows are not blurr
 
 ## GPU fallbacks and shader profiles
 
+On Linux, Skija's Skia Ganesh backend uses a dedicated EGL context on a worker
+thread. RuntimeEffect compiles the original shader and reports its uniform and
+child layout. Image shaders, eligible scaled bitmaps and runtime effects on
+tracked layers use Skia's sampling and drawing APIs. HWUI still rasterizes
+layer content, text, paths and ordinary blurs and composites the readback.
+This does not provide an Android Vulkan device. The Mac keeps its Metal path.
+
+Use `shaders` to inspect the renderer, per-program GPU uses and bitmap cache.
+The raster worker rejects llvmpipe, softpipe and SwiftShader. A software GL
+driver can still serve the app's own GLES requests. `--gles off` also disables
+the Skija path. `scripts/shadow-check.py --gpu` runs two isolated launches of
+the same APK. It compares a CPU reference with the host path before and after
+a tap, including a changed bitmap generation. The scaled hard edge has a
+bilinear pixel-center oracle because CPU Skia quantizes coordinates to 1/16.
+
 `GpuFallbacks` counts one decision to use HWUI per rejected paint draw, filtered bitmap scale or
 effect installation, plus a GPU layer giving up at sync. A display list played again without being
 recorded makes no new decision. Empty draws, unfiltered and 1:1 blits and the disabled bitmap path
@@ -162,7 +177,7 @@ never try to scale. A shader that never compiled counts on each use. Reusing a G
 The existing bitmap report groups source upload failures and source budget misses with the copy budget.
 The new counts split out `bitmapSource` and `bitmapBudget`. Totals and affected frames include
 deliberate CPU choices, such as small icons (`bitmapSmall`), waiting for a repeated size or content
-(`bitmapNew`), and `shaderDisabled` on Linux. Use the reasons and frame times together to spot regressions.
+(`bitmapNew`), and `shaderDisabled` without a GPU. Use the reasons and frame times together to spot regressions.
 
 Only a rejection takes the counter lock. After beforeSync, one volatile read tells whether there was
 work to count for that frame. `frames` reports the interval, `shaders` the totals and `stats` their sum.
@@ -188,7 +203,7 @@ to observing a GPU run via `shaders`, 53–67 ms warmed and 70–117 ms on deman
 busy machine, including control and scheduling delays. No claim of a steady-state speedup.
 
 ## GLES (offscreen)
-`dev.apksim.gl`: android.opengl.GLES20/GLES30/EGL14 on a real GLES 3 in test runs, with `--gles on`, or when
+`dev.apksim.gl`: android.opengl.GLES20/GLES30/EGL14 on a real GLES 3 by default on Linux, in test runs, with `--gles on`, or when
 native code has requested GL before Java's first GL call. That last case lets an app pass EGL14 handles to a
 native render thread in a plain launch. `NativeWindows.glesDir` signals the request without loading the driver.
 `Gl.on` keeps its first decision for the process so handles already handed out keep their meaning.

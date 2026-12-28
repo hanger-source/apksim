@@ -30,8 +30,9 @@ public final class GpuFallbackCheck {
     if (Reason.layerBlur.count() != blur + 1 || Reason.layerChain.count() != chain + 1
         || Reason.layerPlainNode.count() != plain + 1) return Answers.failed("error: effect fallback counts");
 
-    boolean metal = dev.apksim.HostOs.MAC && !Boolean.getBoolean("apksim.noGpu") && !dev.apksim.Snapshot.ON;
-    Reason input = metal ? Reason.shaderInput : Reason.shaderDisabled;
+    boolean gpu = !Boolean.getBoolean("apksim.noGpu") && !dev.apksim.Snapshot.ON
+        && (!GpuPass.GLES || SkijaRaster.available());
+    Reason input = gpu ? Reason.shaderInput : Reason.shaderDisabled;
     long before = input.count();
     TrackedRuntimeShader shader = new TrackedRuntimeShader("uniform shader child; half4 main(float2 p) { return child.eval(p); }");
     shader.setInputShader("child", new LinearGradient(0, 0, 16, 0, 0xffff0000, 0xff0000ff, Shader.TileMode.CLAMP));

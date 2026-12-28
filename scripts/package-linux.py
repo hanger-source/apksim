@@ -42,6 +42,9 @@ def add_runtime(archive, components, jars, arch, *, arm64_bridge=None, openjfx=N
     runtime = components / "build/work/runtime"
     (framework,) = (runtime / "lib").glob("android-all-instrumented-*.jar")
     machine = {"arm64": "aarch64", "x86_64": "x86_64"}[arch]
+    skija = jars / "skija" / ("arm64" if arch == "arm64" else "x64") / "libskija.so"
+    require_host_arch(skija, arch)
+    add(skija, "engine/work/runtime/libskija.so")
     with zipfile.ZipFile(ROOT / "work/lib" / framework.name) as android:
         member = android.getinfo(f"native/linux/{machine}/libandroid_runtime.so")
         entry = tarfile.TarInfo("engine/work/runtime/libandroid_runtime.so")
@@ -60,8 +63,15 @@ def add_runtime(archive, components, jars, arch, *, arm64_bridge=None, openjfx=N
         for source in sorted(ROOT.glob(pattern)):
             add(source, f"engine/{source.relative_to(ROOT)}")
     add(jars / "apksim.jar", "engine/work/apksim.jar")
-    for name in ("android-all-flat.jar", "lib", "fonts", "icu", "hyphen-data"):
+    for name in ("android-all-flat.jar", "fonts", "icu", "hyphen-data"):
         add(runtime / name, f"engine/work/runtime/{name}")
+    # The slim framework component can predate the host's Skija dependency.
+    for path in sorted((runtime / "lib").iterdir()):
+        if not path.name.startswith(("skija-shared-", "types-")):
+            add(path, f"engine/work/runtime/lib/{path.name}")
+    for prefix in ("skija-shared", "types"):
+        (binding,) = (jars / "runtime/lib").glob(f"{prefix}-*.jar")
+        add(binding, f"engine/work/runtime/lib/{binding.name}")
     if openjfx is not None:
         add(jars / "javafx-web.jar", "engine/work/javafx-web.jar")
         add(openjfx, "openjfx")

@@ -8,6 +8,7 @@ good-faith summary, not legal advice.
 
 | Component | Used for | License |
 |---|---|---|
+| [Skija](https://github.com/HumbleUI/Skija) 0.145.0 and HumbleUI Types 0.2.0 | Skia GPU binding on Linux | Apache 2.0, [Skia and its dependencies](https://skia.org/docs/user/license/) |
 | [Robolectric](https://github.com/robolectric/robolectric) (`robolectric`, `shadows-framework`, `sandbox`, `nativeruntime`, `annotations`, ...) | Android framework runtime on the JVM | MIT (some files copied from Android: Apache 2.0); notice below |
 | Android framework (`android-all-instrumented`, Robolectric's build of AOSP) and `libandroid_runtime`, fonts in `work/runtime` | The framework apps run on | Apache 2.0 (fonts: see the font files' own licenses, SIL OFL / Apache 2.0) |
 | [ASM](https://asm.ow2.io/) | Class inspection and rewriting | BSD 3-Clause |

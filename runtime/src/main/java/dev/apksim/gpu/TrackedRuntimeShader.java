@@ -40,6 +40,7 @@ public class TrackedRuntimeShader extends RuntimeShader {
       b.append(String.format("%s gpuRuns=%d created=%d effect=%d %s :: %s | ", where, c.uses()[0], c.uses()[1], c.uses()[2],
           c.why() == null ? "" : c.why(), first.substring(0, Math.min(70, first.length()))));
     });
+    if (GpuPass.GLES) b.append("GLES renderer=").append(SkijaRaster.renderer()).append(" | ");
     return b.append(GpuRenderNode.report()).append(" | ").append(GpuBitmaps.report()).toString();
   }
 
@@ -116,7 +117,7 @@ public class TrackedRuntimeShader extends RuntimeShader {
     final byte[] lastUniforms;
     boolean hasUniforms;
     int lastInputSignature;
-    long pending;
+    GpuPass pending;
     int pendingW;
     int pendingH;
 
@@ -186,7 +187,7 @@ public class TrackedRuntimeShader extends RuntimeShader {
 
   private final Compiled compiled;
   private final ByteBuffer uniforms;
-  private final float[] transform = new float[6];
+  private final float[] transform = new float[9];
   private final float[] values = new float[9];
   private final float[] localValues = new float[9];
   private final Matrix local = new Matrix();
@@ -221,21 +222,29 @@ public class TrackedRuntimeShader extends RuntimeShader {
   private static synchronized Compiled compile(String source) {
     Compiled c = PROGRAMS.get(source);
     if (c != null) return c;
-    if (Boolean.getBoolean("apksim.noGpu") || dev.apksim.Snapshot.ON || !dev.apksim.HostOs.MAC) {
+    if (Boolean.getBoolean("apksim.noGpu") || dev.apksim.Snapshot.ON || GpuPass.GLES && !SkijaRaster.available()) {
       c = new Compiled(null, 0, "disabled", Reason.shaderDisabled, new long[3]);
     } else {
       try {
-        GpuNative.ensureLoaded();
-        AgslTranslator.Program p = AgslTranslator.translate(source);
-        long pipeline = AgslCpuCompiler.compile(source);
+        AgslTranslator.Program p;
+        long pipeline;
+        if (GpuPass.GLES) {
+          var compiled = SkijaRaster.compile(source);
+          p = compiled.layout();
+          pipeline = compiled.id();
+        } else {
+          p = AgslTranslator.translate(source);
+          GpuNative.ensureLoaded();
+          pipeline = AgslCpuCompiler.compile(source);
+        }
         String[] error = new String[1];
-        if (pipeline == 0) {
+        if (!GpuPass.GLES && pipeline == 0) {
           pipeline = GpuNative.compile(p.msl(), error);
           if (pipeline == 0) {
             System.err.println("[apksim] shader stays on the CPU, Metal rejected it: " + firstLine(error[0]));
           }
         }
-        c = new Compiled(p, pipeline, pipeline == 0 ? firstLine(error[0]) : null, Reason.shaderCompile, new long[3]);
+        c = new Compiled(p, pipeline, pipeline == 0 ? (GpuPass.GLES ? "GLES compile" : firstLine(error[0])) : null, Reason.shaderCompile, new long[3]);
       } catch (AgslTranslator.Unsupported e) {
         c = new Compiled(null, 0, e.getMessage(), Reason.shaderTranslation, new long[3]);
       }
@@ -399,10 +408,9 @@ public class TrackedRuntimeShader extends RuntimeShader {
     return mode == Shader.TileMode.CLAMP || Integer.valueOf(0).equals(mode);
   }
 
-  private long submit(long[] inputTextures, int w, int h) {
-    if (inputTextures == null) return GpuNative.submit(compiled.pipeline(), uniforms, compiled.program().uniformBytes(), transform, w, h);
-    return GpuNative.submitInputs(compiled.pipeline(), uniforms, compiled.program().uniformBytes(), transform, w, h, inputTextures,
-        (1 << inputTextures.length) - 1);
+  private GpuPass submit(long[] inputs, int w, int h) {
+    return GpuPass.submit(compiled.pipeline(), uniforms, compiled.program().uniformBytes(), transform, w, h,
+        inputs, inputs == null ? 0 : (1 << inputs.length) - 1);
   }
 
   @Override
@@ -470,10 +478,10 @@ public class TrackedRuntimeShader extends RuntimeShader {
         // A software Canvas (Canvas(bitmap)) draws at once, so one bitmap per shader serves every such draw: a slot
         // per canvas would fill the slots with canvases an app makes per draw.
         if (!buildTransform(x, y)) return Reason.shaderMatrix.reject();
-        long handle = submit(inputTextures, w, h);
-        if (handle == 0) return Reason.shaderMetal.reject();
+        GpuPass handle = submit(inputTextures, w, h);
+        if (handle == null) return Reason.shaderMetal.reject();
         try {
-          ByteBuffer pixels = GpuNative.collectView(handle);
+          ByteBuffer pixels = handle.read();
           if (pixels == null) return Reason.shaderMetal.reject();
           if (immediate == null || immediate.getWidth() != w || immediate.getHeight() != h) {
             immediate = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
@@ -481,7 +489,7 @@ public class TrackedRuntimeShader extends RuntimeShader {
           pixels.position(0).limit(w * h * 4);
           immediate.copyPixelsFromBuffer(pixels);
         } finally {
-          GpuNative.releaseHandle(handle);
+          handle.close();
         }
         renders++;
         compiled.uses()[0]++;
@@ -497,25 +505,22 @@ public class TrackedRuntimeShader extends RuntimeShader {
       boolean sameMatrix = slot.lastLocal != null && Arrays.equals(localValues, slot.lastLocal);
       boolean sameArea = slot.output != null && sameMatrix && x == slot.lastX && y == slot.lastY && w == slot.lastW && h == slot.lastH;
       if (sameArea && slot.uniformsMatch(uniforms, uniformBytes) && inputSig == slot.lastInputSignature) {
-        if (slot.pending != 0) {
+        if (slot.pending != null) {
           // Animation just stopped on the previous frame: publish its pending result now.
-          long pending = slot.pending;
-          slot.pending = 0;
+          GpuPass pending = slot.pending;
+          slot.pending = null;
           boolean fits = slot.pendingFits(w, h);
           try {
             long c0 = System.nanoTime();
-            ByteBuffer pixels = fits ? GpuNative.collectView(pending) : null;
+            ByteBuffer pixels = fits ? pending.read() : null;
             collectNanos += System.nanoTime() - c0;
             if (pixels != null) {
               long p0 = System.nanoTime();
               slot.publish(pixels, x, y, w, h);
               publishNanos += System.nanoTime() - p0;
-            } else if (!fits) {
-              GpuNative.collect(pending, null);
-              pending = 0;
             }
           } finally {
-            if (pending != 0) GpuNative.releaseHandle(pending);
+            pending.close();
           }
         }
         slot.lastDrawn = System.nanoTime();
@@ -525,25 +530,22 @@ public class TrackedRuntimeShader extends RuntimeShader {
       if (!buildTransform(x, y)) return Reason.shaderMatrix.reject();
       long t0 = System.nanoTime();
       boolean pipeline = allowPipeline && sameArea;
-      if (slot.pending != 0) {
+      if (slot.pending != null) {
         // Last frame's GPU work: normally done by now. Only read back if we will publish it.
-        long pending = slot.pending;
-        slot.pending = 0;
+        GpuPass pending = slot.pending;
+        slot.pending = null;
         boolean keep = pipeline && slot.pendingFits(w, h);
         try {
           long c0 = System.nanoTime();
-          ByteBuffer pixels = keep ? GpuNative.collectView(pending) : null;
+          ByteBuffer pixels = keep ? pending.read() : null;
           collectNanos += System.nanoTime() - c0;
           if (pixels != null) {
             long p0 = System.nanoTime();
             slot.publish(pixels, x, y, w, h);
             publishNanos += System.nanoTime() - p0;
-          } else if (!keep) {
-            GpuNative.collect(pending, null);
-            pending = 0;
           }
         } finally {
-          if (pending != 0) GpuNative.releaseHandle(pending);
+          pending.close();
         }
       }
       slot.lastDrawn = System.nanoTime();
@@ -551,20 +553,20 @@ public class TrackedRuntimeShader extends RuntimeShader {
         // An animation: start this frame's pixels and show last frame's, one frame behind, so the
         // main thread never waits for the GPU.
         slot.pending = submit(inputTextures, w, h);
-        if (slot.pending == 0) return Reason.shaderMetal.reject();  // no target, or too many inputs: the CPU, and nothing recorded as done
+        if (slot.pending == null) return Reason.shaderMetal.reject();  // no target, or too many inputs: the CPU, and nothing recorded as done
         slot.pendingW = w;
         slot.pendingH = h;
         IN_FLIGHT.add(this);
       } else {
         // First appearance, move/resize, or offscreen Canvas: wait for exact pixels for this draw.
-        long handle = submit(inputTextures, w, h);
-        if (handle == 0) return Reason.shaderMetal.reject();
+        GpuPass handle = submit(inputTextures, w, h);
+        if (handle == null) return Reason.shaderMetal.reject();
         try {
-          ByteBuffer pixels = GpuNative.collectView(handle);
+          ByteBuffer pixels = handle.read();
           if (pixels == null) return Reason.shaderMetal.reject();
           slot.publish(pixels, x, y, w, h);
         } finally {
-          GpuNative.releaseHandle(handle);
+          handle.close();
         }
       }
       renderNanos += System.nanoTime() - t0;
@@ -583,6 +585,12 @@ public class TrackedRuntimeShader extends RuntimeShader {
   }
 
   private boolean buildTransform(int x, int y) {
+    if (GpuPass.GLES) {
+      inverse.set(local);
+      inverse.postTranslate(-x, -y);
+      inverse.getValues(transform);
+      return true;
+    }
     if (!local.invert(inverse)) return false;
     inverse.getValues(values);
     // Target pixel (px, py) is canvas point (px + x, py + y); carry that into shader space.
@@ -636,23 +644,20 @@ public class TrackedRuntimeShader extends RuntimeShader {
         boolean anyPending = false;
         for (Iterator<Slot> si = shader.slots.iterator(); si.hasNext(); ) {
           Slot slot = si.next();
-          if (slot.pending == 0) continue;
+          if (slot.pending == null) continue;
           boolean dead = slot.owner.get() == null;
           boolean idle = slot.lastDrawn - stale <= 0;
           if (dead || idle) {
-            long pending = slot.pending;
-            slot.pending = 0;
+            GpuPass pending = slot.pending;
+            slot.pending = null;
             boolean keep = !dead && slot.pendingFits(slot.lastW, slot.lastH);
             try {
-              ByteBuffer pixels = keep ? GpuNative.collectView(pending) : null;
+              ByteBuffer pixels = keep ? pending.read() : null;
               if (pixels != null) {
                 slot.publish(pixels, slot.lastX, slot.lastY, slot.lastW, slot.lastH);
-              } else if (!keep) {
-                GpuNative.collect(pending, null);
-                pending = 0;
               }
             } finally {
-              if (pending != 0) GpuNative.releaseHandle(pending);
+              pending.close();
             }
           } else {
             anyPending = true;
@@ -664,7 +669,7 @@ public class TrackedRuntimeShader extends RuntimeShader {
         TrackedRuntimeShader shader = it.next();
         for (Iterator<Slot> si = shader.slots.iterator(); si.hasNext(); ) {
           Slot slot = si.next();
-          if (slot.pending != 0) continue;
+          if (slot.pending != null) continue;
           boolean dead = slot.owner.get() == null;
           boolean idle = slot.lastDrawn - stale <= 0;
           if (dead || (idle && shader.slots.size() > 1)) {
@@ -687,9 +692,9 @@ public class TrackedRuntimeShader extends RuntimeShader {
       for (Iterator<TrackedRuntimeShader> it = IN_FLIGHT.iterator(); it.hasNext(); ) {
         TrackedRuntimeShader shader = it.next();
         for (Slot slot : shader.slots) {
-          if (slot.pending != 0) {
-            GpuNative.collect(slot.pending, null);
-            slot.pending = 0;
+          if (slot.pending != null) {
+            slot.pending.close();
+            slot.pending = null;
           }
         }
         it.remove();

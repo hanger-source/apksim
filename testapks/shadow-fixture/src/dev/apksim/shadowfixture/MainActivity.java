@@ -37,6 +37,10 @@ public class MainActivity extends Activity {
 
   private void show(Intent intent) {
     Uri link = intent.getData();
+    if (link != null && "gpu".equals(link.getHost())) {
+      setContentView(new ShaderView(this));
+      return;
+    }
     String shadow = link == null ? "none" : link.getQueryParameter("shadow");
     boolean layer = link != null && link.getBooleanQueryParameter("layer", false);
     float dp = getResources().getDisplayMetrics().density;

@@ -15,7 +15,9 @@ Message ports are missing without a word ("Not done" below).
 
 Set `APKSIM_OPENJFX` to the directory of Linux JavaFX modules at build and launch. The separate
 `runtime/src/linux/java` sources compile against JavaFX 26 on JDK 24. The Mac class path is unchanged.
-Glass runs headless with software Prism even when SDL displays the Android frame on a desktop.
+Glass runs headless. With DISPLAY, Prism selects its pipeline using its driver checks.
+Without DISPLAY the launcher selects software Prism. Use `--jvm -Dprism.verbose=true`
+to inspect the actual pipeline independently of SDL and HWUI.
 `FxPage` hosts a WebView on the JavaFX thread.
 `AndroidSurface` implements OpenJFX's embedding interface. Its `EmbeddedWindow` uses the Android
 viewport size independently of the virtual desktop. WebView zoom accounts for Android density.

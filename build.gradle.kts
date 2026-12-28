@@ -5,15 +5,29 @@ plugins { java }
 repositories { mavenCentral(); google() }
 java { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
 sourceSets { main { java.srcDirs("runtime/src/main/java") } }
+val skijaVersion = "0.145.0"
+val linuxSkija by configurations.creating { isTransitive = false }
 dependencies {
     implementation("org.robolectric:robolectric:4.18.1")
     implementation("junit:junit:4.13.2")
+    implementation("io.github.humbleui:skija-shared:$skijaVersion")
+    for (cpu in listOf("x64", "arm64")) linuxSkija("io.github.humbleui:skija-linux-$cpu:$skijaVersion")
     compileOnly("org.robolectric:android-all:17-robolectric-16653203")
     runtimeOnly("org.robolectric:android-all-instrumented:17-robolectric-16653203-i7")
     // Robolectric brings 1.0.19; 1.0.20 is the same files plus native/linux/aarch64 (the arm64 Linux image).
     runtimeOnly("org.robolectric:nativeruntime-dist-compat:1.0.20")
 }
+// A Mac can package either Linux target. Don't put either JNI library on the Mac class path.
+tasks.register<Copy>("linuxSkija") {
+    from({ linuxSkija.files.map { zipTree(it) } }) {
+        include("io/github/humbleui/skija/linux/*/libskija.so")
+        eachFile { path = path.substringAfter("linux/") }
+        includeEmptyDirs = false
+    }
+    into("work/skija")
+}
 tasks.register<Copy>("deps") {
+    if (System.getProperty("os.name") == "Linux") dependsOn("linuxSkija")
     // Delete any stale *.jar / *.aar left from an earlier Robolectric or android-all version, while keeping
     // unpacked .jar twins of resolved .aar files (setup.sh / linux-build unpack .aar -> .jar right after `deps`).
     val runtimeCp = configurations.runtimeClasspath

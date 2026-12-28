@@ -42,6 +42,7 @@ runs:
         path: |
           work/lib
           work/runtime/lib
+          work/skija
         key: apksim-libs-v1-${{ hashFiles('build.gradle.kts', 'settings.gradle.kts', 'scripts/relocate-libs.java', '.github/actions/linux-build/action.yml') }}
     # (Without what Gradle writes there, module by module: the key is worked out again after the build, which took up to
     # 7 s. A source folder must never be left out, or its change would get an old APK.)

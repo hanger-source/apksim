@@ -13,8 +13,19 @@ Choose `x86_64` or `arm64` for the machine that runs the JVM, independent of the
 machine and of the APK.
 
 ```sh
+gradle deps linuxSkija
+scripts/build.sh
 python3 -B scripts/package-linux.py --arch x86_64 > linux.tar
 ```
+
+The Skija native libraries are extracted from the matching Maven artifacts into
+`work/skija/{x64,arm64}`. Only the requested target is packaged. Provide
+libGL.so.1, libEGL.so.1, libGLESv2.so.2, libfontconfig.so.1 and a hardware driver.
+On a server with no X11 or Wayland session the launcher requests surfaceless EGL
+unless EGL_PLATFORM was set. Check access to the GPU render device as the launch user.
+Run `python3 -B scripts/shadow-check.py --gpu --engine /path/to/engine/apksim`
+from a checkout. A software renderer cannot pass this test. See
+[rendering](internals/rendering.md#gpu-fallbacks-and-shader-profiles).
 
 Optional build inputs
 

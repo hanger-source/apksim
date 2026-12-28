@@ -10,22 +10,23 @@ run, one with HWUI as Robolectric ships it (-Dapksim.hwui=stock), and each kind 
 
 The window check reads the composited Mac or SDL display across a trip to Home and back.
 
-    scripts/shadow-check.py [--stock] [--headless] [--engine PATH]     --stock checks HWUI as shipped, which fails"""
+    scripts/shadow-check.py [--gpu] [--stock] [--headless] [--engine PATH]     --stock checks HWUI as shipped, which fails"""
 import argparse
 from pathlib import Path
 import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
 APK = ROOT / "testapks/shadow-fixture/shadow-fixture.apk"
-import tempfile
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--stock", action="store_true")
 parser.add_argument("--headless", action="store_true")
+parser.add_argument("--gpu", action="store_true", help="compare host shader and bitmap outputs with CPU HWUI")
 parser.add_argument("--engine", type=Path, default=ROOT / "apksim")
 args = parser.parse_args()
 LINUX = sys.platform.startswith("linux")
@@ -42,6 +43,8 @@ class Instance:
         self.shots = OUT / name / "tmp"
         self.shots.mkdir(parents=True, exist_ok=True)
         mode = ["--window", "background" if LINUX else "canvas"] if window else ["--headless"]
+        if args.gpu:
+            mode += ["--device", "384x720px@160dpi", "--status-bar", "off", "--nav-bar", "off"]
         with self.log.open("w") as f:
             self.app = subprocess.Popen([str(args.engine.resolve()), "--no-defaults", *mode, "--control", "auto",
                                          "--jvm", "-Duser.home=" + str(OUT / name), *options, str(APK)],
@@ -109,7 +112,62 @@ def check(ok, what):
     print(("ok   " if ok else "FAIL ") + what, flush=True)
 
 
-OUT.mkdir(parents=True, exist_ok=True)
+def gpu_frames(name, *options):
+    from png_pixels import read_rows
+    instance = Instance(name, *options)
+    try:
+        instance.ask("open", "shadowfixture://gpu")
+        frames = []
+        for i in range(2):
+            if i:
+                instance.ask("tap", "96", "100")
+            time.sleep(.5)
+            assert instance.ask("settle", "15000").startswith("settled")
+            shot = instance.shots / f"frame-{i}.png"
+            instance.ask("shot", str(shot))
+            w, h, channels, rows = read_rows(shot)
+            assert (w, h) == (384, 720)
+            def pixel(x, y):
+                return tuple(rows[y][channels*x:channels*x+3])
+            expected = (208, 64, 32) if i else (32, 96, 208)
+            for y in (360, 600):
+                check(pixel(96, y) == expected and pixel(288, y) == (64, 192, 96),
+                      f"{name} frame {i} image generation in band {y}")
+            check((pixel(64, 120)[0] > pixel(320, 120)[0]) == bool(i)
+                  and pixel(64, 200)[2] > pixel(64, 40)[2], f"{name} frame {i} shader axes")
+            if name == "gpu":
+                # At the scaled hard edge Skia rounds coordinates to 1/16 texel.
+                # Compare the host with exact bilinear weights at pixel centers here.
+                for x in range(186, 198):
+                    weight = (x + .5 - 186) / 12
+                    rgb = [round(a + (b-a)*weight) for a, b in zip(expected, (64, 192, 96))]
+                    check(all(abs(channel-target) <= 1 for y in range(480, 720)
+                              for channel, target in zip(pixel(x, y), rgb)), f"linear edge column {x}")
+            frames.append(b"".join(row if y < 480 else row[:186*channels] + row[198*channels:]
+                                   for y, row in enumerate(rows)))
+        report = instance.ask("shaders")
+        print(report[:600])
+        if name == "gpu":
+            if LINUX and ("GLES renderer=unused" in report or "GLES raster unavailable" in instance.text()):
+                sys.exit("GLES unavailable, no GPU result")
+            check(bool(re.search(r"GPU gpuRuns=[1-9]", report)) and bool(re.search(r"GPU\(inputs\) gpuRuns=[1-9]", report)),
+                  "both runtime shaders ran on the GPU")
+            check(bool(re.search(r"scaled bitmaps: .*made=[1-9]", report)), "bitmap resampled")
+        else:
+            check("GPU gpuRuns=" not in report and "GPU(inputs)" not in report, "CPU reference")
+        return frames
+    finally:
+        instance.quit()
+
+
+if args.gpu:
+    reference = gpu_frames("cpu", "--jvm", "-Dapksim.noGpu=true")
+    actual = gpu_frames("gpu")
+    for i, (a, b) in enumerate(zip(reference, actual)):
+        error = max(abs(x-y) for x, y in zip(a, b))
+        check(len(a) == len(b) and error <= 2, f"frame {i} maximum channel delta {error}")
+    sys.exit(1 if failed else 0)
+
 stock = Instance("stock", "--jvm", "-Dapksim.hwui=stock")
 options = ["--jvm", "-Dapksim.hwui=stock"] if args.stock else []
 ours = Instance("ours", *options)
