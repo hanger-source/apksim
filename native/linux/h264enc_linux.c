@@ -55,6 +55,7 @@ typedef struct {
   int kbps;
   int maxBps;  // spatial layer peak set at open (0 if left to level's own)
   long long lastMs;  // the last frame's present time (ms; 0 before the first)
+  uint64_t frames;
   double gapMs;  // the time between frames, smoothed
   int rate;  // the target the encoder has now (bits/s)
 } OpenH264Ctx;
@@ -65,6 +66,7 @@ typedef struct {
 // 60 fps share, which keeps the average near --bitrate; after a pause the next frames (a new screen, the stream's
 // two refinements of a still one) get up to RATE_MAX times it. The first frame counts as after a short pause
 // (RATE_FIRST_GAP_MS), which also lowers the encoder's starting quantizer.
+#define OH264_FPS 60
 #define RATE_GAP_MS 100
 #define RATE_FIRST_GAP_MS 33
 #define RATE_MIN 0.5
@@ -77,7 +79,7 @@ static void oh264SetRate(OpenH264Ctx *c, long long ms) {
     c->gapMs = c->gapMs * 0.75 + d * 0.25;
   }
   c->lastMs = ms ? ms : 1;
-  double f = c->gapMs * 60 / 1000;
+  double f = c->gapMs * OH264_FPS / 1000;
   f = f < RATE_MIN ? RATE_MIN : f > RATE_MAX ? RATE_MAX : f;
   double wantD = c->kbps * 1000.0 * f;
   if (wantD > 200000000.0) wantD = 200000000.0;
@@ -106,7 +108,7 @@ static ISVCEncoder *oh264OpenRaw(int w, int h, int kbps, int peakBps, const H264
   p.iPicHeight = h;
   p.iTargetBitrate = kbps * 1000;
   p.iRCMode = RC_BITRATE_MODE;
-  p.fMaxFrameRate = 60;
+  p.fMaxFrameRate = OH264_FPS;
   p.iSpatialLayerNum = 1;
   p.iTemporalLayerNum = 1;
   p.uiIntraPeriod = 0;  // keyframes only when asked for
@@ -118,7 +120,7 @@ static ISVCEncoder *oh264OpenRaw(int w, int h, int kbps, int peakBps, const H264
   SSpatialLayerConfig *l = &p.sSpatialLayers[0];
   l->iVideoWidth = w;
   l->iVideoHeight = h;
-  l->fFrameRate = 60;
+  l->fFrameRate = OH264_FPS;
   l->iSpatialBitrate = kbps * 1000;
   // Room for setRate's targets and live adaptive bitrate up to 16 Mbps (OpenH264's ENCODER_OPTION_MAX_BITRATE does not
   // raise the spatial layer peak after open).
@@ -209,7 +211,9 @@ static size_t oh264Encode(void *ctx, const uint8_t *yuv, int w, int h, long long
   pic.pData[0] = (uint8_t *)yuv;
   pic.pData[1] = (uint8_t *)(yuv + (size_t)w * h);
   pic.pData[2] = pic.pData[1] + (size_t)(w / 2) * (h / 2);
-  pic.uiTimeStamp = micros / 1000;
+  // The codec budgets at a fixed cadence, starting at zero. oh264SetRate already
+  // accounts for idle time and bursts. The caller keeps the real presentation time.
+  pic.uiTimeStamp = c->frames++ * 1000 / OH264_FPS;
   SFrameBSInfo info;
   memset(&info, 0, sizeof info);
   if ((*c->enc)->EncodeFrame(c->enc, &pic, &info) != cmResultSuccess || info.eFrameType == videoFrameTypeSkip
