@@ -2242,7 +2242,8 @@ public class Host {
       Intent next = start.intent;
       ActivityController<? extends Activity> asking = stack.isEmpty() ? null : stack.peek();
       Activity requester = asking == null ? null : asking.get();
-      boolean forResult = requester != null && start.requestCode >= 0;
+      ActivityResults.Request request = requester != null && start.requestCode >= 0
+          ? ActivityResults.request(asking, start) : null;
       ComponentName c = next.getComponent();
       // Delivered by the system for another app (SystemLink): the token its result goes back under.
       int token = next.getIntExtra(SystemLink.TOKEN_EXTRA, 0);
@@ -2255,8 +2256,8 @@ public class Host {
           if (other != null) c = other;
         }
         if (c == null) {
-          if (forResult) {
-            results.outside(asking, next);  // a picker, or cancelled
+          if (request != null) {
+            results.outside(request);  // a picker, or cancelled
           } else if (android.provider.Settings.ACTION_SETTINGS.equals(next.getAction()) && next.getPackage() == null) {
             // Apps expect a system Settings activity. Give the user a way back when there is none.
             System.err.println("[apksim] Android Settings is unavailable. Use locale fr-FR or launch with --locale fr-FR.");
@@ -2278,16 +2279,16 @@ public class Host {
       if (!c.getPackageName().equals(System.getProperty("apksim.package"))) {
         if (SystemLink.startable(c)) {
           // Another app the system runs: it opens there, and a result comes back with `system result`.
-          SystemLink.start(forResult ? results.elsewhere(asking, next) : 0, next, c);
-        } else if (forResult) {
-          results.outside(asking, next);
+          SystemLink.start(request != null ? results.elsewhere(request) : 0, next, c);
+        } else if (request != null) {
+          results.outside(request);
         } else if (!DeviceControls.openOnHost(next)) {
           System.err.println("[apksim] intent leaves the app, ignored: " + next);
         }
         continue;
       }
       // (One started for another app's result is a new activity: an onNewIntent would lose its token.)
-      if (!forResult && token == 0 && deliverToRunning(c.getClassName(), next)) continue;
+      if (request == null && token == 0 && deliverToRunning(c.getClassName(), next)) continue;
       List<ActivityController<? extends Activity>> cleared = clearsTask(next) ? new ArrayList<>(stack) : List.of();
       start(c.getClassName(), next);
       // The task's earlier activities finish (issue 892), and a no-history one (a splash, a sign-in screen) once an
@@ -2299,7 +2300,7 @@ public class Host {
         if (covered && !requester.isFinishing()) requester.finish();
         return null;
       });
-      if (forResult) results.started(stack.peek(), asking, next);
+      if (request != null) results.started(stack.peek(), request);
       if (token != 0) results.startedFor(stack.peek(), token);
     }
     while (!stack.isEmpty() && stack.peek().get().isFinishing()) {

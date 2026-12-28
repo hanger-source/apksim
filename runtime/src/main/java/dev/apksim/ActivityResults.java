@@ -12,6 +12,7 @@ import java.util.ArrayList;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.WeakHashMap;
 import org.robolectric.android.controller.ActivityController;
 import org.robolectric.shadows.ShadowActivity;
 
@@ -24,8 +25,22 @@ import org.robolectric.shadows.ShadowActivity;
  * as if the user pressed Back.
  */
 final class ActivityResults {
+  // Robolectric records a distinct start with its request code, but stores the optional
+  // fragment name separately, keyed by Intent.filterEquals(). Equal launches can have
+  // different recipients and an app can change an Intent before the child finishes.
+  // Associate the name with the actual queued start. Discarded starts retain nothing.
+  private static final Map<ShadowActivity.IntentForResult, String> targets = new WeakHashMap<>();
+
+  static synchronized void target(ShadowActivity.IntentForResult start, String who) {
+    targets.put(start, who);
+  }
+
+  static synchronized Request request(ActivityController<? extends Activity> caller, ShadowActivity.IntentForResult start) {
+    return new Request(caller, start.intent, targets.remove(start), start.requestCode);
+  }
+
   /** {@code record}: the activity that asks, which may be recreated before the answer: then the new instance gets it. */
-  private record Request(ActivityController<? extends Activity> record, Intent intent) {
+  record Request(ActivityController<? extends Activity> record, Intent intent, String who, int requestCode) {
     Activity requester() {
       return record.get();
     }
@@ -64,14 +79,14 @@ final class ActivityResults {
   private DocumentChooser chooser;
 
   /** An in-app activity started for a result: its result goes to the requester when it finishes. */
-  void started(ActivityController<? extends Activity> c, ActivityController<? extends Activity> requester, Intent intent) {
-    inApp.put(c, new Request(requester, intent));
+  void started(ActivityController<? extends Activity> c, Request request) {
+    inApp.put(c, request);
   }
 
   /** A for-result intent the system starts in another app: the id its result comes back under. */
-  int elsewhere(ActivityController<? extends Activity> requester, Intent intent) {
+  int elsewhere(Request request) {
     int id = nextId++;
-    elsewhere.put(id, new Request(requester, intent));
+    elsewhere.put(id, request);
     return id;
   }
 
@@ -122,8 +137,8 @@ final class ActivityResults {
   }
 
   /** A for-result intent no activity here handles: a picker, something the Mac opens, or cancelled. */
-  void outside(ActivityController<? extends Activity> requester, Intent intent) {
-    Request r = new Request(requester, intent);
+  void outside(Request r) {
+    Intent intent = r.intent();
     String action = String.valueOf(intent.getAction());
     if (action.equals("android.content.pm.action.REQUEST_PERMISSIONS")) return;  // Permissions answers these
     boolean picker = action.equals(Intent.ACTION_OPEN_DOCUMENT) || action.equals(Intent.ACTION_GET_CONTENT)
@@ -348,6 +363,6 @@ final class ActivityResults {
 
   private static void deliver(Request r, int code, Intent data) {
     if (r.requester().isDestroyed()) return;
-    shadowOf(r.requester()).receiveResult(r.intent(), code, data);
+    shadowOf(r.requester()).internalCallDispatchActivityResult(r.who(), r.requestCode(), code, data);
   }
 }
