@@ -146,6 +146,7 @@ public final class AppLoader {
    */
   public static ClassLoader of(Class<?> c) {
     ClassLoader defining = c.getClassLoader();
+    if (defining == null) return c.isPrimitive() ? null : SystemLoader.BOOT;
     AppLoader app = current;
     return app != null && defining == SYSTEM && AppCallbacks.fromApk(c) ? app.loader : defining;
   }
