@@ -78,6 +78,47 @@ Do not pass stream state or allocator callbacks between implementations.
 The native loader did not expose u_strFromUTF8_78. The separate host ICU 78 control ran the same conversion
 at a median 2589 ns with 2731 UTF-16 units. This estimates a potential saving before bridge costs.
 Consider a narrow conversion binding if version and error semantics match. Retain guest data and object
-ownership. For JNI the sampled host libc offsets resolved via addr2line to syscall, not a specific syscall
-number. Investigate bridge transitions or batching separately. The two GL queries say nothing about drawing
+ownership. For JNI the sampled host libc offsets resolved via addr2line to syscall. The trace below
+identifies the callers. The two GL queries say nothing about drawing
 throughput. No end-to-end speedup, active application load or WSLg result is implied.
+
+## JNI syscall attribution
+
+Copy jni-trace.py and jni-cost.c to the same scratch directory. Use strace with stack unwinding
+on the test JVM alone. Trace files can contain local paths. Keep them private. Use fresh directories
+and read timings only from an untraced run. Tracing changes the calibrated batch length dramatically.
+
+```bash
+bash run.sh native native-trace trace
+bash run.sh bridge guest-trace trace
+bash run.sh bridge guest-stacks stacks
+for run in native-trace guest-trace guest-stacks; do python3 jni-trace.py "$run"; done
+gcc -O2 jni-cost.c -o jni-cost
+./jni-cost
+```
+
+With the APK and engine above and libberberis_arm64.so 6ca4f883ab37, the untraced tiny JNI call
+measured 1838 ns. The native trace had no gettid or rt_sigprocmask in any of seven batches of
+2,097,152 calls. The translated stack trace had seven batches of 128 calls. Each interval between
+thread CPU clocks includes one extra transition into the ending timer. All four sites below appeared
+903 times each, exactly 7 × (128 + 1). The integer control does all its work inside one JNI call and
+shows two sets per interval including that timer. The unfiltered trace with 256 calls per batch had
+the same scaling and one additional gettid in one batch. Use stacks to distinguish unrelated calls.
+
+| Host caller | Syscall on Linux x86_64 | Return offset in library |
+| --- | --- | --- |
+| RunGuestJNIFunction → ToGuestJNIEnv | gettid (186) | libdroiduin_arm64_bridge.so +0x213e3 |
+| RunGuestCall → GetCurrentGuestThread → AttachCurrentThread | rt_sigprocmask (14), SIG_BLOCK | libberberis_arm64.so +0x5b86d7 |
+| Same attach path | gettid (186) | libberberis_arm64.so +0x5b86ec |
+| Same attach path | rt_sigprocmask (14), SIG_SETMASK | libberberis_arm64.so +0x5b8804 |
+
+The independent jni-cost control prints mode and ns per iteration. Median of nine rounds before
+and after the untraced run: mode 0 loop only 0.33/0.33 ns, 1 two gettid calls 739/742 ns,
+2 block and restore 852/852 ns, 3 all four in order 1597/1598 ns. The control uses a separate
+process. This cost comparison does not predict the exact saving of a bridge change.
+
+An optimization belongs at the thread-local lookup in the bridge. Reuse a fully attached thread
+before entering the protected attach path and validate the current JNIEnv and function table before
+reusing a binding. Preserve signal protection during attachment and account for reentrancy, detach,
+thread exit and fork reset. Recheck the per-call counts and untraced latency independently.
+This workload covers steady-state Java-to-guest calls on one thread only.

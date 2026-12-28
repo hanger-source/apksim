@@ -30,7 +30,15 @@ elif [[ "$mode" != native ]]; then
   exit 2
 fi
 cd "$out"
-"${prefix[@]}" python3 - "$ENGINE/apksim" --headless --no-autofill --control auto --timeout 45 \
+trace=()
+if [[ ${3:-} == trace || ${3:-} == stacks ]]; then
+  # -D keeps the JVM as the driver's child. Per-thread logs isolate adapter-bench.
+  trace=(strace -D -ff -ttt -n -i -s 128 -o "$out/sys")
+  if [[ $3 == stacks ]]; then
+    trace+=(-k --stack-trace-frame-limit=10 -e trace=gettid,rt_sigprocmask,clock_gettime,write)
+  fi
+fi
+"${prefix[@]}" python3 - "${trace[@]}" "$ENGINE/apksim" --headless --no-autofill --control auto --timeout 45 \
   --jvm "-Duser.home=$APKSIM_HOME" "${args[@]}" --activity dev.apksim.adapterfixture/.ProfileActivity "$base/profile.apk" <<'PY'
 import glob, os, re, shutil, socket, subprocess, sys, time
 from pathlib import Path
