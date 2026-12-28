@@ -70,6 +70,8 @@ final class ControlCheck {
     expect("log: typed text is a length", logged("type a b").equals("type (3 characters)") && logged("type64 YWI=").equals("type64 (4 Base64 characters)")
         && logged("autofill fill a=b").equals("autofill fill (3 characters)") && logged("devpush p.k abc").equals("devpush p.k (3 characters)")
         && logged("system deliver p.k a=b").equals("system deliver p.k (3 characters)"));
+    expect("log: encoded clipboard payloads stay private",
+        logged("checked clipboard --base64 set YWJj").equals("checked clipboard --base64"));
     expect("log: clipboard text is a length, all its words", logged("clipboard set hunter2").equals("clipboard set (7 characters)")
         && logged("clipboard set a b c").equals("clipboard set (5 characters)") && logged("checked clipboard set hunter2").equals("checked clipboard set (7 characters)"));
     expect("log: an auth token is a length", logged("auth 0123456789abcdef").equals("auth (16 characters)")
@@ -131,6 +133,10 @@ final class ControlCheck {
     String[] tap = {"tap", "2", "3"};
     expect("a bound writer must claim the connection", Answers.isFailed(bound.admit(reader, tap, 0)));
     expect("bound claims do not expose a transferable id", "ok".equals(bound.admit(writer, claim, 1)));
+    expect("a bound reader cannot export or replace the clipboard",
+        Answers.isFailed(bound.admit(reader, new String[] {"clipboard", "--base64", "get"}, 2))
+        && Answers.isFailed(bound.admit(reader, new String[] {"clipboard", "--base64", "set", "YWJj"}, 2))
+        && bound.admit(writer, new String[] {"clipboard", "--base64", "get"}, 3) == null);
     expect("a reader observes without disturbing a waiting writer",
         bound.admit(reader, new String[] {"nodes"}, WriteLease.IDLE + 1) == null
         && Answers.isFailed(bound.admit(reader, new String[] {"claim", "--force"}, WriteLease.IDLE + 2))

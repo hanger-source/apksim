@@ -70,7 +70,7 @@ click at a point of the window's content, in points from its top left, sent thro
 which view takes it), `skin [NAME|off]` (`Skinning`: a stored skin around the screen; alone, where it falls), `window close` (as the close button: while a stream viewer is attached, apksim beam's
 tab, or in canvas mode, it only hides the window),
 `animscale 10|1|0|toggle`, `memory [moderate|low|critical]`, `home`/`resume`, `lock`/`unlock` (a click on the window
-also returns), `open URL` (deep link into the app, `DeviceControls.link`: the activity a browser's intent (VIEW, BROWSABLE) resolves to, else, for a filter with DEFAULT but not BROWSABLE, the plain VIEW of `am start -a VIEW -d URL` (issue 1046: links kept for test automation or other apps answered "no activity in PKG handles URL"); `restart URL` resolves the same way; `adb-check.py` compares both with `am start`, with and without `-p`, on the test app's `apksim-qa://` links. A redirect from the Mac's sign-in session needs BROWSABLE, as from a browser; `am start -c android.intent.category.BROWSABLE` asks for one), `clipboard [set TEXT]`, `record start [file.mov|file.mp4]|stop|toggle` (Mac
+also returns), `open URL` (deep link into the app, `DeviceControls.link`: the activity a browser's intent (VIEW, BROWSABLE) resolves to, else, for a filter with DEFAULT but not BROWSABLE, the plain VIEW of `am start -a VIEW -d URL` (issue 1046: links kept for test automation or other apps answered "no activity in PKG handles URL"); `restart URL` resolves the same way; `adb-check.py` compares both with `am start`, with and without `-p`, on the test app's `apksim-qa://` links. A redirect from the Mac's sign-in session needs BROWSABLE, as from a browser; `am start -c android.intent.category.BROWSABLE` asks for one), `clipboard [--base64] [get|copy|set TEXT]`, `record start [file.mov|file.mp4]|stop|toggle` (Mac
 window only; a `.mp4` name gets MP4, else QuickTime; the last picture is held to the stop time, so the file lasts as long as the recording), `reveal`, `pinch CX CY FROM TO [ms]` (two fingers), `rotate left|right|portrait|landscape`,
 `zoom actual|fit|in|out` (window size only), `permission [allow|deny|grant NAME|revoke NAME|reset]`,
 `notifications [open N|KEY|last|clear|watch|shell|action KEY N|dismiss KEY]` (`Notifications`; for the system
@@ -552,6 +552,15 @@ there is no limit on wrong tokens: use a long random one. Any first line shaped 
 is answered `ok`, so a client may always send it. `scripts/drive.py` reads `APKSIM_CONTROL_TOKEN_FILE`; `ctl.py`,
 `mcp.py` and serve do not send a token yet (they start instances without one). The JVM client (`client/`, docs/jvm-client.md) always makes one, and reads two launcher lines, `[apksim] control port N` (`--control auto`) and `[apksim] exit N: REASON`: keep their form, and that of `stream`'s JPEG frames, which `ApksimFrames` reads (`client-check.sh` fails otherwise). `scripts/check-control-auth.sh` (CI,
 `ControlCheck`). The adb port has no such option.
+
+## Clipboard
+
+`clipboard` reads the Android clipboard. `clipboard copy` first asks the focused editor to copy
+its selection and returns `no-selection` if it refuses. Both reads and writes require the writer.
+Use `--base64` for text over the line protocol. Reads return `text BASE64` (UTF-8) or `empty`
+and never dereference a URI. `clipboard --base64 set BASE64` stores the text without typing it.
+`paste` queues characters from the window's pasteboard when a window exists, or from the Android
+clipboard in headless mode. It skips CR and LF so pasting cannot submit the form.
 
 ## Shared control and agent feedback
 

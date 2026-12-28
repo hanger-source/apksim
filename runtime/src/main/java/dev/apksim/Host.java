@@ -4050,7 +4050,7 @@ public class Host {
       case "paste" -> {
         // Queued with the other scripted input rather than through the window, so a tap sent after a paste
         // lands after the last pasted character (a sign-in's Connect after its password).
-        String text = SimWindow.clipboardText();
+        String text = controls.pasteText();
         int n = 0;
         for (char ch : text == null ? new char[0] : text.toCharArray()) {
           if (ch == '\n' || ch == '\r') continue;  // A copied password often carries a trailing newline.

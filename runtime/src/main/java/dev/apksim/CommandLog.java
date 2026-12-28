@@ -39,6 +39,7 @@ final class CommandLog {
         return a.length > 1 ? "devpush " + a[1] + " (" + (a.length > 2 ? a[2].length() : 0) + " characters)" : all;
       }
       case "clipboard" -> {
+        if (a.length > 1 && a[1].equals("--base64")) return "clipboard --base64";
         // `clipboard set TEXT` copies all the words after `set`; `clipboard` alone reads, and has nothing to hide.
         return a.length > 2 && a[1].equals("set") ? "clipboard set (" + String.join(" ", Arrays.copyOfRange(a, 2, a.length)).length() + " characters)" : all;
       }

@@ -44,6 +44,8 @@ def shown_command(cmd):
     if verb == "type":
         text = stripped[5:] if stripped.startswith("type ") else ""
         return f"type ({len(text)} characters)"
+    if verb == "clipboard" and parts[1:2] == ["--base64"]:
+        return "clipboard --base64"
     if verb == "type64":
         return f"type64 ({len(parts[1]) if len(parts) > 1 else 0} Base64 characters)"
     if verb == "edit64":

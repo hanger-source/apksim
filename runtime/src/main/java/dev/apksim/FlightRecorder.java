@@ -511,6 +511,10 @@ final class FlightRecorder {
   /** A control command (or menu item) about to run (main thread): kept if a replay must repeat it. */
   static void commandRan(String[] a) {
     if (!input || a.length == 0 || !COMMANDS.contains(a[0])) return;
+    if (a[0].equals("clipboard") && a.length > 1 && a[1].equals("--base64")) {
+      if (a.length > 2 && a[2].equals("set")) redacted++;
+      return;
+    }
     if (a[0].equals("network") && (a.length == 1 || a[1].equals("status") || a[1].equals("unmatched") || a[1].equals("save")
         || a[1].equals("failures"))) return;
     if (a[0].equals("sensor") && (a.length == 1 || a[1].equals("list"))) return;  // the status query

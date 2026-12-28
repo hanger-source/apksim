@@ -3,8 +3,6 @@ package dev.apksim;
 import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.Application;
-import android.content.ClipData;
-import android.content.ClipboardManager;
 import android.content.ComponentCallbacks2;
 import android.content.Intent;
 import android.content.pm.ResolveInfo;
@@ -59,7 +57,8 @@ final class DeviceControls {
   private LocationSim location;
   private final long createdNanos = System.nanoTime();
   private String recording;
-  private ClipboardManager clipboard;
+  private final DeviceClipboard clipboard;
+  private boolean watchingClipboard;
   private long clipboardSeen = -1;
   private String clipboardLast;
   private long slowTickNanos;
@@ -121,6 +120,7 @@ final class DeviceControls {
     this.h = h;
     this.permissions = new Permissions(app);
     this.keyboard = new SoftKeyboard(app);
+    this.clipboard = new DeviceClipboard(app);
     if (System.getProperty("apksim.location") != null) location();  // --location: the fix is there before the first activity reads it
   }
 
@@ -482,7 +482,6 @@ final class DeviceControls {
     return true;
   }
 
-  /** Called every loop turn: keeps the app's clipboard and the Mac's in step, and the system bars' colours. */
   /** True while a permission, biometric, file-picker or web sign-in prompt needs timely polling. */
   boolean busy() {
     return signingIn || (hiddenBy == null && !stack.isEmpty() && permissions.isPending()) || Biometrics.isPending() || results.isPending();
@@ -523,9 +522,9 @@ final class DeviceControls {
     if (notifications != null || LazySystemServices.isLoaded("notification")) notifications().tick();
     if (BackgroundWork.used(app) || LazySystemServices.isLoaded("jobscheduler")) background().tick();
     if (SimWindow.isHeadless()) return;
-    if (clipboard == null) {
-      clipboard = (ClipboardManager) app.getSystemService(android.content.Context.CLIPBOARD_SERVICE);
-      clipboard.addPrimaryClipChangedListener(this::appCopied);
+    if (!watchingClipboard) {
+      clipboard.onChange(this::appCopied);
+      watchingClipboard = true;
     }
     long count = SimWindow.clipboardChangeCount();
     if (count == clipboardSeen) return;
@@ -535,7 +534,7 @@ final class DeviceControls {
     String text = SimWindow.clipboardText();
     if (text == null || text.equals(clipboardLast)) return;
     clipboardLast = text;
-    clipboard.setPrimaryClip(ClipData.newPlainText("Mac", text));
+    clipboard.set("Mac", text);
   }
 
   /** The bars the device has, less those the app hid; dark icons and handle for light bars. */
@@ -566,12 +565,15 @@ final class DeviceControls {
   }
 
   private void appCopied() {
-    ClipData clip = clipboard.getPrimaryClip();
-    if (clip == null || clip.getItemCount() == 0) return;
-    CharSequence text = clip.getItemAt(0).coerceToText(app);
-    if (text == null || text.toString().equals(clipboardLast)) return;
-    clipboardLast = text.toString();
+    String text = clipboard.text();
+    if (text == null || text.equals(clipboardLast)) return;
+    clipboardLast = text;
     clipboardSeen = SimWindow.setClipboardText(clipboardLast);
+  }
+
+  /** Window paste reads the host at the gesture. A headless client explicitly fills the device clipboard. */
+  String pasteText() {
+    return SimWindow.isHeadless() ? clipboard.plainText() : SimWindow.clipboardText();
   }
 
   /**
@@ -750,14 +752,7 @@ final class DeviceControls {
         }
       }
       case "clipboard" -> {
-        // clipboard: the app's clipboard text; clipboard set TEXT: copies TEXT in the app (and so to the Mac).
-        ClipboardManager cm = (ClipboardManager) app.getSystemService(android.content.Context.CLIPBOARD_SERVICE);
-        if (a.length > 2 && a[1].equals("set")) {
-          cm.setPrimaryClip(ClipData.newPlainText("apksim", String.join(" ", java.util.Arrays.copyOfRange(a, 2, a.length))));
-          return "ok";
-        }
-        ClipData clip = cm.getPrimaryClip();
-        return clip == null || clip.getItemCount() == 0 ? "(empty)" : String.valueOf(clip.getItemAt(0).coerceToText(app));
+        return clipboard.command(a);
       }
       case "push" -> {
         // push key=value... | push {"data":{...},"notification":{"title":..,"body":..}}: an FCM message, delivered to
