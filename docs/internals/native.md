@@ -15,6 +15,10 @@ once per JVM. It translates JNI registration, static bindings, JNI_OnLoad and th
 one JNI_OnLoad, while static methods must be bound separately for each app class loader.
 
 The guest reserves the low code window. The launcher raises the heap base and disables standby reuse.
+For a translated process the launcher selects `Standby.leave` after the normal halt hooks and flushes.
+Guest threads can still call JNI while HotSpot exits. Looking up a method signature with JVMTI after
+VM death returns `JVMTI_ERROR_WRONG_PHASE`, leaving the translator unable to unpack the call. JVM options
+that need shutdown processing opt out of this shortcut as they do for instrumentation.
 The guest's libicuuc and libicui18n must match its Android system. When a native renderer searches for
 ICU by file name, a host ICU already loaded through Mesa can be chosen in place of the guest's.
 See [Linux packaging](../linux-docker.md) for the external runtime and the selection switch.

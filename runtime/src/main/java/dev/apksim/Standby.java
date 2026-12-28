@@ -425,12 +425,12 @@ final class Standby {
     }
     exiting = true;
     if (adopted) nativeSendExit(code);
-    if (System.getProperty("apksim.instrument") != null) leave(code);
+    if (System.getProperty("apksim.quickExit") != null) leave(code);
     Runtime.getRuntime().halt(code);
   }
 
   /**
-   * Ends a test run's process without the JVM's own exit. Before it exits, HotSpot waits for threads that are in native
+   * Ends a process without the JVM's own exit. Before it exits, HotSpot waits for threads that are in native
    * code to stop: 30 tries of 10 ms (~0.4 s on a Mac) whenever one stays there, and a looper waiting for messages does
    * ({@code ConnectivityThread}, an app's HandlerThread), so nearly every process of an app's tests slept that long
    * after its last test (docs/perf-plan.md, "Test processes, 2026-12-20"). Everything a run leaves is written by now,
