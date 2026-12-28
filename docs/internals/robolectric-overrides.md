@@ -124,6 +124,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
     ends an app with SIGSYS for each of them but `seteuid`, whatever the id. A Mac's
     `/proc/meminfo` and other files of the system's there are root's to `stat` and the app's to `fstat`, as an open one is a file of apksim's; a group of shared storage
     (`media_rw`) is not told. `fchmod`, which did nothing, is `chmod` of the file the descriptor has open.
+  - `libcore.io.Linux.uname` returns the guest kernel and process ABI via `DeviceIdentity.uname()`.
   - `libcore.io.Linux`'s calls on files (`OsFiles`; issue 1170): `stat`, `lstat`, `fstat`, `statvfs`, `fstatvfs`, `access`, `open`, `mkdir`, `mkfifo`,
     `pipe2`, `rename`, `link`, `symlink`, `remove`, `unlink`, `realpath`, `sendfile`, `splice`, `readv`, `writev`, `ftruncate` and `posix_fallocate` do what the
     system call of the name does or throw its errno. Most had no shadow and answered as if done (`rename` left both files, so a save through a

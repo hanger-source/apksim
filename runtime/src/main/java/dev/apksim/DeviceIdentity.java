@@ -2,6 +2,7 @@ package dev.apksim;
 
 import android.app.Application;
 import android.os.Build;
+import android.system.StructUtsname;
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
 import java.nio.charset.StandardCharsets;
@@ -40,6 +41,14 @@ final class DeviceIdentity {
 
   /** Build.TIME, Android 17's (the API 37 emulator's image, 2026-10-12). Robolectric leaves it at the one of a device without the property, -1 s. */
   private static final long BUILD_TIME = 1_791_779_392_000L;
+
+  static final String KERNEL_VERSION = "6.6.0";
+
+  /** The device kernel seen by libcore and the Android shell, including translated processes. */
+  static StructUtsname uname() {
+    return new StructUtsname("Linux", "localhost", KERNEL_VERSION + "-apksim", "#1 SMP PREEMPT",
+        HostOs.APP_ABI.machine);
+  }
 
   static Map<String, String> cpuProperties() {
     String abi = HostOs.APP_ABI.android;

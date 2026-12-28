@@ -546,7 +546,8 @@ See [Linux packaging](../linux-docker.md) for the external runtime and the selec
   dropped, since handlers are never installed (but SIGSEGV's and SIGBUS's in a library like Go's, below), unless it is a fatal one. `tgkill` does the same on Linux; on the Mac,
   which has no thread for a Linux tid, it checks the number and sends nothing, so a library that ends the process this
   way runs on. Blocked signals are "Signals", below. `sigaltstack` keeps what the library sets and
-  changes nothing: the thread's stack is the JVM's (issue 876). Not done: `android.system.Os.uname()` (null: no shadow).
+  changes nothing: the thread's stack is the JVM's (issue 876). The Java `android.system.Os.uname()` goes through
+  `ShadowSimLinux` to the same device fields as the Android shell (see adb.md).
 - Variadic functions on the Mac: every one the NDK declares, and every one taking a `va_list`, has an entry in
   `bionic.c` (`dprintf`, `asprintf`, the wide printf and scanf families, `err.h`, `execl*`, zlib's `gzprintf`, the log
   buffers), else it would be libSystem's, which reads its arguments from the stack. `scripts/native-census.py`
