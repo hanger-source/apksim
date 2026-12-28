@@ -4,6 +4,22 @@ Agent reference notes, moved out of AGENTS.md so they are read only when needed.
 code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's index says which.
 
 ## Code notes
+
+### ARM64 guest on x86_64 Linux
+
+With `APKSIM_ARM64_BRIDGE`, HostOs selects arm64-v8a for the app and ElfLoader extracts it under `lib-arm64`.
+The JDK, the control service and graphics keep using the host ABI. The guest's Android linker owns the load
+handles. Never cast one to the built-in loader's Module. `native/linux/arm64_bridge.c` loads the Digitalis bridge
+once per JVM. It translates JNI registration, static bindings, JNI_OnLoad and the NativeActivity entry point.
+`Arm64Libraries` walks dynamic symbols and local dependencies using the ELF program headers. One handle gets
+one JNI_OnLoad, while static methods must be bound separately for each app class loader.
+
+The guest reserves the low code window. The launcher raises the heap base and disables standby reuse.
+The guest's libicuuc and libicui18n must match its Android system. When a native renderer searches for
+ICU by file name, a host ICU already loaded through Mesa can be chosen in place of the guest's.
+See [Linux packaging](../linux-docker.md) for the external runtime and the selection switch.
+
+### Host loader
 - `ElfLoader`, `Natives`: load the APK's arm64 `.so` files through `native/`.
 - `ApplicationInfo.nativeLibraryDir` (and `nativeLibraryRootDir`) is the folder the libraries are extracted to
   (`ShadowSimPackageParser` for the launch's own APK, `ElfLoader.libraryDir`), extracted when the package is parsed,

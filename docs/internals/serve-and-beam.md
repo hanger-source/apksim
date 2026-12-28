@@ -23,6 +23,12 @@ request, and a still screen encoded twice more to sharpen it; `--bitrate` (4000 
 adapts between 1000 and 16000 kbps with `serve.BitrateAdaptor` via `bitrate KBPS` on the stream connection, updating
 VideoToolbox's `AverageBitRate`, `libvpx`'s `vpx_codec_enc_config_set`, or OpenH264's `ENCODER_OPTION_MAX_BITRATE`/`ENCODER_OPTION_BITRATE` in place without
 reopening or forcing a keyframe; `scripts/check-bitrate.sh` in CI; `s` stats `bitrateKbps`), `--codec auto|vp9|h264|jpeg` pins or disables video.
+
+`FrameStream` copies the raster buffer once, before the renderer can reuse it. Under the stream lock the encoder
+takes that array and gives the raster thread the previous one to fill. Only a fresh array is a new frame.
+Repeats reuse the last encoded pixels, with the system bars restored after each encode. The two arrays belong to
+one stream generation. An encode finishing after the last subscriber leaves cannot seed the next generation.
+
 With `still=1` (the page asks when it decodes H.264 and has `createImageBitmap`; `?still=0` off) serve asks the stream
 `... h264 KBPS still bars`, and after the second refinement `FrameStream.Stills` sends the same pixels once more as a
 PNG flagged 2 at offset 20 (a lossless 4:4:4 picture of the settled screen, cropped to the video's even size and
@@ -218,8 +224,15 @@ match the tab's clock to the server's (`t` messages), so frame times compare acr
 H.264 (`native/linux/h264enc_linux.c`) is dispatched through an internal backend vtable (`native/linux/h264enc_backend.h`), selected by `APKSIM_H264_ENCODER`
 (`auto`, `x264`, `openh264`; default `auto`):
 - **Opt-in `libx264`** (`native/linux/h264enc_x264.c`, compiled only with `--build-arg ENABLE_X264=1` in `docker/Dockerfile`, GPL so kept out of the public image, opened at run time with `dlopen`): High Profile (CABAC, 8x8 transform), `superfast` + `zerolatency` (`b_vfr_input = 0`, `i_scenecut_threshold = 0`, sliced multi-threading up to 4 threads), CRF 20 with VBV maxrate = `kbps`, live `x264_encoder_reconfig` for adaptive bitrate. On 30 scrolling 822x1782 phone frames on arm64 (Colima): 1.36–1.40 ms p50, 13–17 KB/frame, 35.1 / 42.3 dB Y-PSNR at 4 / 12 Mbps (vs OpenH264's 3.59 ms, 43–45 KB, 26.9 / 27.5 dB); on `h264enc_bench --selftest`: motion 0.30 ms p50, 1.01 Mbps, 43.17 dB (min 42.02) vs OpenH264's 0.36 ms, 1.56 Mbps, 40.23 dB (min 35.83).
-- **OpenH264** (default in the public Apache-2.0 image): OpenH264 2.4 (Ubuntu's `libopenh264-7`, Constrained Baseline only), one thread, one slice, `RC_BITRATE_MODE`, no
-frame skipping, keyframes only when asked. Three things changed after measuring it (2026-12-15) with
+- **OpenH264** (default in the public Apache-2.0 image) uses OpenH264 2.4 (Ubuntu's `libopenh264-7`, Constrained
+Baseline only), `RC_BITRATE_MODE`, no frame skipping and keyframes only when asked. On x86-64 with more than two
+online CPUs, bitmap frames at least 512 pixels on both sides use two fixed slices in parallel in one access unit.
+Smaller frames, MediaCodec YUV input and other architectures keep a single slice and thread. On x86-64 under
+Rosetta, a 616×1336 synthetic scroll at 30 fps and 3500 kbps took about 5 ms per encode at the median with
+two slices and 8 ms with one. At fixed frame timestamps the mean luma PSNR in motion was 49.34 and 49.38 dB
+respectively. The Mac encoder uses VideoToolbox.
+
+The earlier OpenH264 measurements (2026-12-15) used
 `native/linux/h264enc_bench.c`, which compiles the encoder in, drives it as `FrameStream` does (present times as
 they come, a new viewer's keyframe, the two refinements 120 and 240 ms after the last frame, a `key` on a still
 screen) and decodes every access unit with libavcodec (PSNR of luma against the source's I420, the codec's own loss;

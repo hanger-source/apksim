@@ -121,7 +121,7 @@ final class Libc {
       {010000, 0x400000, 010000} /* O_DSYNC */, {04000000, 0x80, 04000000} /* the rest of O_SYNC */,
       {040000, 0, 0200000} /* O_DIRECT */, {0200000, 0x100000, 040000} /* O_DIRECTORY */, {0400000, 0x100, 0100000} /* O_NOFOLLOW */,
       {02000000, 0x1000000, 02000000} /* O_CLOEXEC */};
-  private static final int HOST = HostOs.MAC ? 1 : HostOs.apkAbi().equals("x86_64") ? 0 : 2;
+  private static final int HOST = HostOs.MAC ? 1 : HostOs.X86_64 ? 0 : 2;
 
   static int openFlags(int android) {
     return translate(OPEN, android, 0, HOST);

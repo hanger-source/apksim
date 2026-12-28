@@ -56,7 +56,8 @@ final class ElfLoader {
    */
   static synchronized Path libraryDir() throws IOException {
     if (filesDir != null) return filesDir;
-    Path dir = Path.of(System.getProperty("apksim.cache"), "lib");
+    // The same APK can also have an x86_64 launch in this cache. Never reuse its .extracted marker.
+    Path dir = Path.of(System.getProperty("apksim.cache"), HostOs.ARM64_BRIDGE ? "lib-arm64" : "lib");
     // The cache folder is named for the APK's (or the set's) contents (ApkCache.key: its central directory, every
     // entry's CRC), so once a launch has extracted every library the marker says the folder is complete: a launch then
     // costs one stat, not opening the APK (2-4 ms on the main thread of the test app's cold launch).
@@ -211,10 +212,20 @@ final class ElfLoader {
     nativeSetFallthrough(Boolean.getBoolean("apksim.nativeFallthrough"));
     long space = loader == null ? 0 : SPACES.computeIfAbsent(loader, l -> ++spaces);
     try {
+      // A fault in an ELF constructor never reaches Natives' completion mark. Log just
+      // the module, not the application's data directory, before crossing into the linker.
+      if (HostOs.ARM64_BRIDGE || "verbose".equals(System.getProperty("apksim.timing")))
+        Timing.mark("linking " + so.getFileName());
       long handle = nativeLoad(so.toString(), dir.toString(), space);
       OPENED_BY.put(name, new java.lang.ref.WeakReference<>(of));
-      bindJavaSymbols(handle, of);
-      nativeOnLoad(handle, of);
+      if (HostOs.ARM64_BRIDGE) {
+        // The guest linker owns its handles, including dependencies. A handle is not an elfloader.c Module.
+        Arm64Libraries.bind(handle, so, dir, of);
+        if (Arm64Libraries.firstLoad(handle)) nativeOnLoad(handle, of);
+      } else {
+        bindJavaSymbols(handle, of);
+        nativeOnLoad(handle, of);
+      }
       return handle;
     } catch (UnsatisfiedLinkError e) {
       throw refused(so.getFileName().toString(), e);
@@ -332,7 +343,11 @@ final class ElfLoader {
   private static void bindModuleSymbols(long handle, ClassLoader loader) {
     String all = nativeJavaSymbols(handle);
     if (all.isEmpty()) return;
-    for (String sym : all.split("\n")) {
+    bindSymbols(handle, loader, java.util.Arrays.asList(all.split("\n")));
+  }
+
+  static void bindSymbols(long handle, ClassLoader loader, Iterable<String> symbols) {
+    for (String sym : symbols) {
       try {
         bindOne(handle, sym, loader);
       } catch (ClassNotFoundException | LinkageError e) {

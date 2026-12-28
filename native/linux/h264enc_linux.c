@@ -14,7 +14,11 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #include <wels/codec_api.h>
+
+// Bitmap input to nativeOpen: toI420 makes BT.709, limited range. MediaCodec supplies its own colour in nativeOpenYuv.
+static const H264Colour SCREEN = {1, 1, 1, 0};
 
 // ---------------------------------------------------------------- OpenH264 backend
 
@@ -120,6 +124,16 @@ static ISVCEncoder *oh264OpenRaw(int w, int h, int kbps, int peakBps, const H264
   // raise the spatial layer peak after open).
   if (peakBps > 0) l->iMaxSpatialBitrate = p.iMaxBitrate = peakBps;
   l->sSliceArgument.uiSliceMode = SM_SINGLE_SLICE;
+#if defined(__x86_64__)
+  // Split a phone-sized picture across two workers, keeping one access unit per frame and no frame delay.
+  // Leave small pictures, hosts with at most two CPUs and MediaCodec's YUV sessions on one thread.
+  if (colour == &SCREEN && w >= 512 && h >= 512 && sysconf(_SC_NPROCESSORS_ONLN) > 2) {
+    p.iMultipleThreadIdc = 2;
+    p.bUseLoadBalancing = false;
+    l->sSliceArgument.uiSliceMode = SM_FIXEDSLCNUM_SLICE;
+    l->sSliceArgument.uiSliceNum = 2;
+  }
+#endif
   l->bVideoSignalTypePresent = true;
   l->uiVideoFormat = VF_UNDEF;
   l->bFullRange = colour->fullRange;
@@ -276,9 +290,6 @@ typedef struct {
 JNIEXPORT jboolean JNICALL Java_dev_apksim_video_H264Encoder_nativeAvailable(JNIEnv *env, jclass c) {
   return pickBackend() ? JNI_TRUE : JNI_FALSE;
 }
-
-// What toI420() makes: BT.709, limited range.
-static const H264Colour SCREEN = {1, 1, 1, 0};
 
 static jlong openEncoder(int w, int h, int kbps, const H264Colour *colour) {
   const H264Backend *b = pickBackend();

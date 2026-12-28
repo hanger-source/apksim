@@ -125,6 +125,25 @@ final class ControlCheck {
         && lease.admit(reader, claim, WriteLease.IDLE + 1).startsWith("error:")
         && lease.admit(reader, claim, WriteLease.IDLE * 2 - 1).startsWith("ok "));
 
+    WriteLease bound = new WriteLease(true);
+    writer = new WriteLease.Client();
+    reader = new WriteLease.Client();
+    String[] tap = {"tap", "2", "3"};
+    expect("a bound writer must claim the connection", Answers.isFailed(bound.admit(reader, tap, 0)));
+    expect("bound claims do not expose a transferable id", "ok".equals(bound.admit(writer, claim, 1)));
+    expect("a reader observes without disturbing a waiting writer",
+        bound.admit(reader, new String[] {"nodes"}, WriteLease.IDLE + 1) == null
+        && Answers.isFailed(bound.admit(reader, new String[] {"claim", "--force"}, WriteLease.IDLE + 2))
+        && Answers.isFailed(bound.admit(reader, claim, WriteLease.IDLE + 3))
+        && Answers.isFailed(bound.admit(reader, new String[] {"claim", "release"}, WriteLease.IDLE + 4))
+        && Answers.isFailed(bound.admit(reader, tap, WriteLease.IDLE + 5)));
+    bound.disconnected(reader);
+    expect("a reader disconnect leaves the writer active", bound.admit(writer, tap) == null);
+    bound.disconnected(writer);
+    expect("a new claimant can write after the writer leaves",
+        "ok".equals(bound.admit(reader, claim)) && bound.admit(reader, tap) == null
+        && Answers.isFailed(bound.admit(writer, tap)));
+
     Path dir = Files.createTempDirectory("control-check");
     System.setProperty("java.io.tmpdir", dir.toString());
     Path file = dir.resolve("token");

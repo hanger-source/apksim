@@ -178,22 +178,30 @@ final class SimWebView {
   private static final Set<String> SAID = ConcurrentHashMap.newKeySet();
 
   static WebViewProvider provider(WebView webView, WebView.PrivateAccess view) {
-    SimWebView v = new SimWebView(webView, view);
+    Object v;
+    if (dev.apksim.HostOs.LINUX_WEBKIT) {
+      try {
+        v = Class.forName("dev.apksim.webview.LinuxWebView")
+            .getDeclaredConstructor(WebView.class, WebView.PrivateAccess.class).newInstance(webView, view);
+      } catch (ReflectiveOperationException e) {
+        throw new IllegalStateException("Linux WebView requires a runtime built with APKSIM_OPENJFX", e);
+      }
+    } else v = new SimWebView(webView, view);
     return (WebViewProvider) Proxy.newProxyInstance(SimWebView.class.getClassLoader(),
         new Class<?>[] {WebViewProvider.class, WebViewProvider.ViewDelegate.class, WebViewProvider.ScrollDelegate.class},
-        (self, method, args) -> v.call(self, method, args == null ? new Object[0] : args));
+        (self, method, args) -> call(v, view, self, method, args == null ? new Object[0] : args));
   }
 
   /** This class's method of that name, else the View's own behaviour (PrivateAccess.super_NAME), else an empty answer. */
-  private Object call(Object self, Method m, Object[] args) throws Throwable {
+  private static Object call(Object provider, WebView.PrivateAccess view, Object self, Method m, Object[] args) throws Throwable {
     String name = m.getName();
     if (name.equals("getViewDelegate") || name.equals("getScrollDelegate")) return self;
     Method mine = MINE.computeIfAbsent(m, k -> {
-      Method found = find(SimWebView.class, name, k);
+      Method found = find(provider.getClass(), name, k);
       return found != null ? found : Objects.requireNonNullElse(find(WebView.PrivateAccess.class, "super_" + name, k), NONE);
     });
     try {
-      if (mine != NONE) return mine.invoke(mine.getDeclaringClass() == SimWebView.class ? this : view, args);
+      if (mine != NONE) return mine.invoke(mine.getDeclaringClass() == WebView.PrivateAccess.class ? view : provider, args);
       if (NOT_YET.contains(name)) once("WebView." + name + " does nothing yet");
       if (m.getDeclaringClass() == WebViewProvider.class && !m.isDefault()) return m.invoke(EMPTY, args);
     } catch (InvocationTargetException e) {
@@ -205,7 +213,7 @@ final class SimWebView {
   private static Method find(Class<?> in, String name, Method like) {
     for (Method m : in.getDeclaredMethods()) {
       if (!m.getName().equals(name) || !Arrays.equals(m.getParameterTypes(), like.getParameterTypes())) continue;
-      if (in == SimWebView.class && !java.lang.reflect.Modifier.isPublic(m.getModifiers())) continue;
+      if (in != WebView.PrivateAccess.class && !java.lang.reflect.Modifier.isPublic(m.getModifiers())) continue;
       m.setAccessible(true);
       return m;
     }

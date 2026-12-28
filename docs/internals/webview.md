@@ -5,11 +5,25 @@ Agent reference notes. What a user sees is in `website/pages/limitations.md` "We
 On an Apple Silicon Mac a page that an app gives to its WebView, as text (`loadData`, `loadDataWithBaseURL`, a `data:`
 address) or as a web address (issue 916), is loaded, laid out, scripted and drawn by the Mac's own WKWebView (issue 903, the first part of the roadmap's
 WebView work; issue 916 has the wider design). Before, `android.webkit.WebView` was Robolectric's `ShadowWebView`: it kept
-what it was given and loaded nothing. Linux, `apksim beam` and `--jvm -Dapksim.webview=false` still have that stand-in
+what it was given and loaded nothing. Linux without the optional provider, `apksim beam` and `--jvm -Dapksim.webview=false` still have that stand-in
 (`ShadowKnownGaps$ShadowAnnouncedWebView`), which says so once.
 
 **Pages have no dialogs yet, and `shouldInterceptRequest` is not called for this Mac's own addresses and sites WebKit takes only the real certificate for.** Each of these says so when an app meets it.
 Message ports are missing without a word ("Not done" below).
+
+## Headless Linux
+
+Set `APKSIM_OPENJFX` to the directory of Linux JavaFX modules at build and launch. The separate
+`runtime/src/linux/java` sources compile against JavaFX 26 on JDK 24. The Mac class path is unchanged.
+Glass runs headless with software Prism. `FxPage` hosts a WebView on the JavaFX thread. Its unmanaged
+node has the Android viewport size independent of the tiny Stage, so a tall phone is not clipped to
+Glass's virtual screen. Only one frame can be waiting for Android. `LinuxWebView` hands it to the Android
+canvas, forwards input and dispatches client callbacks. The normal frame encoder captures the composed display.
+
+WebKit may initialize media just to answer a page's capability query. Install the ALSA library even
+without audio hardware, provide a silent ALSA output in a headless container, and install the matching
+FFmpeg plugin dependencies. This provider has its own WebKit integration. The WKWebView-specific features
+and limitations below describe the Mac.
 
 ## The parts
 - `SimRunner.addLazyShadows` replaces three shadows, named as strings: `WebViewShadows$ShadowSimWebSettings` (the user agent), `$ShadowSimWebView` (no methods of its

@@ -8,6 +8,9 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   `work/cache/data/<pkg>/default` (or `instance-N` when several run); `--fresh` empties the slot it takes first.
   `work/` is a checkout's state folder; an installed release's is `~/Library/Application Support/apksim` (a space in
   the path; launch.md "State folders"), and data slots and their `.device/` folders are under its `cache/data` the same way.
+  `--data-slots NAME` uses the first free slot in that namespace. A manager reopening a particular persisted
+  instance can request `--data-slots NAME:N` (zero-based). It takes the same file lock as a process restart,
+  waits at most ten seconds and never switches to a different slot, even if a lower number is free.
   In a running instance, `ShadowSimApplication.callAttach` binds the slot and prepares its files before the app's
   `attachBaseContext`. Replacing the directory later would leave any earlier mappings backed by unlinked files.
   `SlotDevice` keeps the device's files beside the slot in `<slot>.device/`. Once the Application has a context,

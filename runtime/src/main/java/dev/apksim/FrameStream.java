@@ -41,7 +41,7 @@ final class FrameStream {
   /** After motion stops, the last frame is encoded again this often (up to {@link #REFINES} times), to sharpen it. */
   private static final long REFINE_MS = 120;
   private static final int REFINES = 2;
-  private static byte[] latest;  // raw pixels of the newest frame, guarded by LOCK
+  private static byte[] latest;  // with LOCK held: the newest frame if fresh, otherwise a spare for the raster thread
   private static int latestW;
   private static int latestH;
   private static long latestMicros;
@@ -146,7 +146,7 @@ final class FrameStream {
       if (hidden != placeholder) return;
       if (SUBSCRIBERS.isEmpty()) return;  // the last one went meanwhile: nothing is kept for the next
       if (latest == null || latest.length != pixels.remaining()) latest = new byte[pixels.remaining()];
-      pixels.duplicate().get(latest);
+      pixels.get(pixels.position(), latest);
       if (Device.peek().watch()) roundMask(latest, w, h);
       latestW = w;
       latestH = h;
@@ -445,7 +445,6 @@ final class FrameStream {
     VideoEncoder video = null;
     String videoCodec = null;
     int videoKbps = 0;
-    byte[] raw = null;
     byte[] scaled = null;  // raw divided by a whole factor, for a viewport of half the display or less
     byte[] underTop = null;  // the app's pixels under the bars while they are laid over raw (reused: no garbage a frame)
     byte[] underBottom = null;
@@ -460,6 +459,7 @@ final class FrameStream {
     long skippedSince = 0;
     int skippedRefines = 0;
     while (true) {
+      byte[] raw;
       int w;
       int h;
       long micros;
@@ -491,7 +491,7 @@ final class FrameStream {
           }
           // A frame presented again with the same pixels counts as none (unless someone still needs a frame): it
           // must not hold off a refinement or retry that is due.
-          if (fresh && !keyWanted && !wake && latest != null && lastEncoded != null && latestW == lastW
+          if (fresh && !keyWanted && !barsChanged && lastEncoded != null && latestW == lastW
               && latestH == lastH && !anyNeedsFrame() && Arrays.equals(lastEncoded, latest)) {
             fresh = false;
           }
@@ -543,34 +543,30 @@ final class FrameStream {
         over = drawsBars() ? bars : null;
         key = keyWanted || retry || owedKey;
         taken = era;
-        boolean source = fresh && latest != null;
+        boolean source = fresh;
         fresh = false;
         keyWanted = false;
         // The last frame encoded again: a refinement, a retry, or, on a still screen, a keyframe or a new subscriber's
         // first frame, or new bars.
         repeat = refine || (!source && (key || needy || redraw || again));
-        if (!repeat) lastNewNanos = System.nanoTime();
         if (repeat) {
           if (lastEncoded == null) continue;
-          if (raw == null || raw.length != lastEncoded.length) raw = new byte[lastEncoded.length];
-          System.arraycopy(lastEncoded, 0, raw, 0, lastEncoded.length);
+          raw = lastEncoded;
           w = lastW;
           h = lastH;
           micros = epochMicros();
         } else {
-          // Presented again, unchanged (same size too: a rotated solid screen has the same bytes).
-          // Kept for a subscriber that has had no frame yet.
-          if (!key && !needy && !redraw && lastEncoded != null && latestW == lastW && latestH == lastH
-              && Arrays.equals(lastEncoded, latest)) {
-            continue;
-          }
-          if (latest == null) continue;
-          if (raw == null || raw.length != latest.length) raw = new byte[latest.length];
-          System.arraycopy(latest, 0, raw, 0, latest.length);
+          if (!source) continue;  // a subscriber went away without a new frame
+          lastNewNanos = System.nanoTime();
+          // Take the presented buffer and let the raster thread fill the previous one. While we encode,
+          // only this thread owns raw, including while the bars are blended in and then taken out.
+          raw = latest;
+          latest = lastEncoded;
           w = latestW;
           h = latestH;
           micros = latestMicros;
         }
+        lastEncoded = null;
         int[] t = target(w, h);
         ew = t[0];
         eh = t[1];
@@ -709,10 +705,8 @@ final class FrameStream {
           skipped = owedKey = false;  // of a picture that is gone
           continue;
         }
-        // Kept as the reference for "unchanged": swap rather than copy.
-        byte[] previous = lastEncoded;
+        // Keep it for the next comparison or repeat, now that the original pixels are restored.
         lastEncoded = raw;
-        raw = previous;
         lastW = w;
         lastH = h;
       }

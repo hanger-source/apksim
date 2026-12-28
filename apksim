@@ -609,6 +609,27 @@ if [[ "${1:-}" == --stop-standbys ]]; then
 fi
 ORIG=("$@")
 EXTRA=()
+if [[ -n "${APKSIM_OPENJFX:-}" ]]; then
+  if [[ "$OS" != Linux || "$APKSIM_OPENJFX" != /* || ! -d "$APKSIM_OPENJFX" || -n "${APKSIM_BEAM_SANDBOX:-}" ]]; then
+    echo "APKSIM_OPENJFX needs an absolute JavaFX module directory on a Linux host outside beam." >&2
+    exit 2
+  fi
+  EXTRA+=("--module-path=$APKSIM_OPENJFX" --add-modules=javafx.web
+          --enable-native-access=javafx.graphics,javafx.web,javafx.media
+          -Dglass.platform=headless -Dprism.order=sw -Dapksim.linuxWebKit=true)
+  export APKSIM_STANDBY=0
+fi
+if [[ -n "${APKSIM_ARM64_BRIDGE:-}" ]]; then
+  if [[ "$OS" != Linux || "$(uname -m)" != x86_64 || "$APKSIM_ARM64_BRIDGE" != /* ||
+        ! -f "$APKSIM_ARM64_BRIDGE/lib/libdroiduin_arm64_bridge.so" || ! -f /system/bin/arm64/linker64 ]]; then
+    echo "APKSIM_ARM64_BRIDGE needs Linux x86_64, an absolute bridge directory and its system mounted at /system." >&2
+    exit 2
+  fi
+  # Keep [2,4) GiB available to the translator. Standbys are shared by otherwise identical
+  # hosts and cannot switch guest ABI or replace their JNI table between launches.
+  EXTRA+=(-XX:HeapBaseMinAddress=4g)
+  export APKSIM_STANDBY=0 APKSIM_NO_CORE=1
+fi
 PLUGIN_COUNT=0
 STANDBY_SOCK=""
 if [[ "${1:-}" == --standby ]]; then

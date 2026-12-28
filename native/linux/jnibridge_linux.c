@@ -10,6 +10,7 @@
 #include "../elfloader.h"
 #include "../jniclasses.h"
 #include "../jninames.h"
+#include "arm64_bridge.h"
 
 static JavaVM *vm;
 static char search[1024];
@@ -115,7 +116,12 @@ JNIEXPORT jlong JNICALL Java_dev_apksim_ElfLoader_nativeLoad(JNIEnv *env, jclass
   (*env)->ReleaseStringUTFChars(env, jdir, dir);
   const char *path = (*env)->GetStringUTFChars(env, jpath, NULL);
   char err[512] = "";
-  Module *m = space ? elf_load_for((uint64_t)space, path, err, sizeof err) : elf_load(path, err, sizeof err);
+  void *m;
+#ifdef __x86_64__
+  if (arm64_enabled()) m = arm64_load(vm, path, err, sizeof err);
+  else
+#endif
+    m = space ? elf_load_for((uint64_t)space, path, err, sizeof err) : elf_load(path, err, sizeof err);
   (*env)->ReleaseStringUTFChars(env, jpath, path);
   if (!m) {
     (*env)->ThrowNew(env, (*env)->FindClass(env, "java/lang/UnsatisfiedLinkError"), err);
@@ -128,16 +134,22 @@ JNIEXPORT jlong JNICALL Java_dev_apksim_ElfLoader_nativeLoad(JNIEnv *env, jclass
 // own list of libraries System.load'ed and runs JNI_OnLoad for one not on it (fbjni registers its natives there). It
 // asks bionic's dlsym for it, which finds that of a library it needs when it has none (issue 1135).
 JNIEXPORT void JNICALL Java_dev_apksim_ElfLoader_nativeOnLoad(JNIEnv *env, jclass c, jlong handle, jobject loader) {
-  Module *m = (Module *)handle;
-  if (!m->jni_onload_done) {
+  jint (*onload)(JavaVM *, void *);
+#ifdef __x86_64__
+  if (arm64_enabled()) onload = arm64_on_load((void *)handle);
+  else
+#endif
+  {
+    Module *m = (Module *)handle;
+    if (m->jni_onload_done) return;
     m->jni_onload_done = 1;
-    jint (*onload)(JavaVM *, void *) = elf_find_in_group(m, "JNI_OnLoad");
-    if (onload) {
-      jobject outer = onload_loader;
-      onload_loader = loader;
-      onload(vm, NULL);
-      onload_loader = outer;
-    }
+    onload = elf_find_in_group(m, "JNI_OnLoad");
+  }
+  if (onload) {
+    jobject outer = onload_loader;
+    onload_loader = loader;
+    onload(vm, NULL);
+    onload_loader = outer;
   }
 }
 
@@ -205,7 +217,12 @@ JNIEXPORT void JNICALL Java_dev_apksim_ElfLoader_nativeBind(JNIEnv *env, jclass 
   const char *name = (*env)->GetStringUTFChars(env, jname, NULL);
   const char *sig = (*env)->GetStringUTFChars(env, jsig, NULL);
   const char *sym = (*env)->GetStringUTFChars(env, jsym, NULL);
-  void *fn = elf_find((Module *)handle, sym);
+  void *fn;
+#ifdef __x86_64__
+  if (arm64_enabled()) fn = arm64_symbol((void *)handle, sym);
+  else
+#endif
+    fn = elf_find((Module *)handle, sym);
   if (fn) {
     JNINativeMethod method = {(char *)name, (char *)sig, fn};
     (*env)->RegisterNatives(env, target, &method, 1);

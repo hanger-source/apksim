@@ -148,14 +148,21 @@ final class Storage {
   /**
    * The persistent data directory for this instance: the first free of default, instance-1, ... or, with
    * {@code --data-slots NAME} (apksim serve), of NAME-0, NAME-1, ..., which an ordinary launch never takes, so a
-   * served session's --fresh never empties the owner's own data.
+   * served session's --fresh never empties the owner's own data. NAME:N requests exactly NAME-N.
    */
   static Path dataDir(Path root, String pkg) throws IOException {
     String name = System.getProperty("apksim.dataSlots");
-    if (name != null && !name.matches("[a-z][a-z0-9]{0,15}")) throw new IOException("bad --data-slots name: " + name);
+    if (name != null && !name.matches("[a-z][a-z0-9]{0,15}(:[0-9]{1,6})?")) throw new IOException("bad --data-slots name: " + name);
     // An app that restarted its process comes back in the slot it left (Restarts), and in no other: the instance that
     // held it is ending (a session starts the next one as soon as the launcher's client has gone), so it is waited for.
     String kept = Restarts.slot();
+    if (name != null && name.contains(":")) {
+      int colon = name.indexOf(':');
+      String requested = name.substring(0, colon) + "-" + Integer.parseInt(name.substring(colon + 1));
+      name = name.substring(0, colon);
+      if (kept != null && !requested.equals(kept)) throw new IOException("wrong restart slot " + kept + " for " + requested);
+      kept = requested;
+    }
     if (kept != null) {
       boolean ours = name != null ? kept.startsWith(name + "-") : kept.equals("default") || kept.startsWith("instance-");
       if (!ours) throw new IOException("the restarted app's data slot " + kept + " is not one of this launch's");
@@ -170,7 +177,7 @@ final class Storage {
           return dir;
         }
         lock.close();
-        if (System.nanoTime() > until) throw new IOException("the restarted app's data slot " + kept + " is still held");
+        if (System.nanoTime() > until) throw new IOException("the app's data slot " + kept + " is still held");
         try {
           Thread.sleep(50);
         } catch (InterruptedException e) {

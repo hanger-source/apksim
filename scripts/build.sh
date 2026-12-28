@@ -17,6 +17,12 @@ mkdir -p "$ROOT/work/stubs"
 "$JDK/bin/javac" -nowarn -Xlint:none --release 22 -cp "$CP" -d "$ROOT/work/stubs" $(find "$ROOT/runtime/stubs" -name "*.java")
 find "$ROOT/runtime/src/main/java" -name "*.java" | sed "s/.*/\"&\"/" > "$ROOT/work/sources.txt"
 "$JDK/bin/javac" -nowarn -Xlint:none --release 22 -cp "$CP:$ROOT/work/stubs" -d "$ROOT/work/classes" @"$ROOT/work/sources.txt"
+if [[ -n "${APKSIM_OPENJFX:-}" ]]; then
+  # The standard Mac build has no JavaFX dependency. A Linux distribution can opt
+  # into the JDK 24 headless WebKit provider without changing Android's class path.
+  "$JDK/bin/javac" -nowarn -Xlint:none --release 24 --module-path "$APKSIM_OPENJFX" --add-modules javafx.web \
+    -cp "$ROOT/work/classes:$CP" -d "$ROOT/work/classes" "$ROOT"/runtime/src/linux/java/dev/apksim/webview/*.java
+fi
 cp -R "$ROOT/runtime/src/main/resources/." "$ROOT/work/classes/"
 # Write beside it and rename, so instances already running keep reading the jar they started with.
 "$JDK/bin/jar" cf0 "$ROOT/work/apksim.jar.new" -C "$ROOT/work/classes" .

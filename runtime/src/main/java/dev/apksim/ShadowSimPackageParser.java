@@ -72,6 +72,7 @@ public class ShadowSimPackageParser {
       Timing.detail("native-lib-dir-done");
       pkg.applicationInfo.nativeLibraryDir = dir;
       pkg.applicationInfo.nativeLibraryRootDir = dir;
+      if (HostOs.ARM64_BRIDGE) pkg.applicationInfo.primaryCpuAbi = HostOs.apkAbi();
     } catch (java.io.IOException e) {
       System.err.println("[apksim] native libraries not extracted: " + e);
     }

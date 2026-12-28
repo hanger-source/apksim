@@ -52,18 +52,18 @@ final class Control {
     Host.wake();
   }
 
-  private static final WriteLease leases = new WriteLease();
+  private static final WriteLease leases = new WriteLease(Boolean.getBoolean("apksim.connectionBoundWriter"));
 
   private Control() {}
 
   private static void serve(Socket socket) {
+    WriteLease.Client client = new WriteLease.Client();
     try (Socket s = socket;
         BufferedReader in = new BufferedReader(new InputStreamReader(s.getInputStream()));
         PrintWriter out = new PrintWriter(s.getOutputStream(), true)) {
       s.setTcpNoDelay(true);  // replies are small and a tool may wait on each one
       String line;
       boolean first = true;
-      WriteLease.Client client = new WriteLease.Client();
       while ((line = in.readLine()) != null) {
         if (first) {
           first = false;
@@ -201,6 +201,8 @@ final class Control {
       }
     } catch (IOException | InterruptedException | RuntimeException e) {
       // The client went away (or sent a bad stream request).
+    } finally {
+      leases.disconnected(client);
     }
   }
 

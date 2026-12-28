@@ -91,7 +91,7 @@ public final class FrameworkFlattener {
   private static final String FOR_TYPE_DESC = "Lorg/robolectric/util/reflector/ForType;";
   private static final String DIRECT_DESC = "Lorg/robolectric/util/reflector/Direct;";
   private static final String WITH_NAME_DESC = "Lorg/robolectric/util/reflector/WithType;";
-  private static final String VERSION = "b2-v22";
+  private static final String VERSION = "b2-v23";
   /** Classes whose static fields live in {@code X$ApksimStatics} (see the class comment). */
   private static final Set<String> STATICS_APART = Set.of("org/ccil/cowan/tagsoup/HTMLScanner");
   private static final String STATICS_SUFFIX = "$ApksimStatics";
@@ -751,6 +751,14 @@ public final class FrameworkFlattener {
                 rewritten = rewriteSystemServiceRegistry(rewritten, lazyRegistry.cacheSize);
               } else if (name.equals("android/graphics/Typeface.class")) {
                 rewritten = rewriteTypeface(rewritten);
+              } else if (name.equals("com/android/i18n/timezone/ZoneInfoDb.class")) {
+                // Not instrumented by Robolectric. Change its private mapping only, leaving
+                // Android's real index, transition parser, lookup and cache intact.
+                ClassWriter zone = new ClassWriter(0);
+                new ClassReader(rewritten).accept(new org.objectweb.asm.commons.ClassRemapper(zone,
+                    new org.objectweb.asm.commons.SimpleRemapper(ASM, Map.of(
+                        "com/android/i18n/timezone/internal/MemoryMappedFile", "dev/apksim/ZoneDataFile"))), 0);
+                rewritten = zone.toByteArray();
               }
               rewritten = internals.redirect(rewritten);
               out.add(new RewrittenEntry(name, rewritten));

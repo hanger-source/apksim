@@ -137,7 +137,13 @@ itself needs nothing for it: the APK and the data go from the server to the visi
 | Warm launches (standby) | On by default | `apksim serve`: on by default (`--warm-standby 0` off). Other launches: opt-in, `APKSIM_STANDBY=1` (see "Warm launches" below) |
 | JDK | 24 (`scripts/jdk.sh`: a JDK 24 found on the Mac, else Temurin 24 in `work/jdk-24`) | Temurin 24. JDK 25's AOT record mode verifies translated app classes and rejects them (missing stack maps), so training fails there |
 
-Native libraries go through `native/elfloader.c` (shared with macOS, `#ifdef`s for x86_64 relocations and
+Custom amd64 builds can select arm64-v8a for one process. Install the external Droiduin Digitalis x86_64
+bridge (tested with `0.4.9+digitalis.8d41ecf7`), its Android system at `/system`, matching guest ICU libraries
+and data, then set `APKSIM_ARM64_BRIDGE` to the absolute directory containing `lib/libdroiduin_arm64_bridge.so`.
+Keep the launcher, Java archive and `libelfloader.so` from the same build. The standard image does not bundle
+this runtime. See [the guest loader](internals/native.md) and [optional headless WebKit](internals/webview.md).
+
+By default native libraries go through `native/elfloader.c` (shared with macOS, `#ifdef`s for x86_64 relocations and
 TLS), `native/linux/bionic_linux.c` (bionic→glibc: only what differs, since both use the Linux kernel ABI and
 the same calling convention), `native/bionic_common.c`, `native/bionic_signals.c`, `native/bionic_libc.c`, `native/bionic_fts.c` and `native/bionic_wchar.c` (shared with
 macOS: `dlopen`, signals, stubs of missing imports, functions with other numbers or structs, `<fts.h>`, UTF-8 and locales) and `native/linux/jnibridge_linux.c` (no varargs translation needed). A function none of

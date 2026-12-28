@@ -7,6 +7,17 @@ final class WriteLease {
   static final long IDLE = 600_000_000_000L;
   private String owner;
   private long last;
+  private final boolean connectionBound;
+
+  WriteLease() {
+    this(false);
+  }
+
+  // A session host keeps the writer socket for the whole task, including time spent waiting
+  // for the user. Other callers can observe it, but never adopt, expire or force that claim.
+  WriteLease(boolean connectionBound) {
+    this.connectionBound = connectionBound;
+  }
 
   /** One per authenticated connection. Never forwarded to Host, recorded or printed in the control log. */
   static final class Client {
@@ -18,14 +29,24 @@ final class WriteLease {
     return admit(client, a, System.nanoTime());
   }
 
+  synchronized void disconnected(Client client) {
+    if (connectionBound && owner != null && owner.equals(client.id)) owner = null;
+  }
+
   String admit(Client client, String[] a, long now) {
-    if (owner != null && now - last >= IDLE) owner = null;
+    if (!connectionBound && owner != null && now - last >= IDLE) owner = null;
     boolean mine = owner != null && owner.equals(client.id);
     if (a[0].equals("claim")) {
       if (a.length == 2 && a[1].equals("status")) return owner == null ? "free" : mine ? "owned" : "busy";
       if (a.length == 2 && a[1].equals("release")) {
         if (!mine) return Answers.failed("error: no write lease on this connection");
         owner = null;
+        return "ok";
+      }
+      if (connectionBound) {
+        if (a.length != 1) return Answers.failed("error: usage: claim [status | release]");
+        if (owner != null && !mine) return Answers.failed(HELD);
+        if (!mine) owner = client.id = UUID.randomUUID().toString();
         return "ok";
       }
       if (a.length == 3 && a[1].equals("use")) {
@@ -42,11 +63,16 @@ final class WriteLease {
       last = now;
       return "ok " + owner;
     }
+    if (connectionBound) {
+      if (mine || readOnly(a)) return null;
+      return Answers.failed(owner == null ? "error: claim this connection before writing" : HELD);
+    }
     if (mine) last = now;
     return owner == null || mine || readOnly(a) ? null : Answers.failed(BUSY);
   }
 
-  private static final String BUSY = "error: write lease held by another client (claim --force to take over)";
+  private static final String HELD = "error: write lease held by another client";
+  private static final String BUSY = HELD + " (claim --force to take over)";
 
   // Default to a write. In particular, ui names, network rule and tabshell must not slip through as reads.
   private static boolean readOnly(String[] a) {

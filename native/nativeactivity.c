@@ -12,6 +12,7 @@
 #include <string.h>
 
 #include "elfloader.h"
+#include "linux/arm64_bridge.h"
 
 typedef struct ANativeActivity ANativeActivity;
 
@@ -108,7 +109,12 @@ JNIEXPORT jlong JNICALL Java_dev_apksim_NativeActivityBridge_create(
     set_error("out of memory");
     return 0;
   }
-  CreateFunc entry = (CreateFunc)elf_find_in_group(m, name);
+  CreateFunc entry;
+#if defined(__linux__) && defined(__x86_64__)
+  if (arm64_enabled()) entry = (CreateFunc)arm64_activity(m, name);
+  else
+#endif
+    entry = (CreateFunc)elf_find_in_group(m, name);
   if (entry == NULL) {
     snprintf(g_error, sizeof g_error, "%s not found", name);
     free(name);
