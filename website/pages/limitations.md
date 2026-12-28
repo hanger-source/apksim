@@ -100,6 +100,9 @@ device's own camera (`Camera2Capturer`), whose frames are OpenGL textures; with 
 
 ## WebView pages
 
+The optional headless Linux provider uses JavaFX WebKit. A wheel or drag can scroll a list inside a
+page. Dragging stops on release, without a fling. The WKWebView behavior below applies to macOS.
+
 On an Apple Silicon Mac with macOS 14 or later, a `WebView` shows web addresses (`loadUrl`) and pages that the app gives it as text, with `loadData` or `loadDataWithBaseURL`. This works with `--headless` and in screenshots too:
 
 - The page's JavaScript runs, `evaluateJavascript` answers, and methods added with `addJavascriptInterface` return their values.
