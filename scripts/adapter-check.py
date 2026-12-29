@@ -37,7 +37,13 @@ NATIVE = {"negative": "ok", "deps": "true/10/20/30/1/ok", "register": "200/201/2
 
 
 def digest(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
+    if not path.is_file():
+        return None
+    sha = hashlib.sha256()
+    with path.open("rb") as source:
+        for chunk in iter(lambda: source.read(1024 * 1024), b""):
+            sha.update(chunk)
+    return sha.hexdigest()
 
 
 def wait_for(read, ready, seconds=8):
@@ -1296,6 +1302,32 @@ def stream_reader(cmd, folder, port, token, check):
         check("replay", replay.read_bytes() == first.read_bytes(), "different settled PNG after key")
 
 
+def webkit_mapping(cmd, library, folder, check):
+    pid = re.search(r"\bpid=(\d+)", cmd("stats"))
+    if not pid:
+        raise RuntimeError("stats lacks JVM PID for WebKit mapping check")
+    try:
+        lines = Path(f"/proc/{pid[1]}/maps").read_text(errors="replace").splitlines()
+    except PermissionError:
+        check("webkit.mapping", None, "JVM maps are not readable")
+        return
+    matches = [line for line in lines if "/libjfxwebkit.so" in line]
+    info = library.stat()
+    identity = (os.major(info.st_dev), os.minor(info.st_dev), info.st_ino)
+    mapped = set()
+    executable = False
+    for line in matches:
+        _, perms, _, device, inode, path = line.split(None, 5)
+        major, minor = device.split(":")
+        mapped.add((int(major, 16), int(minor, 16), int(inode)))
+        executable |= "x" in perms
+    # RELRO and data segments can be private writable mappings of a read-only file.
+    (folder / "webkit-maps.txt").write_text(
+        f"{library} device/inode={identity} mode={info.st_mode & 0o777:o}\n" + "\n".join(matches) + "\n")
+    check("webkit.mapping", executable and mapped == {identity} and not info.st_mode & 0o222,
+          "expected only the read-only module WebKit, see webkit-maps.txt")
+
+
 def dex_mapping(cmd, state, folder, check):
     nodes = wait_for(lambda: cmd("nodes"), lambda s: "Weekly goals" in s, 15)
     check("reader", "Weekly goals" in nodes, "missing reader fixture content")
@@ -1354,7 +1386,7 @@ def dex_cache(args, folder, apk, check):
 
 
 def launch(args, folder, apk, guest, page, window, check, private=False, archive=None, http=None, scroll=False,
-           dex_home=None, queue=False, web_probe=None, floating=False, watch=None):
+           dex_home=None, queue=False, web_probe=None, floating=False, watch=None, webkit=None):
     env = {k: v for k, v in os.environ.items() if not k.startswith("APKSIM_") or
            k in ("APKSIM_JAVA", "APKSIM_OPENJFX", "APKSIM_GLES_DIR")}
     state = dex_home or folder / "state"
@@ -1474,6 +1506,8 @@ def launch(args, folder, apk, guest, page, window, check, private=False, archive
                         framework(cmd, folder, check)
                     else:
                         exercise(cmd, folder, page, window, guest or not X64, check)
+                    if webkit:
+                        webkit_mapping(cmd, webkit, folder, check)
                 finally:
                     if app.poll() is None:
                         try:
@@ -1481,6 +1515,9 @@ def launch(args, folder, apk, guest, page, window, check, private=False, archive
                         except (OSError, RuntimeError):
                             pass
             check("exit", app.wait(timeout=8) == expected_exit, f"exit={app.returncode}")
+            if webkit:
+                copies = list((state / ".openjfx").rglob("*.so"))
+                check("webkit.cache", not copies, f"extracted libraries {copies}")
             if archive:
                 loaded = (state / "classes.log").read_text(errors="replace")
                 for cls in ARCHIVED:
@@ -1573,6 +1610,9 @@ def main():
     modules = work / "javafx-modules"
     if LINUX:
         binaries += sorted(modules.glob("*.jar"))
+    native_modules = sorted(modules.glob("*.so")) if LINUX else []
+    split_fx = (LINUX and "--module-path=$ROOT/work/javafx-modules:" in launcher
+                and (bool(native_modules) or any(modules.glob("javafx-media-*-linux*.jar"))))
     root_scripts = [args.engine.parent / "scripts" / script
                     for script in ("linux-bridge-root.sh", "linux-getprop.sh")]
     if LINUX:
@@ -1583,6 +1623,8 @@ def main():
     report = dict(os=platform.system(), cpu=platform.machine(), kernel=platform.release(),
                   requested_renderer=os.getenv("SDL_RENDER_DRIVER", "default"),
                   sha256={p.name: digest(p) for p in binaries}, scenarios=results)
+    for library in native_modules:
+        report["sha256"]["javafx-modules/" + library.name] = digest(library)
     selected = args.only or [s for s in scenarios if s != "native.pacing"]
     for name in dict.fromkeys(selected):
         folder = root / name
@@ -1591,6 +1633,7 @@ def main():
         page = "web" in name
         window = name.endswith(".window")
         archive = archives[0] if page and not window and archives else None
+        webkit = modules / "libjfxwebkit.so" if split_fx and name in ("web.headless", "bridge.web") else None
         apk = args.apks / ("arm.apk" if name.endswith(".arm") or (guest and page) else "dual.apk")
         if name in ("dex.cache", "stream.still"):
             apk = Path(__file__).resolve().parents[1] / "testapks/reader-fixture/reader-fixture.apk"
@@ -1611,6 +1654,8 @@ def main():
             missing += bridge_dependencies(launcher, args.bridge, Path("/system"))
         if page and LINUX:
             missing += web_dependencies(launcher, work)
+        if webkit and not webkit.is_file():
+            missing.append("javafx-modules/libjfxwebkit.so")
         if window and LINUX and not (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")):
             missing.append("display")
         ids = ["abi", "uname", "marker", *NATIVE, "links", "selection"] if not page else [
@@ -1672,6 +1717,8 @@ def main():
         if name == "native.pacing":
             ids = ["tap", "host", "idle", "input", "resume"]
         cases = dict.fromkeys([*ids, "exit", *(ARCHIVED if archive else ())], "NOT_RUN")
+        if webkit:
+            cases.update(dict.fromkeys(("webkit.mapping", "webkit.cache"), "NOT_RUN"))
         if name == "dex.cache":
             cases = dict.fromkeys([phase + "." + k for phase in ("cold", "warm")
                                    for k in ("reader", "mapped", "exit", "cache")] +
@@ -1703,7 +1750,7 @@ def main():
                         launch(args, folder, apk, guest, page, window, check, private=name == "linux.private",
                                archive=archive, http=http, scroll=cross or name.endswith(".scroll"),
                                queue=name == "framework.queues", web_probe=web_probe, floating=name == "framework.wheel",
-                               watch=watch)
+                               watch=watch, webkit=webkit)
                 if window and LINUX:
                     log = (folder / "engine.log").read_text(errors="replace")
                     backend = re.search(r"desktop: SDL (\S+) renderer=(\S+)", log)

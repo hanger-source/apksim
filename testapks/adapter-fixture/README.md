@@ -65,6 +65,11 @@ and bridge.web start from the engine directory with a fresh APKSIM_HOME.
 They require android.view.View and android.app.Activity to load from
 `shared objects file` in state/classes.log alongside the usual UI checks.
 The report hashes the archive and the Linux work/javafx-modules JARs.
+For Linux packages with adjacent native libraries it also hashes every
+javafx-modules/*.so. Both launches require an executable WebKit mapping
+of the read-only module file, matching device and inode in webkit-maps.txt.
+Private writable data segments are valid. A native library extracted
+under the fresh state/.openjfx fails webkit.cache.
 Plain engines keep their original launch directory and no archive requirement.
 
 `--only web.http` starts an ephemeral loopback server. The existing PageActivity
