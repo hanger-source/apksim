@@ -12,6 +12,7 @@ import re
 import secrets
 import shutil
 import socket
+import struct
 import subprocess
 import tempfile
 import threading
@@ -540,6 +541,106 @@ def pacing(cmd, folder, check):
     check("resume", ratio["resume"] > max(2 * ratio["input"], ratio["guestStart"] / 2), summary)
 
 
+STREAM = ("crop", "reduced", "jpeg", "reconnect", "released", "restore", "replay")
+
+
+@contextmanager
+def frame_stream(port, token, request):
+    with socket.create_connection(("127.0.0.1", port), timeout=8) as sock, sock.makefile("rb") as reader:
+        sock.sendall(f"auth {token}\n".encode())
+        if reader.readline().strip() != b"ok":
+            raise RuntimeError("stream authentication failed")
+        sock.sendall(f"stream 80 {request}\n".encode())
+        answer = reader.readline().strip()
+        if answer not in (b"ok stream jpeg", b"ok stream h264"):
+            raise RuntimeError(f"unexpected stream response {answer!r}")
+
+        def frame():
+            size = int.from_bytes(reader.read(4), "big")
+            if not 20 < size <= 4 << 20:
+                raise RuntimeError(f"bad frame length {size}")
+            data = reader.read(size)
+            if len(data) != size:
+                raise RuntimeError("truncated stream frame")
+            return struct.unpack_from(">II", data), data[20:]
+
+        yield sock, answer, frame
+
+
+def stream_reader(cmd, folder, port, token, check):
+    nodes = wait_for(lambda: cmd("nodes"), lambda s: "Weekly goals" in s, 15)
+    if "Weekly goals" not in nodes:
+        raise RuntimeError("reader fixture did not appear")
+    cmd("settle 5000")
+    shot = folder / "reader.png"
+    cmd(f"shot {shot}")
+    w, h, channels, rows = read_rows(shot)
+    if (w, h) != (461, 1003):
+        raise RuntimeError(f"unexpected device size {w}x{h}")
+    full = (460, 1002)
+    small = (w << 16 | 230, h << 16 | 500)
+
+    @contextmanager
+    def jpeg(name):
+        with frame_stream(port, token, "jpeg") as (_, answer, receive):
+            size, data = receive()
+            (folder / (name + ".jpg")).write_bytes(data)
+            if answer != b"ok stream jpeg" or size != (w, h) or not (
+                    data.startswith(b"\xff\xd8") and data.endswith(b"\xff\xd9")):
+                raise RuntimeError(f"invalid JPEG stream {answer!r} {size}")
+            yield data
+
+    with frame_stream(port, token, "h264 4000 still") as (video, answer, receive):
+        if answer != b"ok stream h264":
+            check("crop", None, "H.264 encoder unavailable")
+            return
+
+        def still(stage, size):
+            deadline = time.monotonic() + 8
+            key = False
+            while time.monotonic() < deadline:
+                try:
+                    header, data = receive()
+                except socket.timeout as error:
+                    raise RuntimeError(f"{stage}: timeout waiting for key and still at {size}") from error
+                if header != size:
+                    continue
+                if data[0] == 1:
+                    if not data[1:].startswith((b"\0\0\1", b"\0\0\0\1")):
+                        raise RuntimeError(f"{stage}: expected Annex B keyframe")
+                    key = True
+                if key and data[0] == 2:
+                    path = folder / (stage + ".png")
+                    path.write_bytes(data[1:])
+                    return path
+            raise RuntimeError(f"{stage}: no keyframe followed by still at {size}")
+
+        first = still("crop", full)
+        sw, sh, bpp, captured = read_rows(first)
+        check("crop", (sw, sh) == full and all(
+            all(line[c::bpp] == rows[y][c:sw*channels:channels] for c in range(3))
+            for y, line in enumerate(captured)),
+            "still differs from reader.png without the last row and column")
+        with jpeg("first") as original:
+            video.sendall(b"viewport 230 500\n")
+        video.sendall(b"key\n")
+        reduced = still("reduced", small)
+        check("reduced", read_rows(reduced)[:2] == (230, 500), "wrong viewport after JPEG left")
+        with jpeg("again") as second:
+            check("jpeg", second == original, "different JPEG on reconnect")
+            video.sendall(b"key\n")
+            again = still("reconnect", full)
+            check("reconnect", read_rows(again) == (sw, sh, bpp, captured), "full still lost on JPEG reconnect")
+        released = still("released", small)
+        check("released", read_rows(released) == read_rows(reduced), "wrong pixels after JPEG left again")
+        video.sendall(b"viewport 0 0\n")
+        restored = still("restore", full)
+        check("restore", read_rows(restored) == (sw, sh, bpp, captured), "full pixels did not return")
+        video.sendall(b"key\n")
+        replay = still("replay", full)
+        check("replay", replay.read_bytes() == first.read_bytes(), "different settled PNG after key")
+
+
 def dex_mapping(cmd, state, folder, check):
     nodes = wait_for(lambda: cmd("nodes"), lambda s: "Weekly goals" in s, 15)
     check("reader", "Weekly goals" in nodes, "missing reader fixture content")
@@ -614,8 +715,10 @@ def launch(args, folder, apk, guest, page, window, check, private=False, archive
     token = secrets.token_hex(20)
     key = folder / "control.key"
     key.write_text(token)
+    stream = apk.name == "reader-fixture.apk" and not dex_home
+    device = "461x1003px@160dpi" if stream else "480x800px@160dpi"
     argv = [str(args.engine), "--control", "auto", "--control-token-file", str(key),
-            "--device", "480x800px@160dpi", "--status-bar", "off", "--nav-bar", "off",
+            "--device", device, "--status-bar", "off", "--nav-bar", "off",
             "--no-autofill", "--timeout", "60", "--jvm", "-Duser.home=" + str(state)]
     argv += ["--window", "background"] if window else ["--headless"]
     if dex_home:
@@ -671,7 +774,9 @@ def launch(args, folder, apk, guest, page, window, check, private=False, archive
                     return reply
 
                 try:
-                    if dex_home:
+                    if stream:
+                        stream_reader(cmd, folder, int(port[1]), token, check)
+                    elif dex_home:
                         dex_mapping(cmd, state, folder, check)
                     elif apk.name == "profile.apk":
                         pacing(cmd, folder, check)
@@ -761,7 +866,7 @@ def main():
     if not ((LINUX and platform.machine() in ("x86_64", "aarch64")) or
             (platform.system(), platform.machine()) == ("Darwin", "arm64")):
         parser.error("unsupported host")
-    scenarios = ["native.dual", "framework", "framework.queues", "dex.cache"]
+    scenarios = ["native.dual", "framework", "framework.queues", "dex.cache", "stream.still"]
     if LINUX:
         scenarios.append("linux.private")
     if X64:
@@ -805,7 +910,7 @@ def main():
         window = name.endswith(".window")
         archive = archives[0] if page and not window and archives else None
         apk = args.apks / ("arm.apk" if name.endswith(".arm") or (guest and page) else "dual.apk")
-        if name == "dex.cache":
+        if name in ("dex.cache", "stream.still"):
             apk = Path(__file__).resolve().parents[1] / "testapks/reader-fixture/reader-fixture.apk"
             report["sha256"][apk.name] = digest(apk)
         if name in ("framework", "framework.queues", "linux.private"):
@@ -830,6 +935,8 @@ def main():
             ids = [*FRAMEWORK, "listening", "attached", "detached"]
         if name == "framework.queues":
             ids = QUEUES
+        if name == "stream.still":
+            ids = STREAM
         if name == "linux.private":
             ids = PRIVATE
             if not shutil.which("bwrap"):
@@ -861,7 +968,7 @@ def main():
             row["archive"] = archive.name
 
         def check(case, passed, reason):
-            if passed is None and (name in ("framework", "framework.queues", "native.pacing") or case == "idleTrim"):
+            if passed is None and (name in ("framework", "framework.queues", "native.pacing", "stream.still") or case == "idleTrim"):
                 cases[case] = "BLOCKED: " + reason
             else:
                 cases[case] = "PASS" if passed else "FAIL: " + reason

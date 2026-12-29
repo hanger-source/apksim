@@ -14,6 +14,7 @@ Keep the report and relevant failure logs before recycling the directory. Never 
 | --- | --- | --- | --- |
 | native.dual | all supported | dual | Host ABI, no bridge |
 | dex.cache | all supported | reader-fixture | Cold and warm compressed DEX mapping, pixels and baseline profile |
+| stream.still | all supported | reader-fixture | Concurrent H.264 and JPEG, viewport changes and settled PNGs |
 | native.pacing | all supported, explicit selection only | perf/profile | Same-ABI pthread and JVM-thread allocation comparison |
 | framework | all supported | framework | Headless Android API and debugger lifecycle, no APK native libraries |
 | framework.queues | all supported | framework | Idle HandlerThreads, message ordering, cancellation and shutdown |
@@ -155,6 +156,19 @@ The same workers then verify immediate, front, normal and delayed callbacks
 in order (IFND), excluding a cancelled callback whose deadline has passed.
 The delayed callback must not run early. quit drops ready and future tasks
 (Q), while quitSafely retains the ready one only (QR). All workers must exit.
+
+### Frame stream subscriptions
+
+`python3 -B scripts/adapter-check.py --only stream.still` keeps one
+H.264 connection with stills throughout. A missing H.264 encoder blocks
+the scenario. The 461 × 1003 device keeps its odd edges in JPEG. Compare
+crop.png with reader.png excluding only the final row and column. After
+the JPEG subscriber leaves, the remaining small viewport gets 230 × 500
+frames with the original device dimensions in the header. JPEG rejoining
+must reproduce first.jpg and bring video back to 460 × 1002. Closing it
+again must reproduce reduced.png. Resetting the viewport must restore the
+full cropped pixels. A subsequent key request must replay the settled PNG.
+This tests the observable stream output, not internal allocation counts.
 
 ### Compressed DEX
 
