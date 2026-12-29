@@ -6,7 +6,10 @@ import com.sun.javafx.embed.AbstractEvents;
 import com.sun.javafx.embed.EmbeddedSceneInterface;
 import com.sun.javafx.embed.EmbeddedStageInterface;
 import com.sun.javafx.embed.HostInterface;
+import com.sun.javafx.scene.DirtyBits;
+import com.sun.javafx.scene.NodeHelper;
 import com.sun.javafx.stage.EmbeddedWindow;
+import com.sun.javafx.webkit.Accessor;
 import java.nio.IntBuffer;
 import java.util.function.BiConsumer;
 import javafx.application.Platform;
@@ -105,6 +108,16 @@ public final class AndroidSurface implements HostInterface {
   public void hide() { window.hide(); discard(); }
 
   public synchronized void discard() { ready = false; }
+
+  /** Satisfy an explicit frame read even on an idle document, without input. */
+  public void requestPaint() {
+    discard();
+    Accessor.getPageFor(view.getEngine()).forceRepaint();
+    // forceRepaint builds WebKit's render queue immediately. The normal
+    // pulse no longer sees a dirty page, so flag the scene peer as well.
+    NodeHelper.markDirty(view, DirtyBits.WEBVIEW_VIEW);
+    Platform.requestNextPulse();
+  }
 
   @Override public void setEmbeddedStage(EmbeddedStageInterface peer) {
     stage = peer;

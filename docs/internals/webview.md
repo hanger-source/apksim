@@ -179,11 +179,18 @@ its full height in the layout and is drawn from the top as far as that, which st
 
 ## Inspecting a displayed page
 
-`ui web` resolves the Android view on the main thread. `Mac.inspect` checks the displayed page id and
-document generation both before the request and when the answer arrives. The fixed `inspect.js` runs in
-the isolated watch world, where a WeakMap gives elements and text nodes ids without modifying the document.
-It tests a point against WebKit's layers and returns viewport boxes to the [inspector](../ui-inspection.md#webviews).
-It neither requests a gesture nor calls the app's JavaScript interfaces.
+`ui web` resolves the Android view and its bound provider on the main thread. The provider rechecks the
+displayed document before delivering the [viewport boxes](../ui-inspection.md#webviews). A read does not
+request a gesture or call the app's JavaScript interfaces.
+
+On macOS, `Mac.inspect` checks the displayed page id and document generation. The fixed `inspect.js`
+runs in the isolated watch world, where a WeakMap gives elements and text nodes ids without modifying the document.
+
+Linux and WSL use WebKit's native DOM bindings on the FX thread. `AndroidInspection` assigns ids to
+visible nodes and retains them for the next read of that document. It uses viewport clipping and
+hit tests, excludes input values, editable content and subframes, and reports partial results when
+it cannot establish the visible text or geometry. The optional frame read requests a paint on the
+embedded surface. The same Android handler receives the resulting bitmap before the inspection result.
 
 A structure read alone takes no picture. With `frame`, the answer waits for a snapshot started after
 the read. The frame swap and the answer go to the same Android queue in that order. An unchanged
