@@ -905,15 +905,22 @@ public final class PageProxy {
   // ------------------------------------------------------------------ failures
 
   /** WebKit may report the same connection loss for an app stream, an upstream read and a local task.
-   * Keep just the engine call sites. Exception messages, like request addresses, may contain private data. */
+   * Keep the engine path and the cause's first call sites. Messages can contain private data. */
   public static void traceFailure(IOException e) {
     if (!Boolean.getBoolean("apksim.webview.trace")) return;
-    StringBuilder line = new StringBuilder("[apksim] webview io=").append(e.getClass().getSimpleName());
-    if (e.getCause() != null) line.append(" cause=").append(e.getCause().getClass().getSimpleName());
-    for (StackTraceElement at : e.getStackTrace()) {
-      String name = at.getClassName();
-      if (name.startsWith("dev.apksim.net.Page") || name.startsWith("dev.apksim.webview.Page"))
+    StringBuilder line = new StringBuilder("[apksim] webview io=");
+    Throwable failure = e;
+    for (int depth = 0; failure != null && depth < 4; depth++, failure = failure.getCause()) {
+      if (depth != 0) line.append(" cause=");
+      line.append(failure.getClass().getSimpleName());
+      int sites = 0;
+      for (StackTraceElement at : failure.getStackTrace()) {
+        String name = at.getClassName();
+        if (name.startsWith("java.lang.reflect.") || name.startsWith("jdk.internal.reflect.")) continue;
+        if (depth == 0 && !name.startsWith("dev.apksim.")) continue;
         line.append(' ').append(name.substring(name.lastIndexOf('.') + 1)).append('.').append(at.getMethodName()).append(':').append(at.getLineNumber());
+        if (++sites == 5) break;
+      }
     }
     System.err.println(line);
   }
