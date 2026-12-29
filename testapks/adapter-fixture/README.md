@@ -4,9 +4,18 @@ For Linux native call timings and guest instruction samples see the [performance
 
 From the checkout run `python3 -B scripts/adapter-check.py`. The unsigned APKs need no Android SDK at run time.
 Use Python 3.9+ and an assembled apksim engine. Pass `--engine /path/to/apksim` to test another build.
-A run creates a private temporary directory, prints its path and writes `results.json`. Each scenario gets
-a fresh process, control channel, APKSIM_HOME, engine.log, commands.log and, for pages, frame captures.
-Keep the report and relevant failure logs before recycling the directory. Never publish raw logs or control keys.
+A run prints its private report directory and updates `results.json` after each scenario.
+Keep the report and relevant diagnostics before recycling that directory. Never publish raw logs.
+The driver retains engine and command logs, mapping and profile evidence, and frames on failure
+or error. Add `--keep-frames` for successful frames too. Command logs record the original temporary
+paths. Look for retained files under the scenario name, including cold/ and warm/ for dex.cache.
+
+Each scenario gets a temporary APKSIM_HOME and control channel. Only the two dex.cache
+launches share app state. After the process exits and checks finish, the scratch directory
+including test keys and app caches expires. Legacy Linux OpenJFX extractions share a private
+directory for one batch only. Run both ABIs in one invocation to reuse it. Split modules
+use the normal loader without a cache override. Forced termination (SIGKILL or eviction)
+can leave scratch behind. The driver never scans or reclaims previous runs.
 
 ## Choose the launch, then the check
 
@@ -69,7 +78,8 @@ environment separately. A generic Linux pass says nothing about WSLg.
 When work/framework.aot or work/framework.jsa is present, web.headless
 and bridge.web start from the engine directory with a fresh APKSIM_HOME.
 They require android.view.View and android.app.Activity to load from
-`shared objects file` in state/classes.log alongside the usual UI checks.
+`shared objects file` alongside the usual UI checks. The scenario's classes.log
+retains the source lines for these two classes.
 The report hashes the archive and the Linux work/javafx-modules JARs.
 For Linux packages with adjacent native libraries it also hashes every
 javafx-modules/*.so. Both launches require an executable WebKit mapping

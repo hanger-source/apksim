@@ -1541,7 +1541,8 @@ def dex_cache(args, folder, apk, check):
 
 
 def launch(args, folder, apk, guest, page, window, check, private=False, archive=None, http=None, scroll=False,
-           dex_home=None, queue=False, web_probe=None, floating=False, watch=None, webkit=None, tls=None):
+           dex_home=None, queue=False, web_probe=None, floating=False, watch=None, webkit=None, tls=None,
+           fx_cache=None):
     env = {k: v for k, v in os.environ.items() if not k.startswith("APKSIM_") or
            k in ("APKSIM_JAVA", "APKSIM_OPENJFX", "APKSIM_GLES_DIR")}
     state = dex_home or folder / "state"
@@ -1602,6 +1603,8 @@ def launch(args, folder, apk, guest, page, window, check, private=False, archive
         argv += ["--jvm", "-Dadapter.http=" + http[0]]
     if archive:
         argv += ["--jvm", f"-Xlog:class+load=info:file={state}/classes.log"]
+    if fx_cache:
+        argv += ["--jvm", f"-Djavafx.cachedir={fx_cache}"]
     argv.append(str(apk))
     log = folder / "engine.log"
     with log.open("w") as out, (folder / "commands.log").open("w") as trace:
@@ -1729,12 +1732,46 @@ def bridge_dependencies(launcher, bridge, system):
     return [] if shutil.which("bwrap") else ["bwrap"]
 
 
+@contextmanager
+def scenario_files(root, name, row, keep_frames):
+    # Only publish evidence. Never walk the app home, TLS keys or extracted libraries.
+    with tempfile.TemporaryDirectory(dir=root, prefix=".case-") as scratch:
+        folder = Path(scratch) / name
+        folder.mkdir()
+        try:
+            yield folder
+        finally:
+            target = root / name
+            frames = keep_frames or row.get("status") != "PASS"
+            for phase in ("", "cold", "warm", "tls"):
+                source = folder / phase
+                if not source.is_dir() or source.is_symlink():
+                    continue
+                for path in source.iterdir():
+                    if path.is_symlink() or not path.is_file():
+                        continue
+                    if (path.suffix == ".log" or path.name in
+                            ("mapping.txt", "webkit-maps.txt", "profile.txt", "pacing.json") or
+                            (frames and path.suffix in (".png", ".jpg", ".ppm"))):
+                        dest = target / phase / path.name
+                        dest.parent.mkdir(parents=True, exist_ok=True)
+                        path.rename(dest)
+            classes = folder / "state/classes.log"
+            if row.get("archive") and classes.is_file():
+                target.mkdir(exist_ok=True)
+                with classes.open(errors="replace") as src, (target / "classes.log").open("w") as out:
+                    for line in src:
+                        if any(f"] {cls} source: " in line for cls in ARCHIVED):
+                            out.write(line)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("apks", type=Path, nargs="?",
                         default=Path(__file__).resolve().parents[1] / "testapks/adapter-fixture")
     parser.add_argument("--engine", type=Path, default=Path(__file__).resolve().parents[1] / "apksim")
     parser.add_argument("--bridge", type=Path)
+    parser.add_argument("--keep-frames", action="store_true", help="also retain screenshots of passing scenarios")
     parser.add_argument("--only", nargs="+", help="scenario IDs, e.g. native.dual web.window")
     args = parser.parse_args()
     args.engine = args.engine.resolve()
@@ -1763,6 +1800,11 @@ def main():
         parser.error("available here: " + " ".join(scenarios))
     root = Path(tempfile.mkdtemp(prefix="adapter-check-")).resolve()
     print(root, flush=True)
+    with tempfile.TemporaryDirectory(dir=root, prefix=".batch-") as batch:
+        return run_batch(args, scenarios, root, Path(batch))
+
+
+def run_batch(args, scenarios, root, batch):
     work = args.engine.parent / "work"
     launcher = args.engine.read_text(errors="replace") if LINUX and args.engine.is_file() else ""
     binaries = [args.engine, work / "apksim.jar", work / "javafx-glass.jar", work / "javafx-web.jar",
@@ -1790,10 +1832,10 @@ def main():
         report["sha256"]["javafx-modules/" + library.name] = digest(library)
     selected = args.only or [s for s in scenarios if s != "native.pacing"]
     for name in dict.fromkeys(selected):
-        folder = root / name
-        folder.mkdir()
         guest = name.startswith("bridge.")
         page = "web" in name
+        # Legacy OpenJFX extracts its own natives. Split modules must load in place.
+        fx_cache = batch / "openjfx" if page and LINUX and not split_fx else None
         window = name.endswith(".window")
         archive = archives[0] if page and not window and archives else None
         webkit = modules / "libjfxwebkit.so" if split_fx and name in ("web.headless", "bridge.web") else None
@@ -1918,41 +1960,43 @@ def main():
         if missing:
             row.update(status="BLOCKED", detail=missing)
         else:
-            try:
-                if name == "dex.cache":
-                    dex_cache(args, folder, apk, check)
-                elif name.endswith(".tls"):
-                    servers = runpy.run_path(str(Path(__file__).with_name("webview-check.py")))["servers"]
-                    with servers(folder / "tls") as (ports, options, _):
-                        if LINUX:
-                            # OpenJFX's JDK HTTP client connects to the URL's port directly.
-                            hosts = folder / "tls/hosts"
-                            hosts.write_text("127.0.0.1 localhost web.apksim.test bad.apksim.test\n")
-                            options = ["--jvm", "-Djdk.net.hosts.file=" + str(hosts),
-                                       "--network-trust", str(folder / "tls/cert.pem")]
-                        options += ["--jvm", f"-Dadapter.webPort={ports['https']}",
-                                    "--jvm", f"-Dadapter.badPort={ports['bad']}"]
-                        launch(args, folder, apk, guest, page, window, check, archive=archive, tls=options)
-                else:
-                    with loopback(cross, document, folder) if cross or web_probe or name.endswith(".http") else nullcontext() as http:
-                        launch(args, folder, apk, guest, page, window, check, private=name == "linux.private",
-                               archive=archive, http=http, scroll=cross or name.endswith(".scroll"),
-                               queue=name == "framework.queues", web_probe=web_probe, floating=name == "framework.wheel",
-                               watch=watch, webkit=webkit)
-                if window and LINUX:
-                    log = (folder / "engine.log").read_text(errors="replace")
-                    backend = re.search(r"desktop: SDL (\S+) renderer=(\S+)", log)
-                    if backend:
-                        row.update(display=backend[1], renderer=backend[2])
-                    requested = os.getenv("SDL_RENDER_DRIVER")
-                    check("renderer", backend and (not requested or backend[2] in requested.split(",")),
-                          f"requested {requested or 'SDL'}, observed {row.get('renderer')}")
-                row["status"] = "PASS" if all(v == "PASS" for v in cases.values()) else "FAIL"
-                if any(v.startswith("BLOCKED:") for v in cases.values()) and not any(
-                        v.startswith("FAIL:") for v in cases.values()):
-                    row["status"] = "BLOCKED"
-            except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired, AssertionError, zipfile.BadZipFile) as e:
-                row.update(status="ERROR", detail=str(e))
+            with scenario_files(root, name, row, args.keep_frames) as folder:
+                try:
+                    if name == "dex.cache":
+                        dex_cache(args, folder, apk, check)
+                    elif name.endswith(".tls"):
+                        servers = runpy.run_path(str(Path(__file__).with_name("webview-check.py")))["servers"]
+                        with servers(folder / "tls") as (ports, options, _):
+                            if LINUX:
+                                # OpenJFX's JDK HTTP client connects to the URL's port directly.
+                                hosts = folder / "tls/hosts"
+                                hosts.write_text("127.0.0.1 localhost web.apksim.test bad.apksim.test\n")
+                                options = ["--jvm", "-Djdk.net.hosts.file=" + str(hosts),
+                                           "--network-trust", str(folder / "tls/cert.pem")]
+                            options += ["--jvm", f"-Dadapter.webPort={ports['https']}",
+                                        "--jvm", f"-Dadapter.badPort={ports['bad']}"]
+                            launch(args, folder, apk, guest, page, window, check, archive=archive, tls=options,
+                                   fx_cache=fx_cache)
+                    else:
+                        with loopback(cross, document, folder) if cross or web_probe or name.endswith(".http") else nullcontext() as http:
+                            launch(args, folder, apk, guest, page, window, check, private=name == "linux.private",
+                                   archive=archive, http=http, scroll=cross or name.endswith(".scroll"),
+                                   queue=name == "framework.queues", web_probe=web_probe, floating=name == "framework.wheel",
+                                   watch=watch, webkit=webkit, fx_cache=fx_cache)
+                    if window and LINUX:
+                        log = (folder / "engine.log").read_text(errors="replace")
+                        backend = re.search(r"desktop: SDL (\S+) renderer=(\S+)", log)
+                        if backend:
+                            row.update(display=backend[1], renderer=backend[2])
+                        requested = os.getenv("SDL_RENDER_DRIVER")
+                        check("renderer", backend and (not requested or backend[2] in requested.split(",")),
+                              f"requested {requested or 'SDL'}, observed {row.get('renderer')}")
+                    row["status"] = "PASS" if all(v == "PASS" for v in cases.values()) else "FAIL"
+                    if any(v.startswith("BLOCKED:") for v in cases.values()) and not any(
+                            v.startswith("FAIL:") for v in cases.values()):
+                        row["status"] = "BLOCKED"
+                except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired, AssertionError, zipfile.BadZipFile) as e:
+                    row.update(status="ERROR", detail=str(e))
         print(name, row["status"], row.get("detail", ""), flush=True)
         (root / "results.json").write_text(json.dumps(report, indent=2) + "\n")
     states = {results[name]["status"] for name in selected}
