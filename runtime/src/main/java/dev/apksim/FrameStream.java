@@ -56,12 +56,18 @@ final class FrameStream {
    */
   private static long paceNanos;
   private static long lastNewNanos;  // when the last new frame (not a refinement or repeat) was encoded
+  // The host can pace a quiet headless display without disconnecting its viewers.
+  private static volatile long lastMotionNanos;
   private static Thread encoder;
 
   private FrameStream() {}
 
   static boolean active() {
     return !SUBSCRIBERS.isEmpty();
+  }
+
+  static boolean settled(long now) {
+    return now - lastMotionNanos >= 750_000_000L;
   }
 
   /** Whether a subscriber asked for the system bars in its frames: DeviceControls draws them, and their buttons act. */
@@ -250,6 +256,19 @@ final class FrameStream {
   private static final java.lang.invoke.VarHandle PIXEL =
       java.lang.invoke.MethodHandles.byteArrayViewVarHandle(int[].class, java.nio.ByteOrder.LITTLE_ENDIAN);
 
+  // A blinking cursor or a small badge can invalidate an entire game or Flutter surface.
+  // Use a fixed, evenly distributed sample without aligning it to the row stride.
+  // This affects only the next vsync interval. Even a one-pixel change still gets encoded.
+  private static boolean moving(byte[] before, byte[] after) {
+    int pixels = after.length / 4;
+    int needed = 8;
+    for (int i = 0, sample = 0; i < 1024; i++, sample += 0x9e3779b9) {  // golden-ratio sequence
+      int offset = (int) ((Integer.toUnsignedLong(sample) * pixels) >>> 32) * 4;
+      if ((int) PIXEL.get(before, offset) != (int) PIXEL.get(after, offset) && --needed == 0) return true;
+    }
+    return false;
+  }
+
   /**
    * Downscale of BGRA pixels by a whole factor k (2-16): each output pixel is the mean of a k x k block, its four
    * channels summed two to an int (16 bits a lane: k * k * 255 fits). The output is tw x th; source pixels past tw * k
@@ -366,6 +385,7 @@ final class FrameStream {
       // A first stream with bars: they are drawn afresh at the next tick (the overlay kept may be an old one's).
       if (bars && !drawsBars()) StreamBars.invalidate();
       s.era = era;
+      lastMotionNanos = System.nanoTime();
       SUBSCRIBERS.add(s);
       startEncoder();
       recomputePace();
@@ -440,6 +460,7 @@ final class FrameStream {
   }
 
   private static void encodeLoop() {
+    boolean trackMotion = Boolean.getBoolean("apksim.idlePacing") && SimWindow.isHeadless();
     Bitmap bitmap = null;
     ByteArrayOutputStream jpeg = new ByteArrayOutputStream(1 << 20);
     VideoEncoder video = null;
@@ -491,11 +512,16 @@ final class FrameStream {
           }
           // A frame presented again with the same pixels counts as none (unless someone still needs a frame): it
           // must not hold off a refinement or retry that is due.
-          if (fresh && !keyWanted && !barsChanged && lastEncoded != null && latestW == lastW
-              && latestH == lastH && !anyNeedsFrame() && Arrays.equals(lastEncoded, latest)) {
-            fresh = false;
-          }
           long nowNs = System.nanoTime();
+          if (fresh) {
+            if (lastEncoded == null || latestW != lastW || latestH != lastH) {
+              lastMotionNanos = nowNs;
+            } else if (!keyWanted && !barsChanged && !anyNeedsFrame() && Arrays.equals(lastEncoded, latest)) {
+              fresh = false;
+            } else if (trackMotion && moving(lastEncoded, latest)) {
+              lastMotionNanos = nowNs;
+            }
+          }
           long paceDue = fresh && !keyWanted && !wake && paceNanos > 0 ? lastNewNanos + paceNanos : 0;
           boolean paced = paceDue > nowNs;
           if ((fresh || keyWanted || wake) && !paced) break;

@@ -317,14 +317,14 @@ public class Host {
         }
         long start = System.nanoTime();
         // A hidden window can otherwise keep rasterizing 120 full-screen pictures a second with no viewer.
-        // Keep app time running. Resume normal display pacing for gestures, streams and recordings.
+        // Keep app time running. Gestures, playback and recordings need the normal cadence.
         boolean passive = !firstFrame && drag == null && touchTarget == null && pendingScript.isEmpty() && !SimWindow.holdsEvent()
-            && start - lastInput > IDLE_AFTER_INPUT_NANOS && replay == null && !watchingFrames();
-        int exposure = passive ? SimWindow.windowExposure() : SimWindow.EXPOSURE_NONE;
-        // A headless display has no window exposure. Only park it when idle pacing was requested
-        // and no frame consumer, input, launch or playback still needs the normal cadence.
+            && start - lastInput > IDLE_AFTER_INPUT_NANOS && replay == null && !recordingOrSharing();
+        boolean streaming = FrameStream.active();
+        int exposure = passive && !streaming ? SimWindow.windowExposure() : SimWindow.EXPOSURE_NONE;
         boolean playingVideo = idlePacing && dev.apksim.video.VideoSurfaces.videoPlaying();
-        boolean resting = idlePacing && passive && start >= interactiveUntil && !controls.busy() && !playingVideo
+        boolean idleDisplay = idlePacing && passive && start >= interactiveUntil && !controls.busy() && !playingVideo;
+        boolean resting = idleDisplay && !streaming
             && (exposure != SimWindow.EXPOSURE_NONE || SimWindow.isHeadless());
         unobserved = exposure == SimWindow.EXPOSURE_HIDDEN || (resting && SimWindow.isHeadless());
         // Video, navigation and frame readers need full-rate vsyncs. Carry the interactive
@@ -346,6 +346,9 @@ public class Host {
         }
         int limit = unobserved ? 30 : 120;
         if (resting) limit = unobserved ? 5 : exposure == SimWindow.EXPOSURE_UNFOCUSED ? 15 : 30;
+        // Continue presenting every frame to a remote viewer. Restore the user's cap as
+        // soon as input arrives or the encoder sees motion, including autonomous scrolling.
+        else if (idleDisplay && streaming && SimWindow.isHeadless() && FrameStream.settled(start)) limit = 12;
         if (Features.paceWindow(limit)) {
           frameAtNanos = 0;
           applyFrameDelay(firstFrame);

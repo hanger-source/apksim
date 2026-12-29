@@ -29,6 +29,10 @@ takes that array and gives the raster thread the previous one to fill. Only a fr
 Repeats reuse the last encoded pixels, with the system bars restored after each encode. The two arrays belong to
 one stream generation. An encode finishing after the last subscriber leaves cannot seed the next generation.
 
+With headless idle pacing enabled, the encoder compares 1,024 sampled pixels in consecutive pictures before
+swapping the arrays. Eight changed samples refresh the interactive cadence (host.md). This hint affects the
+next display interval only. The full pixel comparison still decides whether a picture is a duplicate.
+
 With `still=1` (the page asks when it decodes H.264 and has `createImageBitmap`; `?still=0` off) serve asks the stream
 `... h264 KBPS still bars`, and after the second refinement `FrameStream.Stills` sends the same pixels once more as a
 PNG flagged 2 at offset 20 (a lossless 4:4:4 picture of the settled screen, cropped to the video's even size and
