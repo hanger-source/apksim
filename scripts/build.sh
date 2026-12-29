@@ -28,23 +28,24 @@ if [[ -n "${APKSIM_OPENJFX:-}" ]]; then
   glass="$ROOT/runtime/src/linux/glass"
   graphics="$ROOT/work/javafx-glass"
   "$JDK/bin/javac" --release 24 --module-path "$APKSIM_OPENJFX" --patch-module "javafx.graphics=$glass" \
-    -d "$graphics" "$glass"/com/sun/glass/ui/{apksim,headless}/*.java
-  "$JDK/bin/jar" cf "$graphics.jar.new" -C "$graphics" .
-  mv -f "$graphics.jar.new" "$graphics.jar"
+    -d "$graphics" "$glass"/com/sun/glass/ui/{apksim,headless}/*.java "$glass"/com/sun/prism/sw/*.java
   fx="$ROOT/runtime/src/linux/javafx"
   out="$ROOT/work/javafx-web"
   # Keep OpenJFX's internal embedding API accessible to the host module only.
-  embed=(--patch-module "javafx.graphics=$graphics.jar"
+  embed=(--patch-module "javafx.graphics=$graphics"
          --add-exports=javafx.graphics/com.sun.glass.ui.headless=javafx.web
          --add-exports=javafx.graphics/com.sun.javafx.{cursor,embed,stage}=javafx.web)
   "$JDK/bin/javac" --release 24 --module-path "$APKSIM_OPENJFX" --patch-module "javafx.web=$fx" \
     "${embed[@]}" -d "$out" "$fx"/javafx/scene/web/*.java "$fx"/com/sun/webkit/network/*.java
   web=("$APKSIM_OPENJFX"/javafx-web-*-linux*.jar)
-  if [[ ${#web[@]} != 1 || ! -f "${web[0]}" ]]; then
-    echo "APKSIM_OPENJFX must contain one Linux javafx-web module for the target CPU." >&2
+  prism=("$APKSIM_OPENJFX"/javafx-graphics-*-linux*.jar)
+  if [[ ${#web[@]} != 1 || ! -f "${web[0]}" || ${#prism[@]} != 1 || ! -f "${prism[0]}" ]]; then
+    echo "APKSIM_OPENJFX needs one Linux javafx-web and javafx-graphics module for the target CPU." >&2
     exit 1
   fi
-  "$JDK/bin/java" -cp "$CP" "$ROOT/scripts/openjfx-android.java" "${web[0]}" "$out"
+  "$JDK/bin/java" -cp "$CP" "$ROOT/scripts/openjfx-android.java" "${web[0]}" "$out" "${prism[0]}" "$graphics"
+  "$JDK/bin/jar" cf "$graphics.jar.new" -C "$graphics" .
+  mv -f "$graphics.jar.new" "$graphics.jar"
   "$JDK/bin/jar" cf "$out.jar.new" -C "$out" .
   mv -f "$out.jar.new" "$out.jar"
   "$JDK/bin/javac" -nowarn -Xlint:none --release 24 --module-path "$APKSIM_OPENJFX" --add-modules javafx.web \

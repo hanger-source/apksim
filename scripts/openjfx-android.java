@@ -7,8 +7,8 @@ import org.objectweb.asm.ClassWriter;
 import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.tree.*;
 
-/** Android integration points in the OpenJFX 26 web module. Write the
- * adapted classes into the module patch, leaving the distribution intact. */
+/** Android integration points in the OpenJFX 26 web and graphics modules.
+ * Leave the distribution intact and write to their respective patches. */
 class OpenJfxAndroid {
   public static void main(String[] args) throws Exception {
     Path out = Path.of(args[1]);
@@ -18,7 +18,80 @@ class OpenJfxAndroid {
         patch(jar, out, "com/sun/webkit/network/" + loader + ".class", OpenJfxAndroid::errors);
       }
       patch(jar, out, "com/sun/webkit/graphics/ScrollBarTheme.class", OpenJfxAndroid::touchScrollbars);
+      patternLayers(jar, out);
     }
+    try (var graphics = new ZipFile(args[2])) {
+      patch(graphics, Path.of(args[3]), "com/sun/prism/sw/SWGraphics.class",
+          type -> type.interfaces.add("com/sun/prism/sw/SoftwareMaskGraphics"));
+    }
+  }
+
+  // OpenJFX resets the operator inside a transparency group, but the
+  // pattern command can inherit the group's destination-in a second time.
+  // Carry the group operator through the normal save/clip/restore stack.
+  private static void patternLayers(ZipFile jar, Path out) throws Exception {
+    String context = "com/sun/javafx/webkit/prism/WCGraphicsPrismContext";
+    String state = context + "$ContextState";
+    String field = "layerCompositeOperation";
+    patch(jar, out, state + ".class", type -> {
+      type.fields.add(new FieldNode(Opcodes.ACC_PRIVATE, field, "I", null, null));
+      var copy = type.methods.stream().filter(m -> m.name.equals("<init>") &&
+          m.desc.equals("(L" + state + ";)V")).findFirst().orElseThrow();
+      var init = new InsnList();
+      init.add(new VarInsnNode(Opcodes.ALOAD, 0));
+      init.add(new VarInsnNode(Opcodes.ALOAD, 1));
+      init.add(new FieldInsnNode(Opcodes.GETFIELD, state, field, "I"));
+      init.add(new FieldInsnNode(Opcodes.PUTFIELD, state, field, "I"));
+      var end = java.util.Arrays.stream(copy.instructions.toArray())
+          .filter(i -> i.getOpcode() == Opcodes.RETURN).findFirst().orElseThrow();
+      copy.instructions.insertBefore(end, init);
+    });
+    patch(jar, out, context + "$TransparencyLayer.class", type -> {
+      var init = type.methods.stream().filter(m -> m.name.equals("init")).findFirst().orElseThrow();
+      for (var insn : init.instructions) {
+        if (insn instanceof FieldInsnNode get && get.getOpcode() == Opcodes.GETFIELD &&
+            get.desc.equals("L" + state + ";")) {
+          var save = new InsnList();
+          save.add(new InsnNode(Opcodes.DUP));
+          save.add(new InsnNode(Opcodes.DUP));
+          save.add(new FieldInsnNode(Opcodes.GETFIELD, state, "compositeOperation", "I"));
+          save.add(new FieldInsnNode(Opcodes.PUTFIELD, state, field, "I"));
+          init.instructions.insert(get, save);
+          return;
+        }
+      }
+      throw new IllegalStateException("WebKit transparency layer state changed");
+    });
+    String pattern;
+    try (var bytes = jar.getInputStream(jar.getEntry(context + ".class"))) {
+      var wc = new ClassNode();
+      new ClassReader(bytes).accept(wc, 0);
+      var draw = wc.methods.stream().filter(m -> m.name.equals("drawPattern")).findFirst().orElseThrow();
+      pattern = java.util.Arrays.stream(draw.instructions.toArray())
+          .filter(i -> i instanceof MethodInsnNode call && call.name.equals("paint"))
+          .map(i -> ((MethodInsnNode)i).owner).findFirst().orElseThrow();
+    }
+    patch(jar, out, context + "$Composite.class", type -> {
+      var paint = type.methods.stream().filter(m -> m.name.equals("paint") &&
+          m.desc.equals("(Lcom/sun/prism/Graphics;)V")).findFirst().orElseThrow();
+      for (var insn : paint.instructions) {
+        if (insn instanceof MethodInsnNode call && call.name.equals("getCompositeOperation")) {
+          var before = new InsnList();
+          before.add(new InsnNode(Opcodes.DUP));
+          before.add(new FieldInsnNode(Opcodes.GETFIELD, state, field, "I"));
+          before.add(new InsnNode(Opcodes.SWAP));
+          paint.instructions.insertBefore(call, before);
+          var after = new InsnList();
+          after.add(new VarInsnNode(Opcodes.ALOAD, 0));
+          after.add(new TypeInsnNode(Opcodes.INSTANCEOF, pattern));
+          after.add(new MethodInsnNode(Opcodes.INVOKESTATIC, "javafx/scene/web/AndroidMasks",
+              "composite", "(IIZ)I", false));
+          paint.instructions.insert(call, after);
+          return;
+        }
+      }
+      throw new IllegalStateException("WebKit pattern composite changed");
+    });
   }
 
   private static void patch(ZipFile jar, Path out, String entry, Consumer<ClassNode> edit) throws Exception {

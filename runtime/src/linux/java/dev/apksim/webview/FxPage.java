@@ -17,6 +17,7 @@ import javafx.scene.input.KeyEvent;
 import javafx.scene.web.AndroidImages;
 import javafx.scene.web.AndroidInspection;
 import javafx.scene.web.AndroidLoadError;
+import javafx.scene.web.AndroidMasks;
 import javafx.scene.web.AndroidNavigation;
 import javafx.scene.web.AndroidSurface;
 import javafx.scene.web.WebEngine;
@@ -145,6 +146,11 @@ final class FxPage implements Runnable {
           case SUCCEEDED -> {
             AndroidNavigation.clear(engine);
             commit(to);
+            try {
+              AndroidMasks.apply(engine);
+            } catch (RuntimeException e) {
+              System.err.println("[apksim] webview: mask layout failed: " + e.getClass().getSimpleName());
+            }
             var history = engine.getHistory();
             int index = history.getCurrentIndex(), size = history.getEntries().size();
             post(app -> { app.history(index, size); app.finished(to); });
