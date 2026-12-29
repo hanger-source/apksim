@@ -7,6 +7,7 @@ import com.sun.javafx.iio.ImageLoader;
 import com.sun.javafx.iio.ImageLoaderFactory;
 import com.sun.javafx.iio.ImageMetadata;
 import com.sun.javafx.iio.ImageStorage;
+import com.sun.webkit.dom.HTMLImageElementImpl;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.IntBuffer;
@@ -17,6 +18,28 @@ import java.util.List;
  * Keep android.graphics types on the application side of the module boundary. */
 public final class AndroidImages {
   private AndroidImages() {}
+
+  /** Inspect the current document on the FX thread without running page scripts
+   * or logging page content. Bound the native calls for large image galleries. */
+  public static String status(WebEngine engine) {
+    var document = engine.getDocument();
+    if (document == null) return "no document";
+    var images = document.getElementsByTagName("img");
+    int total = images.getLength(), pending = 0, ready = 0, unassigned = 0, zeroWidth = 0;
+    int sampled = Math.min(total, 128);
+    for (int i = 0; i < sampled; i++) {
+      if (!(images.item(i) instanceof HTMLImageElementImpl image)) continue;
+      if (!image.getComplete()) pending++;
+      else if (image.getNaturalWidth() > 0) ready++;
+      // WebKit also reports complete for an empty <img> awaiting a script.
+      // A <picture> can supply the source through a sibling <source>.
+      else if (!image.hasAttribute("src") && !image.hasAttribute("srcset")
+          && !"picture".equalsIgnoreCase(image.getParentNode().getNodeName())) unassigned++;
+      else zeroWidth++;
+    }
+    return "images=" + total + " sampled=" + sampled + " ready=" + ready + " pending=" + pending
+        + " unassigned=" + unassigned + " zeroWidth=" + zeroWidth;
+  }
 
   public record Raster(int width, int height, int[] pixels) {}
 
