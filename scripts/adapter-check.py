@@ -868,8 +868,11 @@ CSS masks | 48% white | Tap to repaint</button>
 <section>XOR / exclude<i class=ring></i></section>
 <article>Rounded clip | No transform
 <section><i></i></section>
-Rounded clip | translateZ(0)
-<section class=layer><i></i></section>
+Rounded clip | Tap to change mask
+<section class=layer onclick="const striped=this.firstElementChild.classList.toggle('tiles');
+ const button=document.querySelector('button');
+ button.style.background=striped?'#453377':'#147044';
+ button.textContent=striped?'Repeating stripes | 12 px':'Rounded exclusion restored'"><i></i></section>
 Repeating mask | 12 px
 <section class=layer><i class=tiles></i></section></article>"""
 MASK_STAGES = ("initial", "idle", "repaint")
@@ -922,6 +925,9 @@ def inspect_masks(cmd, folder, check):
             center = dark if case in ("transparent", "exclude") else blend
             sample(stage, pixel, title, case, coords, [dark, edge, center, edge, edge])
 
+    def stripe_points(x, y):
+        return [(x + period*12 + offset, y) for period in (0, 2, 8) for offset in (3, 9)]
+
     for stage, pixel, title in frames("rounded", (132, 55, 48), (36, 96, 96)):
         x = 80 if stage == "repaint" else 48
         for index, case in enumerate(MASK_CASES[4:6]):
@@ -929,8 +935,17 @@ def inspect_masks(cmd, folder, check):
             coords = [(x, y), (x, y+30), (x+57, y+30), (x+114, y+30), (x+57, y+60)]
             sample(stage, pixel, title, case, coords, [dark, blend, dark, blend, blend])
         # Sample both halves of the first tile, two periods later and near the far edge.
-        coords = [(x + period*12 + offset, 639) for period in (0, 2, 8) for offset in (3, 9)]
-        sample(stage, pixel, title, "tiles", coords, [blend, dark] * 3)
+        sample(stage, pixel, title, "tiles", stripe_points(x, 639), [blend, dark] * 3)
+
+    # Keep the transformed element and its geometry, changing only its mask class.
+    points = stripe_points(80, 501)
+    for case, title, expected in (("switch.tiles", (69, 51, 119), [blend, dark] * 3),
+                                  ("switch.restore", (20, 112, 68), [dark] * 6)):
+        cmd("tap 137 501")
+        probes = [(12, 212, title)] + [(x, y, ref) for (x, y), ref in zip(points, expected)]
+        if case == "switch.restore":
+            probes.extend([(80, 501, blend), (194, 501, blend), (137, 501, dark)])
+        check_pixels(cmd, folder / (case + ".png"), probes, check, case)
 
 
 INSPECT = ("visible", "occlusion", "clipping", "fields", "stable", "tap", "document")
@@ -1646,6 +1661,7 @@ def main():
         if name.endswith(".mask"):
             document, web_probe = MASK_HTML, inspect_masks
             ids = [stage + "." + case for stage in MASK_STAGES for case in MASK_CASES]
+            ids += ["switch.tiles", "switch.restore"]
         if name.endswith(".video"):
             document, web_probe = VIDEO_HTML, inspect_video
             ids = [stage + suffix for stage in ("failed", "moved", "removed")

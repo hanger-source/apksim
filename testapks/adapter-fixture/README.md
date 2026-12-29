@@ -346,6 +346,10 @@ right and bottom edges each show a single 48% blend.
 The third section repeats a 12 px mask horizontally. The first tile and
 tiles two and eight periods away must each show 6 px of blended white
 followed by 6 px of background, even after the 32 px shift.
+Finally two taps at (137,501) switch the second element in place to the
+same repeating gradient and back. Compare switch.tiles.png with
+switch.restore.png. The stripes must disappear and the one-pixel border
+must reappear on both sides.
 
 ### WebView inspection
 
