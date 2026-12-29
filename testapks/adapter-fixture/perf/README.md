@@ -1,9 +1,29 @@
-# Linux x86_64 native call profile
+# Adapter native performance checks
 
 This variant keeps the adapter APK's activities and adds ProfileActivity and a small LP64 JNI payload.
 It measures selected calls, not a real application's call mix. These are local comparison points, not CI thresholds.
 
-## Replay
+## Native worker pacing
+
+Run `python3 -B scripts/adapter-check.py --engine "$ENGINE" --only native.pacing`
+from the checkout. ENGINE is the absolute launcher path. Use a quiet host.
+This opt-in headless scenario enables idlePacing and measures CPU time divided
+by monotonic elapsed time for the same allocation loop on a JVM-created
+thread and an Android pthread. They run sequentially. After initial idle
+classification the driver taps the activity, then the pthread pauses for
+90 ms and repeats the work. No translated ARM64 assertion is applicable.
+
+Read native.pacing/pacing.json for raw nanoseconds (CPU, elapsed, maximum
+batch gap), measured pause and utilization. The first second of each thread
+must meet the engine's 80% admission condition. A scheduling gap of 50 ms
+or more also makes the comparison BLOCKED. The limits in the test compare
+phases with each other. The host must retain over half its initial rate.
+Idle should drop below a third of the original guest rate, input should
+more than double idle but remain below three quarters of host utilization,
+and resumed work should exceed twice input and half the guest baseline.
+Inspect engine.log for worker mode changes when diagnosing a mismatch.
+
+## Linux x86_64 call profile replay
 
 Use a fresh private directory on Linux. Set ENGINE to the directory containing the tested apksim launcher,
 BRIDGE to the extracted ARM64 component, and JAVA_HOME and LD_LIBRARY_PATH as for the installed engine.

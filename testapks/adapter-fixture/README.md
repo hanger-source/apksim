@@ -13,6 +13,7 @@ Keep the report and relevant failure logs before recycling the directory. Never 
 | Scenario | Host | APK | Expected execution |
 | --- | --- | --- | --- |
 | native.dual | all supported | dual | Host ABI, no bridge |
+| native.pacing | all supported, explicit selection only | perf/profile | Same-ABI pthread and JVM-thread allocation comparison |
 | framework | all supported | framework | Headless Android API and debugger lifecycle, no APK native libraries |
 | linux.private | Linux including WSL2 | framework | Headless native launch in the engine's private filesystem |
 | native.arm | ARM64 | arm | ARM64, no bridge |
@@ -25,7 +26,10 @@ Keep the report and relevant failure logs before recycling the directory. Never 
 | bridge.web.window | Linux x86_64 | arm | Translated launch, host WebKit and SDL captures |
 | web.window | all supported | dual | Native background window, Android and desktop captures |
 
-Select one or several with `--only native.dual web.headless`. On Linux set JAVA_HOME to the engine JDK,
+Select one or several with `--only native.dual web.headless`. The sustained CPU
+test runs only with `--only native.pacing` or an explicit selection including it.
+See [sampling and admission conditions](perf/README.md#native-worker-pacing).
+On Linux set JAVA_HOME to the engine JDK,
 APKSIM_OPENJFX to its JavaFX module directory and pass `--bridge /path/to/arm64` for translated runs.
 The driver checks the launcher's selected module directory or its declared patches.
 A web-only patch needs no Glass patch. A launcher that relies on an existing

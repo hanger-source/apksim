@@ -7,6 +7,31 @@ import android.widget.TextView;
 
 public final class ProfileActivity extends Activity {
   static native long run(int id, int count);
+  private static native long pace(int operation);
+
+  private void pacing(TextView label) {
+    System.loadLibrary("adapterbench");
+    label.setOnClickListener(v -> {
+      if (pace(2) == 2) label.setText("Tapped");
+    });
+    // Let the initial screen settle before measuring either thread.
+    label.postDelayed(() -> new Thread(() -> {
+      if (pace(0) != 0) throw new IllegalStateException("pacing worker startup");
+      try {
+        while (pace(1) == 0) Thread.sleep(20);
+        if (pace(1) == 1) System.err.println("adapter-pace READY");
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+      } finally {
+        if (pace(3) != 0) throw new IllegalStateException("pacing worker failed or missed input");
+      }
+      String[] phases = {"hostStart", "host", "guestStart", "idle", "input", "resume"};
+      for (int i = 0; i < phases.length; i++) {
+        System.err.println("adapter-pace " + phases[i] + " " + pace(10+i) + " " + pace(16+i) + " " + pace(22+i));
+      }
+      System.err.println("adapter-pace DONE " + pace(4));
+    }, "adapter-control").start(), 4000);
+  }
   private static final String[] CASES = {
       "integer", "memcpy64", "memcpy4096", "strlen4095", "malloc_free64", "mutex_pair",
       "clock_monotonic", "sin", "crc32_4096_at0", "compress2_4096", "eglGetError", "glGetError",
@@ -51,6 +76,10 @@ public final class ProfileActivity extends Activity {
     TextView label = new TextView(this);
     label.setText("Measuring");
     setContentView(label);
+    if (Boolean.getBoolean("adapter.pacing")) {
+      pacing(label);
+      return;
+    }
     new Thread(() -> {
       System.loadLibrary("adapterbench");
       measure(8, "crc_before_zlib");

@@ -54,6 +54,81 @@ static int check_conversion(void *lib) {
   return 0;
 }
 
+extern int pthread_create(word *, const void *, void *(*)(void *), void *);
+extern int pthread_join(word, void **);
+extern int usleep(unsigned);
+
+// The very same allocation work runs first on a Java-created thread, then on
+// an imported pthread. No JNI callbacks or waits inside the idle samples.
+static _Atomic int stage;
+static word worker;
+static long cpu[7], wall[7], gap[7], pause_ns;
+
+static int allocate_for(int slot, int ms) {
+  long start = now(1), begin = now(3), last = start;
+  if (start < 0 || begin < 0) return -1;
+  do {
+    for (int i = 0; i < 256; i++) {
+      volatile char *p = malloc(64);
+      if (!p) return -1;
+      *p = (char)i;
+      free((void *)p);
+    }
+    long end = now(1);
+    if (end < last) return -1;
+    if (end - last > gap[slot]) gap[slot] = end - last;
+    last = end;
+  } while (last - start < ms * 1000000L);
+  wall[slot] = last - start;
+  cpu[slot] = now(3) - begin;
+  return cpu[slot] <= 0 ? -1 : 0;
+}
+
+static int baseline(int slot) {
+  // Measure the admission second separately from the first paced batches.
+  if (allocate_for(slot, 1000) || allocate_for(6, 150) || allocate_for(slot + 1, 500)) return -1;
+  if (gap[6] > gap[slot]) gap[slot] = gap[6];
+  gap[6] = 0;
+  return 0;
+}
+
+static void *pace_worker(void *unused) {
+  if (baseline(2)) goto failed;
+  stage = 1;
+  long until = now(1) + 8000000000L;
+  while (stage != 2) {
+    if (now(1) >= until || allocate_for(6, 5)) goto failed;
+  }
+  if (allocate_for(4, 500)) goto failed;
+  long before = now(1);
+  if (usleep(90000)) goto failed;
+  pause_ns = now(1) - before;
+  if (allocate_for(5, 400)) goto failed;
+  if (gap[6] > gap[3]) gap[3] = gap[6];
+  return 0;
+failed:
+  stage = -1;
+  return (void *)1;
+}
+
+long Java_dev_apksim_adapterfixture_ProfileActivity_pace(void *env, void *cls, int op) {
+  switch (op) {
+    case 0:
+      if (baseline(0)) return -1;
+      return pthread_create(&worker, 0, pace_worker, 0);
+    case 1: return stage;
+    case 2: if (stage == 1) stage = 2; return stage;
+    case 4: return pause_ns;
+    case 3: {
+      void *result = 0;
+      return pthread_join(worker, &result) || result ? -1 : 0;
+    }
+    default:
+      if (op < 10 || op >= 28) return -1;
+      return (op < 16 ? cpu : op < 22 ? wall : gap)[(op - 10) % 6];
+  }
+}
+
 long Java_dev_apksim_adapterfixture_ProfileActivity_run(void *env, void *cls, int id, int n) {
   if (id == -1) return now(1);
   if (id == -2) return now(3);

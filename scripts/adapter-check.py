@@ -230,6 +230,41 @@ def http_callbacks(cmd, log, pending, check):
     check("refused", [r for r in rows if "/refused " in r] == ["network /refused GET false -6"], str(rows))
 
 
+def pacing(cmd, folder, check):
+    def output():
+        return (folder / "engine.log").read_text(errors="replace")
+
+    if "adapter-pace READY" not in wait_for(output, lambda log: "adapter-pace READY" in log, 22):
+        raise RuntimeError("native pacing worker did not become ready")
+    cmd("tap 120 300")
+    log = wait_for(output, lambda text: "adapter-pace DONE" in text, 10)
+    if "adapter-pace DONE" not in log:
+        raise RuntimeError("pacing worker did not finish after input")
+    samples = {key: (int(cpu), int(wall), int(gap)) for key, cpu, wall, gap in
+               re.findall(r"adapter-pace (\w+) (\d+) (\d+) (\d+)", log)}
+    if set(samples) != {"hostStart", "host", "guestStart", "idle", "input", "resume"}:
+        raise RuntimeError("incomplete pacing samples")
+    ratio = {key: cpu / wall for key, (cpu, wall, gap) in samples.items()}
+    pause = re.search(r"adapter-pace DONE (\d+)", log)
+    if not pause or int(pause[1]) < 90_000_000:
+        raise RuntimeError("missing 90 ms pause")
+    (folder / "pacing.json").write_text(json.dumps(
+        dict(cpu_wall_gap_ns=samples, utilization=ratio, pause_ns=int(pause[1])), indent=2))
+    summary = " ".join(f"{k}={v:.1%}" for k, v in ratio.items())
+    print(summary, flush=True)
+    check("tap", "Tapped" in cmd("nodes"), "tap not delivered")
+    # The engine cannot classify without one busy second. Scheduling gaps
+    # also release a worker, so a loaded host cannot certify this transition.
+    if min(ratio["hostStart"], ratio["guestStart"]) < .8 or any(
+            gap >= 50_000_000 for cpu, wall, gap in samples.values()):
+        check("idle", None, "insufficient uninterrupted CPU for classification: " + summary)
+        return
+    check("host", ratio["host"] > ratio["hostStart"] / 2, summary)
+    check("idle", ratio["idle"] < ratio["guestStart"] / 3, summary)
+    check("input", 2 * ratio["idle"] < ratio["input"] < ratio["host"] * .75, summary)
+    check("resume", ratio["resume"] > max(2 * ratio["input"], ratio["guestStart"] / 2), summary)
+
+
 def launch(args, folder, apk, guest, page, window, check, private=False, archive=None, http=None):
     env = {k: v for k, v in os.environ.items() if not k.startswith("APKSIM_") or
            k in ("APKSIM_JAVA", "APKSIM_OPENJFX", "APKSIM_GLES_DIR")}
@@ -254,6 +289,10 @@ def launch(args, folder, apk, guest, page, window, check, private=False, archive
         argv += ["--activity", "dev.apksim.adapterfixture/.PrivateRootActivity"]
     elif apk.name == "framework.apk":
         argv += ["--debug", "127.0.0.1:0", "--gles", "on"]
+    elif apk.name == "profile.apk":
+        env["APKSIM_TRACE_WORKERS"] = "1"
+        argv += ["--activity", "dev.apksim.adapterfixture/.ProfileActivity",
+                 "--jvm", "-Dadapter.pacing=true", "--jvm", "-Dapksim.idlePacing=true"]
     if page:
         argv += ["--activity", "dev.apksim.adapterfixture/.PageActivity"]
     if http:
@@ -290,7 +329,9 @@ def launch(args, folder, apk, guest, page, window, check, private=False, archive
                     return reply
 
                 try:
-                    if http:
+                    if apk.name == "profile.apk":
+                        pacing(cmd, folder, check)
+                    elif http:
                         http_callbacks(cmd, log, http[1], check)
                     elif private:
                         private_root(cmd, check)
@@ -378,6 +419,7 @@ def main():
     else:
         scenarios += ["native.arm"]
     scenarios += ["web.headless", "web.window", "web.http"]
+    scenarios.append("native.pacing")
     if args.only and not set(args.only) <= set(scenarios):
         parser.error("available here: " + " ".join(scenarios))
     root = Path(tempfile.mkdtemp(prefix="adapter-check-")).resolve()
@@ -402,7 +444,7 @@ def main():
     report = dict(os=platform.system(), cpu=platform.machine(), kernel=platform.release(),
                   requested_renderer=os.getenv("SDL_RENDER_DRIVER", "default"),
                   sha256={p.name: digest(p) for p in binaries}, scenarios=results)
-    selected = args.only or scenarios
+    selected = args.only or [s for s in scenarios if s != "native.pacing"]
     for name in dict.fromkeys(selected):
         folder = root / name
         folder.mkdir()
@@ -413,6 +455,9 @@ def main():
         apk = args.apks / ("arm.apk" if name.endswith(".arm") or (guest and page) else "dual.apk")
         if name in ("framework", "linux.private"):
             apk = args.apks / "framework.apk"
+        if name == "native.pacing":
+            apk = args.apks / "perf/profile.apk"
+            report["sha256"][apk.name] = digest(apk)
         missing = [p.name for p in (apk, args.engine, work / "apksim.jar") if not p.is_file()]
         if guest:
             missing += bridge_dependencies(launcher, args.bridge, Path("/system"))
@@ -434,6 +479,8 @@ def main():
                 missing.append(root_scripts[0].name)
         if name.endswith(".http"):
             ids = [*HTTP_ERRORS, "replace", "cancel", "refused"]
+        if name == "native.pacing":
+            ids = ["tap", "host", "idle", "input", "resume"]
         cases = dict.fromkeys([*ids, "exit", *(ARCHIVED if archive else ())], "NOT_RUN")
         if window and LINUX:
             cases["renderer"] = "NOT_RUN"
@@ -442,7 +489,7 @@ def main():
             row["archive"] = archive.name
 
         def check(case, passed, reason):
-            if passed is None and name == "framework":
+            if passed is None and name in ("framework", "native.pacing"):
                 cases[case] = "BLOCKED: " + reason
             else:
                 cases[case] = "PASS" if passed else "FAIL: " + reason
