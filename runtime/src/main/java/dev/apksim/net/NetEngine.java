@@ -205,18 +205,20 @@ final class NetEngine {
     } catch (Exception e) {
       ctx = SSLContext.getInstance("TLS");
     }
-    if (!Net.hasTrust()) {
-      ctx.init(null, null, null);
-    } else {
-      KeyStore ks = KeyStore.getInstance(java.nio.file.Path.of(System.getProperty("java.home"), "lib", "security", "cacerts").toFile(), (char[]) null);
+    // An app can put its own provider first. Its trust manager may not understand
+    // the JDK's SSLSession (e.g. OCSP responses). Keep the engine's TLS and
+    // certificate checks together without changing the app's provider order.
+    var tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm(), ctx.getProvider());
+    KeyStore ks = null;  // provider's default trust store, including javax.net.ssl.trustStore
+    if (Net.hasTrust()) {
+      ks = KeyStore.getInstance(java.nio.file.Path.of(System.getProperty("java.home"), "lib", "security", "cacerts").toFile(), (char[]) null);
       int n = 0;
       try (InputStream in = Net.trustStream()) {
         for (Certificate c : CertificateFactory.getInstance("X.509").generateCertificates(in)) ks.setCertificateEntry("apksim-trust-" + n++, c);
       }
-      TrustManagerFactory tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
-      tmf.init(ks);
-      ctx.init(null, tmf.getTrustManagers(), null);
     }
+    tmf.init(ks);
+    ctx.init(null, tmf.getTrustManagers(), null);
     upstreamTls = ctx.getSocketFactory();
     return upstreamTls;
   }
