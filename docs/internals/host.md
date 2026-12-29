@@ -80,12 +80,17 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   active playback, recording, a new viewer or visible movement restore the interactive rate.
   Without the opt-in, headless rendering retains its configured cap.
 
-  `Host.Memory`: once the screen has been still for 2 s and the footprint has grown by
-  cold `-Dapksim.idleGcMB` (64, lowered from 256) since the last check, GPU/HWUI caches are trimmed (`TRIM_MEMORY_UI_HIDDEN`) and a full collection runs then (HotSpot does not count native memory);
-  when the Mac's memory pressure rises above normal GpuBitmaps' caches, pooled Metal render targets (`GpuNative.trimPools`) and HWUI caches (`HardwareRenderer.trimMemory(TRIM_MEMORY_COMPLETE)`) go and a collection runs at once, and a
-  standby quits (`Footprint.pressure`); not during a launch, and not for a level that was already there when the
-  instance started (launch.md "Launches on a busy machine"). Once the screen has been still for 3 s (`-Dapksim.idleTrimMs`, 0 for never) idle GPU/HWUI caches (`TRIM_MEMORY_UI_HIDDEN`; cold `-Dapksim.idleGpuTrim=false` disables) and the heap's
-  unused pages go back to the system (`HeapTrim`, launch.md), again whenever the footprint has grown 16 MB past what
+  `Host.Memory` tracks growth in private memory with `Footprint.collectionBytes()`. macOS uses the physical footprint.
+  Linux counts `RssAnon` and `VmSwap` together, so paging private memory back in or reading clean APK and DEX
+  mappings does not trigger a collection. Linux `stats footprintMb` and the collection log still show `VmRSS`.
+  After 2 s of stillness, a rise above the idle baseline by more than `-Dapksim.idleGcMB` (64 MiB by default) can
+  trigger GPU/HWUI cache trimming and a full collection, subject to the startup trim and the 30 s cooldown.
+  A rise in system memory pressure above normal triggers cache trimming (`TRIM_MEMORY_COMPLETE`) and a collection
+  independently of that growth. A standby exits under pressure. An active instance skips collection during launch
+  and ignores a level already present at startup (launch.md "Launches on a busy machine"). Once the screen
+  has been still for 3 s (`-Dapksim.idleTrimMs`, 0 for never) idle GPU/HWUI caches (`TRIM_MEMORY_UI_HIDDEN`;
+  cold `-Dapksim.idleGpuTrim=false` disables) and the heap's
+  unused pages go back to the system (`HeapTrim`, launch.md), again whenever private memory has grown 16 MB past what
   the last trim left, at most every 10 s; the next frame or input ends it. Before (2026-11-07), slow drags drew ~170 frames a second at 120 Hz, a third never shown
   (`-Dapksim.offVsyncFrames=true` restores it). Without a window, `vsync PERIOD_US SHIFT_US` (sent by serve's page
   twice a second) makes a viewer's display the vsync to follow (`SimWindow.remoteVsync`) until 1.5 s pass without
