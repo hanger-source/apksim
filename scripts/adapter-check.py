@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Run adapter-fixture against one engine. See testapks/adapter-fixture/README.md."""
 import argparse
+import errno
+from contextlib import contextmanager, nullcontext
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import hashlib
 import json
 import os
@@ -11,6 +14,7 @@ import shutil
 import socket
 import subprocess
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -22,6 +26,8 @@ FRAMEWORK = ("egl", "storage", "cursor", "surfaces", "tracks", "recorder", "enco
 PRIVATE = ("javaSdk", "properties", "shellSdk", "write", "emulated", "emulatedStat",
            "sdcard", "sdcardStat", "primary", "primaryStat")
 ARCHIVED = ("android.view.View", "android.app.Activity")
+HTTP_ERRORS = {"main": ("GET", "true", 503), "frame": ("GET", "false", 410),
+               "image": ("GET", "false", 404), "fetch": ("POST", "false", 500)}
 NATIVE = {"negative": "ok", "deps": "true/10/20/30/1/ok", "register": "200/201/200/ok",
           "relro": "ok/ok", "media": "ok"}
 
@@ -154,7 +160,77 @@ def private_root(cmd, check):
         check(name, name + "=OK" in nodes, "see adapter-root " + name + " in engine.log")
 
 
-def launch(args, folder, apk, guest, page, window, check, private=False, archive=None):
+@contextmanager
+def loopback():
+    pending = threading.Event()
+    release = threading.Event()
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            if self.path == "/pending":
+                pending.set()
+                release.wait(45)
+                return
+            status = HTTP_ERRORS.get(self.path[1:], (None, None, 200))[2]
+            body = b"error"
+            if self.path == "/main":
+                body = (b'<!doctype html><iframe src="/frame"></iframe><img src="/image">'
+                        b'<img src="/pending"><script>fetch("/fetch",{method:"POST"})</script>')
+            elif self.path == "/next":
+                # A bound, non-listening TCP socket times out on macOS. Close
+                # it just before navigation and verify the actual OS response.
+                with socket.socket() as reserved:
+                    reserved.bind(("127.0.0.1", 0))
+                    address = reserved.getsockname()
+                with socket.socket() as client:
+                    client.settimeout(1)
+                    if client.connect_ex(address) != errno.ECONNREFUSED:
+                        self.send_error(500, "No loopback refusal")
+                        return
+                body = f'<img src="http://127.0.0.1:{address[1]}/refused">'.encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        do_POST = do_GET
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}", pending
+        finally:
+            release.set()
+            server.shutdown()
+            worker.join()
+
+
+def http_callbacks(cmd, log, pending, check):
+    def events():
+        return re.findall(r"adapter-http (\w+ /\w+ \w+ \w+ -?\d+)", log.read_text(errors="replace"))
+
+    if not pending.wait(12):
+        raise RuntimeError("WebView did not request pending image")
+    wait_for(events, lambda rows: len([r for r in rows if r.startswith("http ")]) >= 4)
+    cmd("tap 100 50")
+    nodes = wait_for(lambda: cmd("nodes"), lambda n: "Replacement finished" in n)
+    check("replace", "Replacement finished" in nodes, "second document did not finish")
+    wait_for(events, lambda rows: any("/refused " in r for r in rows))
+    cmd("settle 5000")
+    rows = events()
+    for name, (method, main, status) in HTTP_ERRORS.items():
+        observed = [r for r in rows if f" /{name} " in r]
+        check(name, observed == [f"http /{name} {method} {main} {status}"], str(observed))
+    check("cancel", not any("/pending " in r for r in rows), str(rows))
+    check("refused", [r for r in rows if "/refused " in r] == ["network /refused GET false -6"], str(rows))
+
+
+def launch(args, folder, apk, guest, page, window, check, private=False, archive=None, http=None):
     env = {k: v for k, v in os.environ.items() if not k.startswith("APKSIM_") or
            k in ("APKSIM_JAVA", "APKSIM_OPENJFX", "APKSIM_GLES_DIR")}
     state = folder / "state"
@@ -180,6 +256,8 @@ def launch(args, folder, apk, guest, page, window, check, private=False, archive
         argv += ["--debug", "127.0.0.1:0", "--gles", "on"]
     if page:
         argv += ["--activity", "dev.apksim.adapterfixture/.PageActivity"]
+    if http:
+        argv += ["--jvm", "-Dadapter.http=" + http[0]]
     if archive:
         argv += ["--jvm", f"-Xlog:class+load=info:file={state}/classes.log"]
     argv.append(str(apk))
@@ -212,7 +290,9 @@ def launch(args, folder, apk, guest, page, window, check, private=False, archive
                     return reply
 
                 try:
-                    if private:
+                    if http:
+                        http_callbacks(cmd, log, http[1], check)
+                    elif private:
                         private_root(cmd, check)
                     elif apk.name == "framework.apk":
                         framework(cmd, folder, check)
@@ -261,10 +341,10 @@ def main():
     if LINUX:
         scenarios.append("linux.private")
     if X64:
-        scenarios += ["bridge.arm", "bridge.dual", "bridge.web", "bridge.web.window"]
+        scenarios += ["bridge.arm", "bridge.dual", "bridge.web", "bridge.web.window", "bridge.web.http"]
     else:
         scenarios += ["native.arm"]
-    scenarios += ["web.headless", "web.window"]
+    scenarios += ["web.headless", "web.window", "web.http"]
     if args.only and not set(args.only) <= set(scenarios):
         parser.error("available here: " + " ".join(scenarios))
     root = Path(tempfile.mkdtemp(prefix="adapter-check-")).resolve()
@@ -327,6 +407,8 @@ def main():
                 missing.append("bwrap")
             if not root_scripts[0].is_file():
                 missing.append(root_scripts[0].name)
+        if name.endswith(".http"):
+            ids = [*HTTP_ERRORS, "replace", "cancel", "refused"]
         cases = dict.fromkeys([*ids, "exit", *(ARCHIVED if archive else ())], "NOT_RUN")
         if window and LINUX:
             cases["renderer"] = "NOT_RUN"
@@ -345,7 +427,9 @@ def main():
             row.update(status="BLOCKED", detail=missing)
         else:
             try:
-                launch(args, folder, apk, guest, page, window, check, private=name == "linux.private", archive=archive)
+                with loopback() if name.endswith(".http") else nullcontext() as http:
+                    launch(args, folder, apk, guest, page, window, check, private=name == "linux.private",
+                           archive=archive, http=http)
                 log = (folder / "engine.log").read_text(errors="replace")
                 if window and LINUX:
                     backend = re.search(r"desktop: SDL (\S+) renderer=(\S+)", log)

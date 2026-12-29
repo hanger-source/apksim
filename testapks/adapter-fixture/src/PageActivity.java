@@ -5,6 +5,10 @@ import android.graphics.Color;
 import android.icu.text.Normalizer2;
 import android.os.Bundle;
 import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
+import android.webkit.WebResourceError;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -35,6 +39,31 @@ public class PageActivity extends Activity {
     page.getSettings().setJavaScriptEnabled(true);
     layout.addView(page, -1, -1);
     setContentView(layout);
+    String origin = System.getProperty("adapter.http");
+    if (origin != null && origin.matches("http://127[.]0[.]0[.]1:[0-9]+")) {
+      status.setText("Replace page");
+      status.setOnClickListener(v -> page.loadUrl(origin + "/next"));
+      page.setWebViewClient(new WebViewClient() {
+        private void report(String kind, WebResourceRequest request, int code) {
+          System.err.println("adapter-http " + kind + " " + request.getUrl().getPath()
+              + " " + request.getMethod() + " " + request.isForMainFrame() + " " + code);
+        }
+
+        @Override public void onReceivedHttpError(WebView v, WebResourceRequest request, WebResourceResponse response) {
+          report("http", request, response.getStatusCode());
+        }
+
+        @Override public void onReceivedError(WebView v, WebResourceRequest request, WebResourceError error) {
+          report("network", request, error.getErrorCode());
+        }
+
+        @Override public void onPageFinished(WebView v, String url) {
+          if (url.equals(origin + "/next")) status.setText("Replacement finished");
+        }
+      });
+      page.loadUrl(origin + "/main");
+      return;
+    }
     page.loadDataWithBaseURL("https://fixture.invalid/",
         "<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'>"
         + "<style>body{margin:0;background:transparent}button{position:fixed;top:0;left:0;"

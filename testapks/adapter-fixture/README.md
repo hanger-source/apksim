@@ -19,6 +19,8 @@ Keep the report and relevant failure logs before recycling the directory. Never 
 | bridge.arm | Linux x86_64 | arm | ARM64 via translation |
 | bridge.dual | Linux x86_64 | dual | Explicit translation selects ARM64 despite x86_64 being present |
 | web.headless | all supported | dual | Native, Android capture |
+| web.http | all supported | dual | Headless WebView callbacks on loopback |
+| bridge.web.http | Linux x86_64 | arm | Same callbacks on a translated launch |
 | bridge.web | Linux x86_64 | arm | Translated launch, host WebKit, Android capture |
 | bridge.web.window | Linux x86_64 | arm | Translated launch, host WebKit and SDL captures |
 | web.window | all supported | dual | Native background window, Android and desktop captures |
@@ -35,6 +37,17 @@ They require android.view.View and android.app.Activity to load from
 `shared objects file` in state/classes.log alongside the usual UI checks.
 The report hashes the archive and the Linux work/javafx-modules JARs.
 Plain engines keep their original launch directory and no archive requirement.
+
+`--only web.http` starts an ephemeral loopback server. The existing PageActivity
+opens a 503 document with a 410 iframe, a 404 image, a POST fetch returning
+500 and a pending image. The driver waits for the pending request before
+tapping the replacement control. The second page references a port verified
+to refuse connections. Require exactly one onReceivedHttpError per failed HTTP
+request, GET except for the POST, and main-frame true only for the document.
+The pending image must not generate an error. The refused image must report
+onReceivedError with ERROR_CONNECT (-6). See `adapter-http` in engine.log.
+The same archive checks apply to these headless cases. Run against each
+OpenJFX configuration separately. The original inline page uses no server.
 
 Use `python3 -B scripts/adapter-check.py --only linux.private` with bubblewrap,
 sh, cat and GNU stat. The driver invokes the target's linux-bridge-root.sh
