@@ -15,7 +15,10 @@ else
   cc -O2 -shared -fPIC -I"$JDK/include" -I"$JDK/include/linux" -o "$OUT/libheaptrim.so" "$ROOT/native/heaptrim.c" -ldl
 fi
 for HEAP in "-Xmn32m -Xms64m -Xmx192m" "-Xmn24m -Xms40m -Xmx192m -XX:SurvivorRatio=4" "-Xmn16m -Xms32m -Xmx72m"; do
+  # Real SDK launches can exceed the Linux JDK's ProcessHandle argument buffer.
+  PADDING=""
+  if [[ "$HEAP" == *SurvivorRatio* ]]; then PADDING=$(printf '%06000d' 0); fi
   # shellcheck disable=SC2086
-  "$JDK/bin/java" -XX:+UseSerialGC $HEAP --enable-native-access=ALL-UNNAMED -Dapksim.runtime="$OUT" \
+  "$JDK/bin/java" -XX:+UseSerialGC $HEAP "-Dcheck.padding=$PADDING" --enable-native-access=ALL-UNNAMED -Dapksim.runtime="$OUT" \
     -Dapksim.heapTrim.log="${HEAP_TRIM_LOG:-false}" -cp "$ROOT/work/apksim.jar" dev.apksim.HeapTrimCheck "${1:-6}"
 done

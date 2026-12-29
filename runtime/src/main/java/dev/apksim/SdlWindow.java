@@ -33,6 +33,7 @@ final class SdlWindow implements WindowBackend {
   private boolean first = true;
   private StreamBars.Overlay overlay;
   private boolean fresh;
+  private boolean trimmed;
   private long submitted, replaced;
 
   public boolean supports(Service service) { return service == Service.BAR_TEXTURES; }
@@ -107,6 +108,7 @@ final class SdlWindow implements WindowBackend {
       first = true;
       return 0;
     }
+    trimmed = false;
     if (pending == null) pending = ByteBuffer.allocateDirect(bytes);
     int x = (int) (damage >>> 48), y = (int) (damage >>> 32) & 65535;
     int r = (int) (damage >>> 16) & 65535, b = (int) damage & 65535;
@@ -153,8 +155,16 @@ final class SdlWindow implements WindowBackend {
     }
     upload(frame, w, h, x, y, rw, rh);
     synchronized (this) {
-      if (width == w && height == h) spare = frame;
+      if (!trimmed && width == w && height == h) spare = frame;
     }
+  }
+
+  public synchronized void trimSurfaces() {
+    // SDL owns the displayed texture. Keep any queued damage, and let an
+    // upload already in progress finish without retaining its staging buffer.
+    trimmed = true;
+    spare = null;
+    if (!fresh) pending = null;
   }
 
   public void resize(int w, int h, boolean actualSize) {

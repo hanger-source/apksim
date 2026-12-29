@@ -12,6 +12,8 @@ interface WindowBackend {
   boolean supports(Service service);
 
   long present(ByteBuffer pixels, long damage);
+  /** Release unused staging buffers without losing the displayed or queued image. */
+  void trimSurfaces();
   boolean poll(float[] event);
   int exposure();
   String state();

@@ -125,6 +125,7 @@ final class SimWindow {
       };
     }
     public long present(ByteBuffer pixels, long damage) { return nativePresent(pixels, damage); }
+    public void trimSurfaces() { nativeTrimSurfaces(); }
     public boolean poll(float[] event) { return nativePoll(event) != 0; }
     public int exposure() { return nativeWindowExposure(); }
     public String state() { return nativeWindowState(); }
@@ -223,7 +224,9 @@ final class SimWindow {
 
   /** While the raster thread is idle, release the spare window buffers. */
   static void trimSurfaces() {
-    if (hasAppKit()) nativeTrimSurfaces();
+    synchronized (presentation) {
+      if (window != null) window.trimSurfaces();
+    }
   }
 
   /** Read from the native queue by {@link #peek}, not yet taken by {@link #poll}. Host's thread only, as both are. */
