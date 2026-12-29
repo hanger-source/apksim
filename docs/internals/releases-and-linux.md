@@ -285,16 +285,18 @@ Linux defaults to headless unless a window is requested. The launcher places a t
 APK's system tree at `/system` in the process's mount namespace when it is not already mounted.
 This keeps the PID space, display sockets and GPU devices visible. It provides no app isolation.
 
-SDL video calls run on one thread. The raster producer packs changed pixels into one of two direct
-buffers, combining damage when a frame replaces another before presentation. The video
-thread takes the latest buffer and its rectangle under a short lock, then updates that texture area
-outside that lock. While hidden, a window retains the latest buffer for the next expose
+SDL video calls run on one thread. The raster producer reuses a direct buffer sized for
+the changed pixels, combining damage when a frame replaces another before presentation.
+The video thread takes that buffer and its rectangle under a short lock, then updates the
+texture outside the lock. A second buffer is allocated only when production overlaps upload.
+An idle trim keeps the texture and any queued pixels. While hidden, a window retains the latest buffer for the next expose
 or explicit snapshot. Android bars are separate textures. SDL scales the result into the
 available area, keeps the Android dimensions fixed and maps input back through the same
 logical viewport. `display` shows the driver and counts submissions and replacements.
-This measures handoff to SDL, not physical display refresh. Wayland with OpenGL and X11
-with software rendering were exercised on Linux x86_64. WSLg and Linux ARM64 desktop
-remain unverified.
+These counts measure handoff to SDL. Wayland with OpenGL and X11 with software rendering
+were exercised on Linux x86_64. WSLg hidden-window readback on both Wayland and X11
+with Mesa D3D12 covered partial updates, replacement, idle trim and resize.
+Linux ARM64 desktop remains unverified.
 
 ## Linux / Docker
 `docker/Dockerfile` builds a headless image for linux/amd64 (`scripts/docker-build.sh`; Colima with Rosetta on this

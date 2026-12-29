@@ -109,7 +109,6 @@ final class SdlWindow implements WindowBackend {
       return 0;
     }
     trimmed = false;
-    if (pending == null) pending = ByteBuffer.allocateDirect(bytes);
     int x = (int) (damage >>> 48), y = (int) (damage >>> 32) & 65535;
     int r = (int) (damage >>> 16) & 65535, b = (int) damage & 65535;
     if (first || x >= r || y >= b || r > width || b > height) {
@@ -124,6 +123,13 @@ final class SdlWindow implements WindowBackend {
     bottom = fresh ? Math.max(bottom, b) : b;
     int pitch = (right - left) * 4;
     int copied = pitch * (bottom - top);
+    // The producer has the entire image, including any merged damage. Grow
+    // geometrically from the packed size without copying the previous buffer.
+    if (pending == null) pending = ByteBuffer.allocateDirect(copied);
+    else if (pending.capacity() < copied) {
+      int capacity = (int) Math.min(bytes, Math.max(copied, 2L * pending.capacity()));
+      pending = ByteBuffer.allocateDirect(capacity);
+    }
     if (pitch == width * 4) pending.put(0, pixels, top * pitch, copied);
     else for (int row = top; row < bottom; row++) {
       pending.put((row - top) * pitch, pixels, (row * width + left) * 4, pitch);
@@ -155,7 +161,11 @@ final class SdlWindow implements WindowBackend {
     }
     upload(frame, w, h, x, y, rw, rh);
     synchronized (this) {
-      if (!trimmed && width == w && height == h) spare = frame;
+      if (trimmed || width != w || height != h) return;
+      // Reuse the upload immediately. A second buffer is only necessary
+      // when the producer has already queued pixels during the upload.
+      if (pending == null) pending = frame;
+      else spare = frame;
     }
   }
 
