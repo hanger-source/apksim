@@ -1816,7 +1816,7 @@ public class Host {
   private final WindowPan pan = new WindowPan();
 
   private boolean inputIdle() {
-    return pendingScript.isEmpty() && drag == null && !pan.active();
+    return pendingScript.isEmpty() && drag == null && !pan.active() && !WheelScroll.pending();
   }
 
   // Keep every physical sample for VelocityTracker, even when the app is
@@ -2834,6 +2834,7 @@ public class Host {
       List<View> roots = rootViews();
       touchTarget = pointerTarget(roots, e);
       if (touchTarget == null) return;  // no window (the last activity finished, a start may follow): nothing to touch
+      WheelScroll.beforeTouch(touchTarget);
       int[] at = position(touchTarget);
       touchDx = at[0];
       touchDy = at[1];

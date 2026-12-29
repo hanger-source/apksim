@@ -8,26 +8,30 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewParent;
 import java.lang.reflect.Method;
+import java.util.IdentityHashMap;
+import java.util.List;
 
 /**
- * The last step of View's generic motion dispatch. AndroidX handles a mouse wheel outside the touch
- * lifecycle: RecyclerView can move and still return false, and a SnapHelper never sees a transition
- * back to IDLE. Let the actual target consume the event, then ask its own helper where to settle.
+ * The last step of View's generic motion dispatch. AndroidX handles the wheel outside the touch
+ * lifecycle: RecyclerView can move and still return false. Paged lists also need the drag and release
+ * transitions so their own SnapHelper, selection callbacks and tab indicators agree on the page.
  */
 public final class WheelScroll {
   private WheelScroll() {}
 
-  // AndroidX belongs to the APK. Resolve its public API on the declaring classes, including for
-  // non-public subclasses such as ViewPager2's RecyclerViewImpl and PagerSnapHelperImpl.
-  private record Recycler(Method listener, Method layout, Method state, Method scroll) {}
+  // AndroidX belongs to the APK. Bind the wheel lifecycle to RecyclerView itself, including for
+  // non-public subclasses such as ViewPager2's RecyclerViewImpl.
+  private record Recycler(Method listener, Method state, Method setState) {}
 
   private static final ClassValue<Recycler> RECYCLERS = new ClassValue<>() {
     @Override protected Recycler computeValue(Class<?> type) {
       if (type == ViewGroup.class) return null;
       if (!type.getName().equals("androidx.recyclerview.widget.RecyclerView")) return get(type.getSuperclass());
       try {
-        return new Recycler(type.getMethod("getOnFlingListener"), type.getMethod("getLayoutManager"),
-            type.getMethod("getScrollState"), type.getMethod("smoothScrollBy", int.class, int.class));
+        // setScrollState drives both the layout manager and every scroll listener in AndroidX order.
+        Method set = type.getDeclaredMethod("setScrollState", int.class);
+        set.setAccessible(true);
+        return new Recycler(type.getMethod("getOnFlingListener"), type.getMethod("getScrollState"), set);
       } catch (NoSuchMethodException e) {
         System.err.println("[apksim] RecyclerView wheel API unavailable: " + e);
         return null;
@@ -43,6 +47,14 @@ public final class WheelScroll {
         && !(boolean) parent.getClass().getMethod("isFakeDragging").invoke(parent);
   }
 
+  private static boolean snaps(Object listener) {
+    if (listener == null) return false;
+    for (Class<?> c = listener.getClass(); c != null; c = c.getSuperclass()) {
+      if (c.getName().equals("androidx.recyclerview.widget.SnapHelper")) return true;
+    }
+    return false;
+  }
+
   public static boolean dispatch(View target, MotionEvent event) {
     if (event.getActionMasked() != MotionEvent.ACTION_SCROLL || !event.isFromSource(InputDevice.SOURCE_MOUSE)
         || !(target instanceof ViewGroup group)) return target.onGenericMotionEvent(event);
@@ -50,54 +62,68 @@ public final class WheelScroll {
     if (api == null) return target.onGenericMotionEvent(event);
     try {
       if (!acceptsInput(group)) return false;
+      if (group.isAttachedToWindow() && snaps(api.listener.invoke(group))) {
+        int dx = (int) Math.signum(event.getAxisValue(MotionEvent.AXIS_HSCROLL));
+        int dy = (int) -Math.signum(event.getAxisValue(MotionEvent.AXIS_VSCROLL));
+        if ((dx != 0 && group.canScrollHorizontally(dx)) || (dy != 0 && group.canScrollVertically(dy))) {
+          if (!Release.start(group, api)) return false;
+        }
+      }
       // RecyclerView offsets/recycles children; its own scrollX and scrollY generally stay zero.
+      // Don't send a wheel sample that moved a nested list to the outer pager as well.
       View first = group.getChildAt(0);
       int x = first == null ? 0 : first.getLeft(), y = first == null ? 0 : first.getTop();
       boolean handled = group.onGenericMotionEvent(event);
-      if (first == null || (first == group.getChildAt(0) && first.getLeft() == x && first.getTop() == y))
-        return handled;
-
-      // A moved nested list must not also scroll its parent. Free lists keep their precise offset.
-      Object listener = api.listener.invoke(group);
-      if (listener != null && group.isAttachedToWindow()) {
-        for (Class<?> c = listener.getClass(); c != null; c = c.getSuperclass()) {
-          if (c.getName().equals("androidx.recyclerview.widget.SnapHelper")) {
-            new Settle(group, api, listener, c, api.layout.invoke(group)).schedule();
-            break;
-          }
-        }
-      }
-      return true;
+      return handled || first != group.getChildAt(0) || first != null && (first.getLeft() != x || first.getTop() != y);
     } catch (ReflectiveOperationException e) {
       throw new IllegalStateException("RecyclerView wheel dispatch", e);
     }
   }
 
-  private record Settle(ViewGroup view, Recycler api, Object listener, Class<?> snap, Object layout)
-      implements Runnable {
-    // ACTION_SCROLL has no UP. Re-arm only this target while wheel or momentum samples arrive.
-    // Use a private Handler so removing our message can never cancel callbacks owned by the app.
+  // ACTION_SCROLL has no UP. Keep each moving list in its own drag until the last wheel or
+  // momentum sample. All accesses, including Host's idle check, run on the Android main thread.
+  private static final IdentityHashMap<ViewGroup, Release> pending = new IdentityHashMap<>();
+
+  static boolean pending() {
+    return !pending.isEmpty();
+  }
+
+  static void beforeTouch(View root) {
+    if (pending.isEmpty()) return;
+    // A delayed IDLE must not end a subsequent finger drag in this window.
+    for (Release release : List.copyOf(pending.values())) {
+      if (release.view.getRootView() == root) {
+        Release.queue.removeCallbacks(release);
+        release.run();
+      }
+    }
+  }
+
+  private record Release(ViewGroup view, Recycler api) implements Runnable {
     private static final Handler queue = new Handler(Looper.getMainLooper());
     private static final int QUIET_MS = 100;
+    private static final int IDLE = 0, DRAGGING = 1;
 
-    void schedule() {
-      queue.removeCallbacksAndMessages(view);
-      queue.postDelayed(this, view, QUIET_MS);
+    static boolean start(ViewGroup view, Recycler api) throws ReflectiveOperationException {
+      Release release = pending.get(view);
+      if ((int) api.state.invoke(view) != DRAGGING) api.setState.invoke(view, DRAGGING);
+      else if (release == null) return false;  // a real touch owns the drag
+      if (release == null) {
+        release = new Release(view, api);
+        pending.put(view, release);
+      } else queue.removeCallbacks(release);
+      if (!queue.postDelayed(release, QUIET_MS)) release.run();
+      return true;
     }
 
     @Override public void run() {
-      if (layout == null || !view.isAttachedToWindow() || !view.isShown()) return;
+      if (pending.get(view) != this) return;
+      pending.remove(view);
+      if (!view.isAttachedToWindow()) return;
       try {
-        if (api.listener.invoke(view) != listener || api.layout.invoke(view) != layout
-            || (int) api.state.invoke(view) != 0 || !acceptsInput(view)) return;
-        Class<?> manager = api.layout.getReturnType();
-        View nearest = (View) snap.getMethod("findSnapView", manager).invoke(listener, layout);
-        if (nearest == null) return;
-        int[] d = (int[]) snap.getMethod("calculateDistanceToFinalSnap", manager, View.class)
-            .invoke(listener, layout, nearest);
-        if (d != null && (d[0] != 0 || d[1] != 0)) api.scroll.invoke(view, d[0], d[1]);
+        if ((int) api.state.invoke(view) == DRAGGING) api.setState.invoke(view, IDLE);
       } catch (ReflectiveOperationException e) {
-        throw new IllegalStateException("RecyclerView wheel settling", e);
+        throw new IllegalStateException("RecyclerView wheel release", e);
       }
     }
   }
