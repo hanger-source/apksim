@@ -322,6 +322,39 @@ def launch(args, folder, apk, guest, page, window, check, private=False, archive
                     app.wait()
 
 
+def web_dependencies(launcher, work):
+    if "--add-modules=javafx.web" not in launcher:
+        return ["launcher WebView support"]
+    missing = []
+    fx = Path(os.getenv("APKSIM_OPENJFX", ""))
+    if not fx.is_absolute() or not any(fx.glob("javafx*web*.jar")):
+        missing.append("OpenJFX")
+    modules = work / "javafx-modules"
+    if modules.is_dir() and "--module-path=$ROOT/work/javafx-modules:" in launcher:
+        for part in ("graphics", "web"):
+            if not any(modules.glob(f"javafx-{part}-*-linux*.jar")):
+                missing.append(f"javafx-modules/{part}")
+    else:
+        for jar in re.findall(r"--patch-module=javafx\.\w+=\$ROOT/work/([\w.-]+\.jar)", launcher):
+            if not (work / jar).is_file():
+                missing.append(jar)
+    return missing
+
+
+def bridge_dependencies(launcher, bridge, system):
+    if not bridge or not (bridge / "lib/libdroiduin_arm64_bridge.so").is_file():
+        return ["ARM64 bridge"]
+    linker = "bin/arm64/linker64"
+    if "scripts/linux-bridge-root.sh" not in launcher:
+        return [] if (system / linker).is_file() else ["mounted /system/" + linker]
+    image = bridge / "system"
+    if not (image / linker).is_file():
+        return ["bridge/system/" + linker]
+    if system.is_dir() and system.samefile(image):
+        return []
+    return [] if shutil.which("bwrap") else ["bwrap"]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("apks", type=Path, nargs="?",
@@ -350,6 +383,7 @@ def main():
     root = Path(tempfile.mkdtemp(prefix="adapter-check-")).resolve()
     print(root, flush=True)
     work = args.engine.parent / "work"
+    launcher = args.engine.read_text(errors="replace") if LINUX and args.engine.is_file() else ""
     binaries = [args.engine, work / "apksim.jar", work / "javafx-glass.jar", work / "javafx-web.jar",
                 args.apks / "arm.apk", args.apks / "dual.apk", args.apks / "framework.apk"]
     binaries += sorted((work / "runtime").glob("lib*.*"))
@@ -380,19 +414,10 @@ def main():
         if name in ("framework", "linux.private"):
             apk = args.apks / "framework.apk"
         missing = [p.name for p in (apk, args.engine, work / "apksim.jar") if not p.is_file()]
-        if guest and (not args.bridge or not (args.bridge / "lib/libdroiduin_arm64_bridge.so").is_file()
-                      or not (args.bridge / "system/bin/arm64/linker64").is_file()
-                      or not shutil.which("bwrap")):
-            missing.append("ARM64 bridge or bwrap")
+        if guest:
+            missing += bridge_dependencies(launcher, args.bridge, Path("/system"))
         if page and LINUX:
-            if not any(Path(os.getenv("APKSIM_OPENJFX", "/nonexistent")).glob("javafx*web*.jar")):
-                missing.append("OpenJFX")
-            if modules.is_dir():
-                for part in ("graphics", "web"):
-                    if not any(modules.glob(f"javafx-{part}-*-linux*.jar")):
-                        missing.append(f"javafx-modules/{part}")
-            else:
-                missing += [p for p in ("javafx-glass.jar", "javafx-web.jar") if not (work / p).is_file()]
+            missing += web_dependencies(launcher, work)
         if window and LINUX and not (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")):
             missing.append("display")
         ids = ["abi", "uname", "marker", *NATIVE] if not page else [

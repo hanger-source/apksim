@@ -26,8 +26,12 @@ Keep the report and relevant failure logs before recycling the directory. Never 
 | web.window | all supported | dual | Native background window, Android and desktop captures |
 
 Select one or several with `--only native.dual web.headless`. On Linux set JAVA_HOME to the engine JDK,
-APKSIM_OPENJFX to its JavaFX module directory and pass `--bridge /path/to/arm64` for translated runs
-(bubblewrap required). For SDL compare the default with `SDL_RENDER_DRIVER=software` on web.window
+APKSIM_OPENJFX to its JavaFX module directory and pass `--bridge /path/to/arm64` for translated runs.
+The driver checks the launcher's selected module directory or its declared patches.
+A web-only patch needs no Glass patch. A launcher that relies on an existing
+/system mount needs its ARM64 linker there. For launchers that can create the
+mount, bubblewrap is required only when /system differs from the bridge image.
+For SDL compare the default with `SDL_RENDER_DRIVER=software` on web.window
 and bridge.web.window. The renderer check reads the actual SDL backend in engine.log. Run Windows x64 coverage inside WSL2 with WSLg and record that
 environment separately. A generic Linux pass says nothing about WSLg.
 
