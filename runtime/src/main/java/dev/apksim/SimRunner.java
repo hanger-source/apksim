@@ -621,6 +621,10 @@ public class SimRunner extends RobolectricTestRunner {
     }
     boolean testRun = System.getProperty("apksim.instrument") != null;
     boolean realTimeClock = Boolean.getBoolean("apksim.realtimeClock");
+    if (!testRun || realTimeClock) {
+      org.robolectric.internal.bytecode.LazyShadows.add(builder, "android.os.MessageQueue",
+          "dev.apksim.ShadowSimMessageQueue", false);
+    }
     if (realTimeClock) {  // --realtime-clock
       org.robolectric.internal.bytecode.LazyShadows.add(builder, "android.os.SystemClock",
           "dev.apksim.RealTimeClock$ShadowRealTimeSystemClock", false);
