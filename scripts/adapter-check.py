@@ -980,6 +980,72 @@ def inspect_masks(cmd, folder, check):
         check_pixels(cmd, folder / (case + ".png"), probes, check, case)
 
 
+MIXED_HTML = b"""<!doctype html><meta name=viewport content="width=device-width,initial-scale=1">
+<style>
+body{margin:0;background:#eef2f6;font:22px sans-serif}
+header{height:100px;line-height:100px;padding-left:20px}
+canvas{display:block}
+button{width:240px;height:100px;border:0;background:#236598;color:white;font:20px sans-serif;
+       appearance:none;-webkit-appearance:none}
+</style>
+<header>Reading progress</header>
+<canvas width=480 height=160></canvas>
+<button onclick="this.textContent='Left opened'">Open left</button><button
+ onclick="this.textContent='Right opened'">Open right</button>
+<script>
+const c=document.querySelector('canvas').getContext('2d');
+c.fillStyle='#184878';c.fillRect(0,0,240,160);
+c.fillStyle='#206848';c.fillRect(240,0,240,160);
+c.fillStyle='white';c.font='bold 26px sans-serif';
+c.fillText('Chapter 12',24,88);c.fillText('Chapter 34',264,88);
+</script>"""
+
+
+def mixed_page(cmd, folder, check):
+    def node(x, y):
+        return json.loads(cmd(f"ui at {x} {y}")).get("node") or {}
+
+    web = wait_for(lambda: node(80, 250), lambda item: item.get("webView"), 15)
+    if not web.get("webView"):
+        raise RuntimeError("missing article WebView")
+    query = "ui web " + web["id"] + " frame"
+
+    def items():
+        return {item["text"]: item for item in json.loads(cmd(query)).get("items", [])}
+
+    first = wait_for(items, lambda nodes: "Open left" in nodes)
+    cover = node(360, 510)
+    check("article", "Reading progress" in first and first.get("Open left", {}).get("clickable")
+          and cover.get("text") == "Show right side", f"items {list(first)}, overlay {cover.get('text')}")
+
+    def capture(stage, right):
+        path = folder / (stage + ".png")
+        check_pixels(cmd, path, [(10, 310, (24, 72, 120)), (250, 310, right)], check, stage)
+        pixel = read_png(path)[2]
+        # Text ink, not just the canvas background. No OCR or font-specific glyph shapes.
+        def ink(start):
+            return sum(min(pixel(x, y)[:3]) > 220 for x in range(start+12, start+212) for y in range(346, 405))
+        left_ink, right_ink = ink(0), ink(240)
+        check(stage + ".ink", left_ink > 100 and (right_ink > 100 if stage == "revealed" else right_ink == 0),
+              f"white pixels left/right {left_ink}/{right_ink}")
+        return json.loads(cmd("ui hits 120 380 360 380 120 510 360 510"))["ids"]
+
+    before = capture("covered", (128, 48, 112))
+    check("targets", before == [web["id"], cover.get("id")] * 2 and cover.get("id") != web["id"],
+          f"frontmost IDs {before}")
+    cmd("tap 120 510")
+    left = wait_for(items, lambda nodes: "Left opened" in nodes, 3)
+    cmd("tap 360 510")
+    wait_for(lambda: node(360, 510), lambda n: n.get("id") == web["id"], 3)
+    after = capture("revealed", (32, 104, 72))
+    exposed = items()
+    check("dismiss", "Left opened" in left and "Open right" in exposed and after == [web["id"]] * 4,
+          f"frontmost IDs {after}, items {list(exposed)}")
+    cmd("tap 360 510")
+    tapped = wait_for(items, lambda nodes: "Right opened" in nodes, 3)
+    check("open", {"Left opened", "Right opened"}.issubset(tapped), f"items {list(tapped)}")
+
+
 INSPECT = ("visible", "occlusion", "clipping", "fields", "stable", "tap", "document")
 INSPECT_HTML = b"""<!doctype html><meta name=viewport content="width=device-width,initial-scale=1">
 <style>
@@ -1465,6 +1531,8 @@ def launch(args, folder, apk, guest, page, window, check, private=False, archive
     elif page:
         activity = "ScrollActivity" if scroll else "PageActivity"
         argv += ["--activity", "dev.apksim.adapterfixture/." + activity]
+        if web_probe is mixed_page:
+            argv += ["--jvm", "-Dadapter.mixed=true"]
     if window and page:
         argv += ["--jvm", "-Dadapter.damage=true", "--jvm", "-Dapksim.heapTrim.log=true"]
     if http:
@@ -1623,9 +1691,10 @@ def main():
     else:
         scenarios += ["native.arm"]
     scenarios += ["web.headless", "web.window", "web.http", "web.scroll", "web.cross", "web.inspect", "web.mask", "web.video"]
-    scenarios.append("web.tls")
+    scenarios += ["web.tls", "web.mixed"]
     if X64:
-        scenarios += ["bridge.web.scroll", "bridge.web.cross", "bridge.web.inspect", "bridge.web.mask", "bridge.web.video", "bridge.web.tls"]
+        scenarios += ["bridge.web.scroll", "bridge.web.cross", "bridge.web.inspect", "bridge.web.mask",
+                      "bridge.web.video", "bridge.web.tls", "bridge.web.mixed"]
     scenarios.append("native.pacing")
     if args.only and not set(args.only) <= set(scenarios):
         parser.error("available here: " + " ".join(scenarios))
@@ -1731,6 +1800,9 @@ def main():
             ids += ["wheel.native", "wheel.right", "wheel.web", "wheel.left"]
         cross = name.endswith(".cross")
         document = web_probe = None
+        if name.endswith(".mixed"):
+            document, web_probe = MIXED_HTML, mixed_page
+            ids = ["article", "covered", "covered.ink", "targets", "revealed", "revealed.ink", "dismiss", "open"]
         if name.endswith(".inspect"):
             document, web_probe = INSPECT_HTML, inspect_web
             ids = INSPECT

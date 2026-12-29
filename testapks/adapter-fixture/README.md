@@ -39,6 +39,8 @@ Keep the report and relevant failure logs before recycling the directory. Never 
 | web.tls | all supported | dual | Verify WebView certificate checks remain independent of the app provider |
 | bridge.web.tls | Linux x86_64 | arm | Run the same TLS case on a translated launch |
 | web.inspect | all supported | dual | Main-document visibility, field filtering, stable reads and replacement |
+| web.mixed | all supported | dual | Native hit testing over web controls and canvas text |
+| bridge.web.mixed | Linux x86_64 | arm | Same mixed page on a translated launch |
 | web.mask | all supported | dual | CSS alpha mask and exclusion pixels before and after repaint |
 | bridge.web.mask | Linux x86_64 | arm | Same CSS mask checks on a translated launch |
 | web.video | all supported | dual | Keep a decoded cover visible under a failed video |
@@ -375,6 +377,22 @@ Finally two taps at (137,501) switch the second element in place to the
 same repeating gradient and back. Compare switch.tiles.png with
 switch.restore.png. The stripes must disappear and the one-pixel border
 must reappear on both sides.
+
+### Mixed web and Android content
+
+Run `python3 -B scripts/adapter-check.py --only web.mixed` or add
+`bridge.web.mixed` for translation. To launch manually use PageActivity,
+`--jvm -Dadapter.mixed=true` and the same `adapter.http` loopback origin
+serving MIXED_HTML. At 480 × 800, the native cover spans (240,300) to
+(480,560). The web heading is Reading progress. The canvas draws Chapter 12
+on the left and Chapter 34 on the right. Only the left chapter and Open left
+are exposed initially. Compare covered.png and revealed.png.
+
+The driver checks DOM text and controls with `ui web`, visible ink with
+pixels and screen targets with `ui hits`. A native view can cover a DOM
+item that WebKit reports. A tap at (360,510) must remove the cover without
+opening the right button. The next tap there must open it. This tests
+compositing and hit routing independently of SDK text recognition.
 
 ### WebView inspection
 

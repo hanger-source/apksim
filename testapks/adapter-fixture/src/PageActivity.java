@@ -48,6 +48,20 @@ public class PageActivity extends Activity {
       patch(root, 44, 240, 48, 0xffffce20);
       patch(root, 288, 640, 144, 0xffc030ac);
       setContentView(root);
+    } else if (Boolean.getBoolean("adapter.mixed")) {
+      FrameLayout root = new FrameLayout(this);
+      root.addView(layout);
+      TextView cover = new TextView(this);
+      cover.setText("Show right side");
+      cover.setTextColor(Color.WHITE);
+      cover.setGravity(android.view.Gravity.CENTER);
+      cover.setBackgroundColor(0xff803070);
+      FrameLayout.LayoutParams bounds = new FrameLayout.LayoutParams(240, 260);
+      bounds.leftMargin = 240;
+      bounds.topMargin = 300;
+      cover.setOnClickListener(v -> root.removeView(v));
+      root.addView(cover, bounds);
+      setContentView(root);
     } else {
       setContentView(layout);
     }
