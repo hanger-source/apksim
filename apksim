@@ -1974,6 +1974,10 @@ else
   HEAP_FLAGS=(-Xmn24m -Xms40m -XX:SurvivorRatio=4 -XX:MaxHeapFreeRatio=25 -XX:MinHeapFreeRatio=10 -XX:MetaspaceSize=64m -XX:MarkSweepAlwaysCompactCount=1 -XX:SoftRefLRUPolicyMSPerMB=0 -XX:-ResizeTLAB -XX:TLABSize=64k -Xss2m)
 fi
 if [[ -z "${TEST_RUN:-}" ]]; then
+  # A continuously animating window may never reach an idle trim. After
+  # a full GC, return the excess above MaxHeapFreeRatio in that pause
+  # without waiting for several more full collections.
+  HEAP_FLAGS+=(-XX:-ShrinkHeapInSteps)
   EXTRA+=("-Dapksim.singleShadowMap=true")
 fi
 if [[ -n "${TEST_RUN:-}" || -n "${APKSIM_ARM64_BRIDGE:-}" ]]; then

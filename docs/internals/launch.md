@@ -605,10 +605,13 @@ before the hand-off and after the first frame (`jcmd` cannot attach inside the s
   by `fonts.xml` + native dylib; `-Dapksim.cachedFontMap=false` disables).
 - `FastNativeLoader`: loads Robolectric's native runtime from pre-extracted `work/runtime`, not a fresh temp dir per launch.
 - `Standby`, `StandbyWarmup`: warm launches (see "Warm launches").
-- `HeapTrim`, `native/heaptrim.c` (`libheaptrim`): the Java heap's unused pages given back while an instance or a
-  standby is idle (docs/perf-plan.md, "Memory, 2026-11-14"). The serial collector keeps every page it has touched:
-  the 64 MB young generation is dirty for good after its first fill, and the old generation keeps what it held
-  before a full collection. `HeapTrim.idle(boolean full)` (Host.Memory: after startup's first 3 s idle, drops lazy
+- The app launcher sets `-XX:-ShrinkHeapInSteps` for Serial GC. At the end of a full collection HotSpot can
+  return excess old-generation capacity above the configured free ratio in one step. This also works during a
+  continuous animation before the first idle trim. It requests no extra collections. Use the `framework.heap`
+  fixture to compare committed bytes and frame gaps with `--jvm -XX:+ShrinkHeapInSteps`.
+- `HeapTrim` and `native/heaptrim.c` (`libheaptrim`) return unused pages within the committed heap while an
+  instance or standby is idle (docs/perf-plan.md, "Memory, 2026-11-14"). `HeapTrim.idle(boolean full)`
+  (Host.Memory: after startup's first 3 s idle, drops lazy
   `DexFile`/`ClassCache` indices and cached `URLJarFile`s, advances the SoftReference clock with a GC, and if still
   idle runs `trim(true)` to clear dead SoftReferences and compact Tenured; `-Dapksim.idleFullTrim=false` disables;
   re-trims within the same idle period are young-only, made by filling eden with garbage as the JVM has no call for
