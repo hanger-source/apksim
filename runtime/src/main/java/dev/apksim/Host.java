@@ -1810,17 +1810,17 @@ public class Host {
       }
       windowTimes.thin(windowMissed, windowAt);
     } else if (e.type() == SimWindow.WHEEL) {
-      float sum = e.value();
+      float vertical = e.value(), horizontal = e.horizontal();
       boolean merged = false;
-      for (SimWindow.Event n; (n = peekInput(window)) != null && n.type() == SimWindow.WHEEL
-          && n.x() == e.x() && n.y() == e.y(); ) {
-        sum += n.value();
+      for (SimWindow.Event n; e.sameWheelPoint(n = peekInput(window)); ) {
+        vertical += n.value();
+        horizontal += n.horizontal();
         pollInput(window);
         merged = true;
         inputMerged++;
       }
-      if (merged && sum == 0) return null;  // they cancelled out: nothing to scroll
-      if (merged) e = new SimWindow.Event(SimWindow.WHEEL, e.x(), e.y(), sum);
+      if (vertical == 0 && horizontal == 0) return null;
+      if (merged) e = new SimWindow.Event(SimWindow.WHEEL, e.x(), e.y(), vertical, horizontal);
     }
     return e;
   }
@@ -2778,21 +2778,7 @@ public class Host {
       downTime = now;
       lastDown = Math.round(e.x()) + "," + Math.round(e.y());
       List<View> roots = rootViews();
-      touchTarget = null;
-      for (int i = roots.size() - 1; i >= 0 && touchTarget == null; i--) {
-        if (!isUntouchable(roots.get(i))) touchTarget = roots.get(i);  // the fallback: the topmost window that takes touches
-      }
-      for (int i = roots.size() - 1; i >= 0; i--) {
-        View r = roots.get(i);
-        // FLAG_NOT_TOUCHABLE: InputDispatcher never targets the window, inside it or not (an overlay above the activity).
-        if (isUntouchable(r)) continue;
-        // A hidden window (a stopped activity's) is not drawn, so it takes no touches either.
-        if (r.getVisibility() != View.VISIBLE || r.getWidth() == 0 || r.getHeight() == 0) continue;
-        int[] at = position(r);
-        boolean inside = e.x() >= at[0] && e.x() < at[0] + r.getWidth() && e.y() >= at[1] && e.y() < at[1] + r.getHeight();
-        touchTarget = r;
-        if (inside || !isTouchThrough(r)) break;
-      }
+      touchTarget = pointerTarget(roots, e);
       if (touchTarget == null) return;  // no window (the last activity finished, a start may follow): nothing to touch
       int[] at = position(touchTarget);
       touchDx = at[0];
@@ -2840,6 +2826,20 @@ public class Host {
     if (e.type() == SimWindow.UP || e.type() == SimWindow.CANCEL) touchTarget = null;
   }
 
+  /** A wheel picks a window on each event. A touch keeps the one picked on DOWN for the entire gesture. */
+  private View pointerTarget(List<View> roots, SimWindow.Event e) {
+    for (int i = roots.size() - 1; i >= 0; i--) {
+      View root = roots.get(i);
+      if (takesPointers(root) && (!isTouchThrough(root) || containsPoint(root, e))) return root;
+    }
+    return null;
+  }
+
+  private boolean containsPoint(View root, SimWindow.Event e) {
+    int[] at = position(root);
+    return e.x() >= at[0] && e.x() < at[0] + root.getWidth() && e.y() >= at[1] && e.y() < at[1] + root.getHeight();
+  }
+
   /**
    * As InputDispatcher on ACTION_DOWN: every window above the touched one that has FLAG_WATCH_OUTSIDE_TOUCH and does
    * not contain the point gets an ACTION_OUTSIDE (coordinates in its own window). Compose's Popup sets the flag and
@@ -2851,12 +2851,10 @@ public class Host {
     List<View> watchers = new java.util.ArrayList<>();
     for (int i = from; i < roots.size(); i++) {
       View r = roots.get(i);
-      if (isUntouchable(r) || r.getVisibility() != View.VISIBLE || r.getWidth() == 0 || r.getHeight() == 0) continue;
+      if (!takesPointers(r)) continue;
       if (!(r.getLayoutParams() instanceof WindowManager.LayoutParams wl)
           || (wl.flags & WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH) == 0) continue;
-      int[] at = position(r);
-      boolean inside = e.x() >= at[0] && e.x() < at[0] + r.getWidth() && e.y() >= at[1] && e.y() < at[1] + r.getHeight();
-      if (!inside) watchers.add(r);
+      if (!containsPoint(r, e)) watchers.add(r);
     }
     for (View r : watchers) {  // collected first: a dismissal removes the window from the stack
       int[] at = position(r);
@@ -2869,10 +2867,11 @@ public class Host {
     }
   }
 
-  /** FLAG_NOT_TOUCHABLE: InputDispatcher never targets the window with a pointer event, inside it or not. */
-  private static boolean isUntouchable(View root) {
-    return root.getLayoutParams() instanceof WindowManager.LayoutParams wl
-        && (wl.flags & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0;
+  /** Skip hidden activities, windows awaiting layout and pass-through overlays. */
+  private static boolean takesPointers(View root) {
+    return root.getVisibility() == View.VISIBLE && root.getWidth() > 0 && root.getHeight() > 0
+        && (!(root.getLayoutParams() instanceof WindowManager.LayoutParams wl)
+            || (wl.flags & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) == 0);
   }
 
   /**
@@ -3032,12 +3031,9 @@ public class Host {
   }
 
   private void dispatchWheel(SimWindow.Event e, long now, boolean rotary) {
+    if (rotary && e.value() == 0) return;
     List<View> roots = rootViews();
-    // Rotary input goes to the focused window, as keys do; a mouse wheel to the topmost.
-    View top = rotary ? keyTarget(roots) : null;
-    for (int i = roots.size() - 1; !rotary && i >= 0 && top == null; i--) {
-      if (!isUntouchable(roots.get(i))) top = roots.get(i);
-    }
+    View top = rotary ? keyTarget(roots) : pointerTarget(roots, e);
     if (top == null) return;
     int[] at = position(top);
     boolean pixels = !rotary && pixelWheelAt(top, e.x() - at[0], e.y() - at[1]);
@@ -3048,8 +3044,14 @@ public class Host {
     coords.x = e.x();
     coords.y = e.y();
     // On a watch the wheel is the crown: rotary input (what Wear's rotary scrolling reads), not a mouse wheel.
-    if (rotary) props.toolType = MotionEvent.TOOL_TYPE_UNKNOWN;
-    coords.setAxisValue(rotary ? MotionEvent.AXIS_SCROLL : MotionEvent.AXIS_VSCROLL, pixels ? e.value() * SimWindow.wheelPixels() : e.value());
+    if (rotary) {
+      props.toolType = MotionEvent.TOOL_TYPE_UNKNOWN;
+      coords.setAxisValue(MotionEvent.AXIS_SCROLL, e.value());
+    } else {
+      float scale = pixels ? SimWindow.wheelPixels() : 1;
+      coords.setAxisValue(MotionEvent.AXIS_VSCROLL, e.value() * scale);
+      coords.setAxisValue(MotionEvent.AXIS_HSCROLL, e.horizontal() * scale);
+    }
     boolean crown = rotary && Device.current().watch();
     MotionEvent m = MotionEvent.obtain(now, now, MotionEvent.ACTION_SCROLL, 1,
         new MotionEvent.PointerProperties[] {props}, new MotionEvent.PointerCoords[] {coords},
@@ -3982,7 +3984,11 @@ public class Host {
         pendingScript.addAll(moved);  // once all of the line is read: a wrong one moves nothing
         pendingScript.add(touch);
       }
-      case "wheel" -> pendingScript.add(new SimWindow.Event(SimWindow.WHEEL, Float.parseFloat(a[1]), Float.parseFloat(a[2]), Float.parseFloat(a[3])));
+      case "wheel" -> {
+        if (a.length != 4 && a.length != 5) throw new IllegalArgumentException("wheel X Y VERTICAL [HORIZONTAL]");
+        pendingScript.add(new SimWindow.Event(SimWindow.WHEEL, Float.parseFloat(a[1]), Float.parseFloat(a[2]),
+            Float.parseFloat(a[3]), a.length == 5 ? Float.parseFloat(a[4]) : 0));
+      }
       case "type" -> {
         for (char ch : String.join(" ", java.util.Arrays.copyOfRange(a, 1, a.length)).toCharArray()) {
           pendingScript.add(new SimWindow.Event(SimWindow.CHAR, 0, 0, ch));

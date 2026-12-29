@@ -174,11 +174,11 @@ class Plan:
                     self.gesture(steps, pts, path_steps)
             elif ev == "wheel":
                 flush()
-                # x, y, amount (-deltaY/100: negative scrolls down): played as a swipe whose end is `amount` further down the
-                # screen, so the finger moves down for a scroll up, as it does on a device
-                amount = float(e.get("v", 0))
+                # A rightward view scroll moves a finger left, an upward scroll moves it down.
+                vertical = float(e.get("v", 0))
+                horizontal = float(e.get("horizontal", 0))
                 x, y = e["x"], e["y"]
-                steps.append((off, "swipe", (x, y, x, y + amount * 80, 120)))
+                steps.append((off, "swipe", (x, y, x - horizontal * 80, y + vertical * 80, 120)))
                 self.notes.append("wheel events are played as swipes (approximate)")
             elif ev in ("resize", "close"):
                 self.skip(ev)

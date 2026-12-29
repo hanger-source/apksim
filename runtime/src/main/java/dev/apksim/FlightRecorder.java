@@ -490,6 +490,7 @@ final class FlightRecorder {
       m.put("x", e.x());
       m.put("y", e.y());
       m.put("v", e.value());
+      if (e.horizontal() != 0) m.put("horizontal", e.horizontal());
       if (at != uptime) m.put("at", at);
       if (!missed.isEmpty()) m.put("history", missed.stream().map(h -> List.of(h.at(), h.event().x(), h.event().y())).toList());
     }

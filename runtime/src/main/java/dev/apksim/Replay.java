@@ -243,7 +243,8 @@ final class Replay {
           String what = String.valueOf(m.get("ev")) + (type == SimWindow.CHAR || type == SimWindow.KEY ? "" : " " + Math.round(x) + "," + Math.round(y));
           if (chars.length == 0) {
             long carried = m.get("at") instanceof Number n ? n.longValue() : at;
-            items.add(new Item(at, wall, new SimWindow.Event(type, x, y, v), null, point, what, null, carried, history(m.get("history"), type, carried)));
+            float horizontal = type == SimWindow.WHEEL ? (float) num(m.get("horizontal")) : 0;
+            items.add(new Item(at, wall, new SimWindow.Event(type, x, y, v, horizontal), null, point, what, null, carried, history(m.get("history"), type, carried)));
           }
           for (int i = 0; i < chars.length; i++) {
             items.add(new Item(at, wall, new SimWindow.Event(type, x, y, v), null, point && i == 0, what, new Secret((String) m.get("secret"), chars[i])));

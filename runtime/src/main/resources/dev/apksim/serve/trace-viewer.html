@@ -420,7 +420,7 @@ function describeInput(o) {
   if (TOUCH[ev] || TOUCH2[ev]) return ev + ' ' + o.x + ',' + o.y; // two-finger: the centre, then one finger (the other mirrors it)
   if (ev === 'char') { try { return 'char ' + JSON.stringify(String.fromCodePoint(o.v)) + ' (' + o.v + ')'; } catch (e) { return 'char ' + o.v; } }
   if (ev === 'key') return 'key code ' + o.v + (o.x ? ' modifiers ' + o.x : '');
-  if (ev === 'wheel' || ev === 'rotary') return ev + ' ' + o.v + (o.x != null ? ' at ' + o.x + ',' + o.y : '');
+  if (ev === 'wheel' || ev === 'rotary') return ev + ' ' + o.v + (o.horizontal ? ' ' + o.horizontal : '') + (o.x != null ? ' at ' + o.x + ',' + o.y : '');
   if (ev === 'resize') return 'resize ' + o.x + 'x' + o.y;
   return ev + (o.v ? ' ' + o.v : '');
 }

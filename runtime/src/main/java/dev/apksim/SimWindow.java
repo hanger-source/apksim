@@ -44,8 +44,14 @@ final class SimWindow {
    */
   static final float PASTED = 1;
 
-  /** Raw input in device pixels. */
-  record Event(int type, float x, float y, float value) {}
+  /** Device pixel positions. For a wheel, value is positive up and horizontal is positive right, both in notches. */
+  record Event(int type, float x, float y, float value, float horizontal) {
+    Event(int type, float x, float y, float value) { this(type, x, y, value, 0); }
+
+    boolean sameWheelPoint(Event other) {
+      return type == WHEEL && other != null && other.type == WHEEL && other.x == x && other.y == y;
+    }
+  }
 
   private static final float[] SLOT = new float[5];
   /** Until {@link #open}, as headless: a standby renders its warm-up with no window (Standby). */

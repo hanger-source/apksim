@@ -234,6 +234,7 @@ final class Journey {
         if (type == SimWindow.WHEEL) s.put("at", List.of(Math.round(e.x()), Math.round(e.y())));
         // The control command `rotary N` sends -N (Host): a rotary step keeps the command's sign, so it turns the same way.
         s.put("amount", type == SimWindow.ROTARY ? -e.value() : e.value());
+        if (e.horizontal() != 0) s.put("horizontal", e.horizontal());
         add(s);
       }
       case SimWindow.TOUCH2_CENTRE, SimWindow.SECOND_DOWN -> {
