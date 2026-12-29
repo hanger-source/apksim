@@ -747,6 +747,69 @@ def reader_page(child, parent):
         </script>""".replace("PARENT", parent)).encode()
 
 
+SCALE_HTML = b"""<!doctype html><meta name=viewport content="width=device-width,initial-scale=1">
+<style>
+body{margin:0;background:#204060}
+img{display:block;width:480px;height:300px}
+button{width:100%;height:90px;border:0;background:#222;color:white;
+       font:bold 20px sans-serif;appearance:none;-webkit-appearance:none}
+</style>
+<img><button disabled>Loading</button>
+<script>
+const img=document.querySelector('img'), button=document.querySelector('button');
+function png(w,h,alpha){
+  const canvas=document.createElement('canvas');
+  canvas.width=w;canvas.height=h;
+  const c=canvas.getContext('2d');
+  c.fillStyle='red';
+  if(alpha){
+    c.globalAlpha=.5;c.fillRect(4,4,w-8,h-8);
+    c.globalAlpha=1;c.fillRect(8,8,w-16,h-16);
+  }else c.fillRect(0,0,w,h);
+  return canvas.toDataURL('image/png');
+}
+const cases=[
+  ['1 x 1 GIF','#453377',1,1,'data:image/gif;base64,R0lGODlhAQABAPAAAP8AAAAAACwAAAAAAQABAAACAkQBADs='],
+  ['1 x 1 PNG','#147044',1,1,png(1,1,false)],
+  ['32 x 20 PNG','#843730',32,20,png(32,20,false)],
+  ['32 x 20 alpha PNG','#246060',32,20,png(32,20,true)]
+];
+let index=0;
+function show(){
+  const [name,color,w,h,url]=cases[index];
+  button.disabled=true;button.style.background='#222';
+  img.onload=()=>{
+    if(img.naturalWidth!==w || img.naturalHeight!==h)return;
+    button.disabled=false;button.style.background=color;
+    button.textContent=name+' | 480 x 300';
+  };
+  img.src=url;
+}
+button.onclick=()=>{index=(index+1)%cases.length;show()};
+show();
+</script>"""
+SCALES = {"gif": (69, 51, 119), "pixel": (20, 112, 68), "opaque": (132, 55, 48), "alpha": (36, 96, 96)}
+
+
+def scaled_images(cmd, folder, check):
+    red, background, half = (255, 0, 0), (32, 64, 96), (144, 32, 48)
+    for case, title in SCALES.items():
+        if case != "gif":
+            cmd("tap 240 545")
+        path = folder / (case + ".png")
+        check_pixels(cmd, path, [(12, 512, title)], check, case + ".loaded", timeout=12 if case == "gif" else 3)
+        pixel = read_png(path)[2]
+        # Stay within the uniform bands, away from interpolation at alpha transitions.
+        corners = [(x, y) for x in (2, 477) for y in (2, 297)]
+        middle = [(80, 150), (240, 80), (240, 219), (399, 150)]
+        for region, points, ref in (("corners", corners, background if case == "alpha" else red),
+                                    ("interior", middle, half if case == "alpha" else red),
+                                    ("center", [(240, 150), (305, 150)], red)):
+            colors = [pixel(x, y+200)[:3] for x, y in points]
+            check(case + "." + region, all(abs(a-b) <= 12 for c in colors for a, b in zip(c, ref)),
+                  f"image points {points}, expected {ref}, got {colors}")
+
+
 VIDEO_HTML = b"""<!doctype html><meta name=viewport content="width=device-width,initial-scale=1">
 <style>
 body{margin:0;background:#222}
@@ -1691,10 +1754,10 @@ def main():
     else:
         scenarios += ["native.arm"]
     scenarios += ["web.headless", "web.window", "web.http", "web.scroll", "web.cross", "web.inspect", "web.mask", "web.video"]
-    scenarios += ["web.tls", "web.mixed"]
+    scenarios += ["web.tls", "web.mixed", "web.scale"]
     if X64:
         scenarios += ["bridge.web.scroll", "bridge.web.cross", "bridge.web.inspect", "bridge.web.mask",
-                      "bridge.web.video", "bridge.web.tls", "bridge.web.mixed"]
+                      "bridge.web.video", "bridge.web.tls", "bridge.web.mixed", "bridge.web.scale"]
     scenarios.append("native.pacing")
     if args.only and not set(args.only) <= set(scenarios):
         parser.error("available here: " + " ".join(scenarios))
@@ -1800,6 +1863,9 @@ def main():
             ids += ["wheel.native", "wheel.right", "wheel.web", "wheel.left"]
         cross = name.endswith(".cross")
         document = web_probe = None
+        if name.endswith(".scale"):
+            document, web_probe = SCALE_HTML, scaled_images
+            ids = [case + "." + region for case in SCALES for region in ("loaded", "corners", "interior", "center")]
         if name.endswith(".mixed"):
             document, web_probe = MIXED_HTML, mixed_page
             ids = ["article", "covered", "covered.ink", "targets", "revealed", "revealed.ink", "dismiss", "open"]

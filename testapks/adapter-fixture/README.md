@@ -37,6 +37,8 @@ Keep the report and relevant failure logs before recycling the directory. Never 
 | bridge.web.scroll | Linux x86_64 | arm | Same article on a translated launch |
 | web.http | all supported | dual | Headless WebView callbacks on loopback |
 | web.tls | all supported | dual | Verify WebView certificate checks remain independent of the app provider |
+| web.scale | all supported | dual | Large raster upscaling, opaque corners and transparent edges |
+| bridge.web.scale | Linux x86_64 | arm | Same image checks on a translated launch |
 | bridge.web.tls | Linux x86_64 | arm | Run the same TLS case on a translated launch |
 | web.inspect | all supported | dual | Main-document visibility, field filtering, stable reads and replacement |
 | web.mixed | all supported | dual | Native hit testing over web controls and canvas text |
@@ -310,6 +312,19 @@ deflated classes.dex, and the second launch must preserve its path, inode
 and modification time. Compare cold/ and warm/ mapping.txt, screen.png
 and profile.txt. The driver compares decoded image rows and complete
 `--record-profile` output including MainActivity.onCreate.
+
+### Raster image scaling
+
+Run `python3 -B scripts/adapter-check.py --only web.scale` or add
+`bridge.web.scale` on Linux x86_64. The loopback page uses embedded images,
+independent of TLS. Its first GIF has the same bytes as the /pixel resource.
+A 1 × 1 PNG and an opaque 32 × 20 PNG separate format and source dimensions.
+All three must stay red across a 480 × 300 image. The last 32 × 20 PNG
+has a transparent four-pixel border, a half-alpha band and an opaque center.
+Check gif.png, pixel.png, opaque.png and alpha.png. Probe coordinates are
+relative to the image at screen y=200. On the alpha PNG, (80,150) is
+half-alpha and (305,150) is opaque. The original web.tls probe stays at
+screen (80,150) in its own full-screen WebView.
 
 ### WebView certificate verification
 
