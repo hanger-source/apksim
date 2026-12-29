@@ -746,14 +746,33 @@ body{margin:0;background:#222}
 button{display:block;width:100%;height:68px;background:#842020;color:white;
        font:bold 19px sans-serif;border:0;appearance:none;-webkit-appearance:none}
 img{display:block;width:480px;height:320px}
-video{position:absolute;top:120px;left:24px;width:192px;height:200px;outline:8px solid white}
+body>video{position:absolute;top:120px;left:24px;width:192px;height:200px;outline:8px solid white}
+section{position:relative;top:28px;left:24px;width:180px;height:130px;
+        transform:translateZ(0);overflow:hidden;border-radius:8px;outline:8px solid white}
+section img{position:absolute;top:0;left:0}
+section video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+aside{position:absolute;top:560px;width:100%;height:36px;background:#842020;color:white;text-align:center}
 </style>
 <button>Waiting for cover and video error</button>
 <img src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='480' height='320'%3E%3Cpath fill='%23b04828' d='M0 0h240v320H0z'/%3E%3Cpath fill='%23209070' d='M240 0h240v320H240z'/%3E%3C/svg%3E">
 <video muted playsinline preload=auto></video>
+<section><img><video playsinline muted autoplay></video></section>
+<aside>Waiting for autoplay failure</aside>
 <script>
 const button=document.querySelector('button'), video=document.querySelector('video');
 const cover=document.querySelector('img');
+const box=document.querySelector('section'), image=box.querySelector('img');
+const auto=box.querySelector('video'), marker=document.querySelector('aside');
+let autoFailed=false;
+function autoplayReady(){
+  if(!autoFailed || !image.naturalWidth || !auto.error || auto.readyState!==0)return;
+  marker.style.background='#453377';
+  marker.textContent='Autoplay failed | No frame';
+}
+image.onload=autoplayReady;
+image.src=cover.src;
+auto.onerror=()=>{autoFailed=true;autoplayReady()};
+auto.src='/autoplay.mp4';
 let failed=false;
 function ready(){
   if(!failed || !cover.naturalWidth || !video.error || video.readyState!==0)return;
@@ -761,9 +780,14 @@ function ready(){
   button.textContent='Video failed | Move';
   button.onclick=()=>{
     video.style.left='264px';
+    box.style.left='264px';
+    image.style.left='-240px';
     button.style.background='#147044';
     button.textContent='Video failed | Remove';
-    button.onclick=()=>{video.remove();button.style.background='#246060';button.textContent='Cover only'};
+    button.onclick=()=>{
+      video.remove();auto.remove();box.style.outline='none';
+      button.style.background='#246060';button.textContent='Cover only';
+    };
   };
 }
 cover.onload=ready;
@@ -789,6 +813,18 @@ def inspect_video(cmd, folder, check):
         expected = [red] * 4 + [green] * 4
         check(stage + ".cover", all(abs(a-b) <= 12 for c, ref in zip(colors, expected) for a, b in zip(c, ref)),
               f"expected {expected}, got {colors}")
+        x = 24 if stage == "failed" else 264
+        path = folder / ("autoplay-" + stage + ".png")
+        probes = [(12, 772, (69, 51, 119)), (x-4, 680, white if stage != "removed" else (34, 34, 34))]
+        check_pixels(cmd, path, probes, check, stage + ".autoplay", timeout=10 if stage == "failed" else 3)
+        pixel = read_png(path)[2]
+        colors = [pixel(x+dx, y)[:3] for dx in (24, 156) for y in (640, 722)]
+        ref = red if stage == "failed" else green
+        check(stage + ".image", all(abs(a-b) <= 12 for c in colors for a, b in zip(c, ref)),
+              f"expected {ref} under autoplay, got {colors}")
+    media = folder / "media.log"
+    requests = media.read_text() if media.exists() else ""
+    check("autoplay404", bool(re.search(r"^(GET|HEAD) /autoplay\.mp4 404$", requests, re.M)), requests)
 
 
 MASK_HTML = b"""<!doctype html><meta name=viewport content="width=device-width,initial-scale=1">
@@ -964,7 +1000,7 @@ def inspect_web(cmd, folder, check):
 
 
 @contextmanager
-def loopback(cross=False, document=None):
+def loopback(cross=False, document=None, folder=None):
     pending = threading.Event()
     release = threading.Event()
 
@@ -980,8 +1016,11 @@ def loopback(cross=False, document=None):
                 return
             status = HTTP_ERRORS.get(self.path[1:], (None, None, 200))[2]
             body = b"error"
-            if self.path == "/missing.mp4":
+            if self.path in ("/missing.mp4", "/autoplay.mp4"):
                 self.send_error(404, "Missing fixture video")
+                if folder is not None:
+                    with (folder / "media.log").open("a") as trace:
+                        print(self.command, self.path, 404, file=trace)
                 return
             if document is not None and self.path in ("/main", "/next"):
                 status = 200
@@ -1013,6 +1052,12 @@ def loopback(cross=False, document=None):
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+
+        def do_HEAD(self):
+            if self.path in ("/missing.mp4", "/autoplay.mp4"):
+                self.do_GET()
+            else:
+                self.send_error(405)
 
         do_POST = do_GET
 
@@ -1603,7 +1648,8 @@ def main():
             ids = [stage + "." + case for stage in MASK_STAGES for case in MASK_CASES]
         if name.endswith(".video"):
             document, web_probe = VIDEO_HTML, inspect_video
-            ids = [stage + suffix for stage in ("failed", "moved", "removed") for suffix in ("", ".cover")]
+            ids = [stage + suffix for stage in ("failed", "moved", "removed")
+                   for suffix in ("", ".cover", ".autoplay", ".image")] + ["autoplay404"]
         if cross:
             ids = ["ready", "expand", *(key for stage in ("up", "down", "wheelDown", "wheelUp")
                                         for key in (stage, stage + ".marker"))]
@@ -1637,7 +1683,7 @@ def main():
                 if name == "dex.cache":
                     dex_cache(args, folder, apk, check)
                 else:
-                    with loopback(cross, document) if cross or web_probe or name.endswith(".http") else nullcontext() as http:
+                    with loopback(cross, document, folder) if cross or web_probe or name.endswith(".http") else nullcontext() as http:
                         launch(args, folder, apk, guest, page, window, check, private=name == "linux.private",
                                archive=archive, http=http, scroll=cross or name.endswith(".scroll"),
                                queue=name == "framework.queues", web_probe=web_probe, floating=name == "framework.wheel",

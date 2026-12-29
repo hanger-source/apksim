@@ -312,8 +312,16 @@ dimensions and the video error event reports no frame. Two taps move
 the video from red to green and then remove it. Compare failed.png,
 moved.png and removed.png. The white outline must move and disappear.
 All eight sampled cover points must keep their colors in the same frame
-as the corresponding button and outline. This tests no-frame compositing,
-not successful playback or decoding.
+as the corresponding button and outline.
+
+The lower card starts a second video with muted inline autoplay. It fills
+a 180 × 130 rounded, clipped translateZ(0) layer using object-fit:cover.
+The server records GET or HEAD /autoplay.mp4 404 in media.log. The lower
+marker changes only after the image loads and the video fails without
+a frame. Inspect autoplay-failed.png, autoplay-moved.png and
+autoplay-removed.png. Expect red, then green, then green beneath the
+removed video. A browser-native error overlay is visible as a failure
+of the cover-preservation check. No successful playback is required.
 
 ### CSS mask compositing
 
