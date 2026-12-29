@@ -18,6 +18,25 @@ public final class PagerActivity extends Activity {
   private final int[] colors = {0xff184878, 0xff20b060, 0xff803070};
   private final int[] offsets = new int[5], peaks = new int[5];
   private TextView status;
+  private final TextView[] tabs = new TextView[2];
+
+  private void bindTab(ViewPager2 view, int slot, String name) {
+    TextView tab = tabs[slot];
+    tab.setOnClickListener(v -> System.err.println("adapter-tab " + name + " read "
+        + view.getCurrentItem() + " " + view.getScrollState()));
+    view.registerOnPageChangeCallback(new ViewPager2.OnPageChangeCallback() {
+      @Override public void onPageSelected(int page) {
+        // Like a tab strip, follow selection only. Never infer it from visible pixels.
+        tab.setText(name + " page " + (page + 1));
+        tab.setBackgroundColor(colors[page]);
+        System.err.println("adapter-tab " + name + " selected " + page + " " + view.getCurrentItem());
+      }
+
+      @Override public void onPageScrollStateChanged(int state) {
+        System.err.println("adapter-tab " + name + " state " + state + " " + view.getCurrentItem());
+      }
+    });
+  }
 
   private void report(int row, int x) {
     offsets[row] = x;
@@ -87,6 +106,7 @@ public final class PagerActivity extends Activity {
 
   private ViewPager2 modern(boolean enabled) {
     ViewPager2 view = new ViewPager2(this);
+    bindTab(view, enabled ? 0 : 1, enabled ? "v2" : "locked");
     view.setAdapter(pages(enabled ? "ViewPager2" : "ViewPager2 locked"));
     view.setUserInputEnabled(enabled);
     view.registerOnPageChangeCallback(new ViewPager2.OnPageChangeCallback() {
@@ -98,6 +118,7 @@ public final class PagerActivity extends Activity {
   }
 
   private void observe(ViewPager2 view, int row, int[] travel) {
+    bindTab(view, row, row == 0 ? "outer" : "inner");
     view.registerOnPageChangeCallback(new ViewPager2.OnPageChangeCallback() {
       @Override public void onPageScrolled(int page, float fraction, int pixels) {
         int x = page * view.getWidth() + pixels;
@@ -142,7 +163,15 @@ public final class PagerActivity extends Activity {
     status = new TextView(this);
     status.setGravity(Gravity.CENTER);
     status.setTextSize(13);
-    root.addView(status, -1, 80);
+    root.addView(status, -1, 40);
+    LinearLayout labels = new LinearLayout(this);
+    for (int i = 0; i < tabs.length; i++) {
+      TextView tab = tabs[i] = new TextView(this);
+      tab.setGravity(Gravity.CENTER);
+      tab.setTextColor(0xffffffff);
+      labels.addView(tab, new LinearLayout.LayoutParams(0, -1, 1));
+    }
+    root.addView(labels, -1, 40);
     if (Boolean.getBoolean("adapter.nested")) {
       root.addView(nested(), -1, -1);
       setContentView(root);

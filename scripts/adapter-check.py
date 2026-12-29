@@ -474,6 +474,42 @@ def pager_steps(wheel):
         else:
             yield row, name + ".next", 430, 50, 5
             yield row, name + ".back", 50, 430, -5
+            if name == "v2" and wheel:
+                yield row, "v2.full.next", 430, 50, 5
+                yield row, "v2.full.back", 50, 430, -8
+
+
+def pager_tab(cmd, folder, check, case, start, pixel, name, expected):
+    slot = int(name in ("locked", "inner"))
+    # This read-only tap samples the widget, independently of the last callback.
+    cmd(f"tap {120 + 240*slot} 60")
+
+    def events():
+        with (folder / "engine.log").open("rb") as log:
+            log.seek(start)
+            return re.findall(rf"adapter-tab {name} (\w+) (\d+) (\d+)", log.read().decode(errors="replace"))
+
+    observed = wait_for(events, lambda rows: any(k == "read" for k, _, _ in rows), 2)
+    states = "".join(value for k, value, _ in observed if k == "state")
+    selected = [(a, b) for k, a, b in observed if k == "selected"]
+    actual = [(a, b) for k, a, b in observed if k == "read"]
+    label = f"{name} page {expected + 1}"
+    color = pixel(10 + 240*slot, 60)[:3]
+    expected_color = [(24, 72, 120), (32, 176, 96)][expected]
+    consistent = all(page == current for page, current in selected)
+    if case not in ("v2.small", "reverse", "locked"):
+        consistent = consistent and bool(selected) and selected[-1][0] == str(expected)
+    check(case + ".tab", consistent and actual == [(str(expected), "0")]
+          and color == expected_color and label in cmd("nodes"),
+          f"expected {label}, rgb={color}, getter={actual}, last selections={selected[-3:]}")
+    # An exact landing can go directly idle without a settling animation.
+    if name == "locked":
+        valid = not states and not selected
+    else:
+        pattern = "1.*0$" if case == "v2.full.back" else "1.*2.*0$"
+        valid = bool(re.search(pattern, states)) and all(
+            current == str(expected) for k, value, current in observed if k == "state" and value == "0")
+    check(case + ".states", valid, f"{name} states={states!r} (1 drag, 2 settle, 0 idle)")
 
 
 def pager_motion(cmd, folder, check, wheel):
@@ -487,6 +523,7 @@ def pager_motion(cmd, folder, check, wheel):
         return
     previous = initial
     for row, case, start, end, amount in pager_steps(wheel):
+        mark = (folder / "engine.log").stat().st_size
         y = 152 + row * 144
         cmd(f"wheel 240 {y} 0 {amount}" if wheel else f"drag {start} {y} {end} {y} 350")
         time.sleep(.8 if wheel else 1.2)
@@ -512,6 +549,8 @@ def pager_motion(cmd, folder, check, wheel):
                 aligned = aligned and peak == 0
         isolated = all(a == b for i, (a, b) in enumerate(zip(previous, current)) if i // 2 != row)
         check(case, aligned and isolated, f"offsets/peaks {previous} -> {current}, edges {edges}")
+        if row >= 3:
+            pager_tab(cmd, folder, check, case, mark, pixel, PAGER_ROWS[row], int(case.endswith(".next")))
         previous = current
 
 
@@ -534,6 +573,7 @@ def nested_pager(cmd, folder, check):
     if not previous:
         return
     for case, amounts, expected in NESTED_PAGER:
+        mark = (folder / "engine.log").stat().st_size
         # Adjacent pointer positions preserve the reversal as two distinct samples.
         for i, amount in enumerate(amounts):
             cmd(f"wheel {240+i} 400 0 {amount}")
@@ -557,6 +597,8 @@ def nested_pager(cmd, folder, check):
         color = (128, 48, 112) if expected[0] else (32, 176, 96) if expected[1] else (24, 72, 120)
         check(case, isolated and current[::2] == expected and edges == [color, color],
               f"expected {expected}, offsets/travel {previous} -> {current}, edges {edges}")
+        index = int(case not in ("boundary", "outerBack"))
+        pager_tab(cmd, folder, check, case, mark, pixel, ("outer", "inner")[index], expected[index] // 480)
         previous = current
 
 
@@ -1525,9 +1567,13 @@ def main():
         if name == "framework.wheel":
             ids = WINDOW_WHEEL
         if name == "framework.nested":
-            ids = ["ready", *(step[0] for step in NESTED_PAGER)]
+            ids = ["ready", *(case + suffix for case, _, _ in NESTED_PAGER for suffix in ("", ".tab", ".states"))]
         elif apk.name == "pager.apk":
-            ids = ["ready", *(step[1] for step in pager_steps(name == "framework.snap"))]
+            ids = ["ready"]
+            for row, case, *_ in pager_steps(name == "framework.snap"):
+                ids.append(case)
+                if row >= 3:
+                    ids.extend((case + ".tab", case + ".states"))
         if watch:
             ids = ["ready", "anr"] if watch == "block" else ["ready", "paused", "resumed", "paint"]
             if watch == "pausedBlock":

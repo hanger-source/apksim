@@ -218,6 +218,16 @@ The drag case holds before release. The wheel case uses H=2,5,-5 on each
 enabled pager accepting ACTION_SCROLL, H=2,-2 on the free list and H=5 on
 the locked row. These commands do not verify physical gesture delivery.
 
+Two tabs occupy the bottom half of the header. Only onPageSelected sets
+their text and color. The driver checks the visible tab, then reads
+currentItem and scrollState by tapping that tab. In engine.log the
+adapter-tab lines distinguish selected page / current item, state /
+current item and readback item / state. The wheel run also goes to page
+two again and sends H=-8 (512 px at this density) back to page one.
+The .states checks look for dragging, settling and idle in order without
+requiring an exact callback count. A direct landing at the start edge
+can skip settling. A locked pager must not dispatch motion callbacks.
+
 Run `python3 -B scripts/adapter-check.py --only framework.nested` for
 two horizontal ViewPager2 widgets. The same APK accepts
 `--jvm -Dadapter.nested=true` on a manual launch. The first outer page
@@ -227,6 +237,7 @@ Back-to-back H=5 and H=-4 at (240,400) and (241,400) preserve two samples.
 Only the inner page should move past halfway and return to blue. Separate
 H=5,5,-5,-5 gestures then yield green, purple, green and blue. The inactive
 pager's travel must remain unchanged, including during snap-back.
+The two tabs here track the outer and inner selections respectively.
 
 ### Animated heap
 
