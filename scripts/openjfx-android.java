@@ -15,16 +15,44 @@ class OpenJfxAndroid {
     try (var jar = new ZipFile(args[0])) {
       patch(jar, out, "com/sun/webkit/network/NetworkContext.class", OpenJfxAndroid::navigation);
       for (String loader : new String[] {"URLLoader", "HTTP2Loader"}) {
-        patch(jar, out, "com/sun/webkit/network/" + loader + ".class", OpenJfxAndroid::errors);
+        patch(jar, out, "com/sun/webkit/network/" + loader + ".class", type -> {
+          transport(type);
+          errors(type);
+        });
       }
       patch(jar, out, "com/sun/webkit/graphics/ScrollBarTheme.class", OpenJfxAndroid::touchScrollbars);
       patternLayers(jar, out);
       patch(jar, out, "com/sun/javafx/webkit/prism/WCMediaPlayerImpl.class", OpenJfxAndroid::videoCover);
+      patch(jar, out, "com/sun/javafx/webkit/prism/WCImageImpl.class", OpenJfxAndroid::imageTextures);
     }
     try (var graphics = new ZipFile(args[2])) {
       patch(graphics, Path.of(args[3]), "com/sun/prism/sw/SWGraphics.class",
           type -> type.interfaces.add("com/sun/prism/sw/SoftwareMaskGraphics"));
     }
+  }
+
+  // Keep WebKit's cached texture, lock/unlock and disposal paths intact.
+  // Paired calls use the same origin for the upload and every source crop.
+  private static void imageTextures(ClassNode type) {
+    int uploads = 0, draws = 0;
+    for (var method : type.methods) {
+      if (!method.name.equals("draw")) continue;
+      for (var op : method.instructions) {
+        if (!(op instanceof MethodInsnNode call) || call.getOpcode() != Opcodes.INVOKEINTERFACE) continue;
+        if (call.owner.equals("com/sun/prism/ResourceFactory") && call.name.equals("createTexture")
+            && call.desc.equals("(Lcom/sun/prism/Image;Lcom/sun/prism/Texture$Usage;Lcom/sun/prism/Texture$WrapMode;)Lcom/sun/prism/Texture;")) {
+          uploads++;
+        } else if (call.owner.equals("com/sun/prism/Graphics") && call.name.equals("drawTexture")
+            && call.desc.equals("(Lcom/sun/prism/Texture;FFFFFFFF)V")) {
+          draws++;
+        } else continue;
+        call.setOpcode(Opcodes.INVOKESTATIC);
+        call.itf = false;
+        call.desc = "(L" + call.owner + ";" + call.desc.substring(1);
+        call.owner = "com/sun/prism/WebImageTexture";
+      }
+    }
+    if (uploads != 2 || draws != 2) throw new IllegalStateException("WebKit image texture path changed");
   }
 
   // A VIDEO without a decoded frame is transparent over the page's own
@@ -134,6 +162,26 @@ class OpenJfxAndroid {
     if (method.localVariables != null) method.localVariables.clear();
     method.instructions.add(new InsnNode(Opcodes.ICONST_0));
     method.instructions.add(new InsnNode(Opcodes.IRETURN));
+  }
+
+  // Keep the loader's cookies, redirects, endpoint verification and connection
+  // pool. Supply host trust only on WebKit's own builder or HTTPS connection.
+  private static void transport(ClassNode type) {
+    boolean http2 = type.name.endsWith("/HTTP2Loader");
+    String owner = http2 ? "java/net/http/HttpClient" : "java/net/URL";
+    String factory = http2 ? "newBuilder" : "openConnection";
+    String result = http2 ? "Ljava/net/http/HttpClient$Builder;" : "Ljava/net/URLConnection;";
+    for (var method : type.methods) {
+      for (var op : method.instructions) {
+        if (op instanceof MethodInsnNode call && call.owner.equals(owner)
+            && call.name.equals(factory) && call.desc.equals("()" + result)) {
+          method.instructions.insert(call, new MethodInsnNode(Opcodes.INVOKESTATIC,
+              "javafx/scene/web/AndroidTls", "configure", "(" + result + ")" + result));
+          return;
+        }
+      }
+    }
+    throw new IllegalStateException("Missing WebKit transport in " + type.name);
   }
 
   // WebKit dispatches the frame and resource callbacks synchronously from

@@ -18,6 +18,8 @@ import java.net.URLConnection;
 import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.security.GeneralSecurityException;
+import java.security.KeyStore;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -32,10 +34,12 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
 import javax.net.SocketFactory;
 import javax.net.ssl.HttpsURLConnection;
+import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLHandshakeException;
 import javax.net.ssl.SSLPeerUnverifiedException;
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.SSLSocketFactory;
+import javax.net.ssl.TrustManagerFactory;
 
 /**
  * The app's network, observed and made controllable (docs/network.md). The translator points app calls to
@@ -107,6 +111,23 @@ public final class Net {
 
   static java.io.InputStream trustStream() throws IOException {
     return trustInline != null ? new java.io.ByteArrayInputStream(trustInline) : java.nio.file.Files.newInputStream(trust);
+  }
+
+  /** One context per host transport. Never change the app's default provider or TLS context. */
+  public static SSLContext newPlatformTls() throws GeneralSecurityException, IOException {
+    // A trust manager selected from the app's providers need not accept the
+    // JDK's SSLSession (notably OCSP responses). Keep both on the same provider.
+    SSLContext context = SSLContext.getInstance("TLS", "SunJSSE");
+    var managers = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm(), context.getProvider());
+    KeyStore roots = null;  // JSSE defaults, including javax.net.ssl.trustStore
+    if (hasTrust()) {
+      roots = KeyStore.getInstance(Path.of(System.getProperty("java.home"), "lib", "security", "cacerts").toFile(), (char[]) null);
+      int i = 0;
+      for (var cert : trustedCertificates()) roots.setCertificateEntry("apksim-trust-" + i++, cert);
+    }
+    managers.init(roots);
+    context.init(null, managers.getTrustManagers(), null);
+    return context;
   }
 
   /** `--network-trust`'s certificates, none without it; for native code's TLS, which reads files (DevicePaths.cacerts). */

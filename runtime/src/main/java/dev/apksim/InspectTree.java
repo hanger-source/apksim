@@ -35,7 +35,7 @@ final class InspectTree {
       DISABLED = 1 << 5, SELECTED = 1 << 6, A11Y = 1 << 7, UNPLACED = 1 << 8, INTEROP = 1 << 9, PASSWORD = 1 << 10,
       WINDOW_FOCUS = 1 << 11, REPORTED = 1 << 12, A11Y_HOST = 1 << 13, DETACHED = 1 << 14,
       /** A view group that draws nothing itself and takes no click: the hit test looks through it. */
-      BARE = 1 << 15, WEB_VIEW = 1 << 16;
+      BARE = 1 << 15, WEB_VIEW = 1 << 16, SURFACE = 1 << 17, TEXTURE = 1 << 18;
 
   static final byte WINDOW = 0, VIEW = 1, COMPOSE = 2, VIRTUAL = 3;
 
@@ -232,6 +232,8 @@ final class InspectTree {
     a11y &= n.visibility == View.VISIBLE;
     int f = a11y ? A11Y : 0;
     if (v instanceof android.webkit.WebView) f |= WEB_VIEW;
+    if (v instanceof android.view.SurfaceView) f |= SURFACE;
+    if (v instanceof android.view.TextureView) f |= TEXTURE;
     if (v.isClickable()) f |= CLICKABLE;
     else if (v instanceof ViewGroup && !v.isLongClickable() && !v.isContextClickable()
         && !v.hasOnClickListeners() && v.getTouchDelegate() == null && v.getForeground() == null) {
@@ -405,6 +407,8 @@ final class InspectTree {
       if ((f & SELECTED) != 0) j.kv("selected", true);
       if ((f & PASSWORD) != 0) j.kv("password", true);
       if ((f & WEB_VIEW) != 0) j.kv("webView", true);
+      if ((f & SURFACE) != 0) j.kv("surface", "SurfaceView");
+      if ((f & TEXTURE) != 0) j.kv("surface", "TextureView");
       if ((f & INTEROP) != 0) j.kv("interop", true);
       if (n.text != null) j.kv("text", n.text);
       if (n.hint != null) j.kv("hint", n.hint);
