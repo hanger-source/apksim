@@ -15,7 +15,7 @@
 
 enum { EV_DOWN = 0, EV_UP = 1, EV_MOVE = 2, EV_WHEEL = 3, EV_BACK = 4, EV_CLOSE = 5, EV_CHAR = 6, EV_KEY = 7, EV_COMMAND = 8,
        EV_TOUCH2_CENTRE = 9, EV_TOUCH2_DOWN = 10, EV_TOUCH2_MOVE = 11, EV_TOUCH2_UP = 12, EV_RESIZE = 13, EV_SCROLL_PIXELS = 19 };
-typedef struct { int type; float x, y, v; uint64_t nanos; } Event;  // nanos: when it came, on CLOCK_UPTIME_RAW
+typedef struct { int type; float x, y, v, horizontal; uint64_t nanos; } Event;  // nanos: when it came, on CLOCK_UPTIME_RAW
 
 #define QUEUE_SIZE 4096
 static Event queue[QUEUE_SIZE];
@@ -25,7 +25,7 @@ static pthread_mutex_t qLock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t qPosted = PTHREAD_COND_INITIALIZER;
 static long qSeq;
 
-static void post(int type, float x, float y, float v) {
+static void enqueue(int type, float x, float y, float v, float horizontal) {
   pthread_mutex_lock(&qLock);
   // Only the newest size matters to a resize: one still waiting takes it (a drag posts one per pixel moved, and each
   // is a reconfiguration of the app: replayed one by one they ran for half a minute after a 2 s drag, each snapping
@@ -44,12 +44,16 @@ static void post(int type, float x, float y, float v) {
   }
   int next = (qTail + 1) % QUEUE_SIZE;
   if (next != qHead) {
-    queue[qTail] = (Event){type, x, y, v, clock_gettime_nsec_np(CLOCK_UPTIME_RAW)};
+    queue[qTail] = (Event){type, x, y, v, horizontal, clock_gettime_nsec_np(CLOCK_UPTIME_RAW)};
     qTail = next;
   }
   qSeq++;
   pthread_cond_broadcast(&qPosted);
   pthread_mutex_unlock(&qLock);
+}
+
+static void post(int type, float x, float y, float v) {
+  enqueue(type, x, y, v, 0);
 }
 
 // Waits up to timeoutMs for an event posted after `seen` (a value it returned before); returns the current count.
@@ -659,8 +663,12 @@ static BOOL gestureActive;
   NSPoint p = [self convertPoint:e.locationInWindow fromView:nil];
   // AppKit delivers trackpad motion (including momentum) in window points, a wheel in notches.
   BOOL precise = e.hasPreciseScrollingDeltas;
-  float dy = e.scrollingDeltaY * (precise ? deviceScale : 1);
-  if (dy != 0) post(precise ? EV_SCROLL_PIXELS : EV_WHEEL, p.x * deviceScale, p.y * deviceScale, dy);
+  float scale = precise ? deviceScale : 1;
+  // AppKit gives the motion of the content. Android's horizontal axis is
+  // positive when scrolling right. Preserve both axes in one queue entry.
+  float dy = e.scrollingDeltaY * scale, dx = -e.scrollingDeltaX * scale;
+  if (dy != 0 || dx != 0)
+    enqueue(precise ? EV_SCROLL_PIXELS : EV_WHEEL, p.x * deviceScale, p.y * deviceScale, dy, dx);
 }
 // Cmd+V types the clipboard's text into the app, as if typed: Android apps here have no clipboard of
 // their own to paste from. Other Cmd shortcuts belong to the Mac, not the app.
@@ -2720,8 +2728,8 @@ JNIEXPORT jint JNICALL Java_dev_apksim_SimWindow_nativePoll(JNIEnv *env, jclass 
   pthread_mutex_unlock(&qLock);
   // How long it waited, in ms: the Java side stamps a touch with the time it came, not the time it goes out.
   float waited = (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - e.nanos) / 1e6f;
-  jfloat vals[5] = {(float)e.type, e.x, e.y, e.v, waited};
-  (*env)->SetFloatArrayRegion(env, out, 0, 5, vals);
+  jfloat vals[] = {(float)e.type, e.x, e.y, e.v, waited, e.horizontal};
+  (*env)->SetFloatArrayRegion(env, out, 0, sizeof(vals) / sizeof(*vals), vals);
   return 1;
 }
 

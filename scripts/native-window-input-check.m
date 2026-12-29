@@ -15,11 +15,11 @@ static JNIEnv environment = &functions;
 static void require(BOOL ok, NSString *message) {
   if (!ok) { fprintf(stderr, "FAIL: %s\n", message.UTF8String); exit(1); }
 }
-static int poll(float values[5]) { return pollEvent(&environment, NULL, (jfloatArray)values); }
-static void empty(void) { float values[5]; require(!poll(values), @"Composition did not leak into Android"); }
+static int poll(float values[6]) { return pollEvent(&environment, NULL, (jfloatArray)values); }
+static void empty(void) { float values[6]; require(!poll(values), @"No extra Android event"); }
 static void text(NSString *expected) {
   for (NSUInteger i = 0; i < expected.length; i++) {
-    float values[5];
+    float values[6];
     require(poll(values) && values[0] == 6 && values[3] == [expected characterAtIndex:i], @"Committed Unicode text");
   }
   empty();
@@ -58,7 +58,7 @@ int main(int argc, const char *argv[]) { @autoreleasepool {
   require(!view.hasMarkedText, @"Composition cancellation");
   empty();
   [view keyDown:key(window, @"a", 0, NSEventModifierFlagControl)];
-  float values[5];
+  float values[6] = {0};
   require(poll(values) && values[0] == 7 && values[1] == 0x1000 && values[3] == 29, @"Control shortcut preserved");
   empty();
   NSRect caret = [view firstRectForCharacterRange:NSMakeRange(0, 0) actualRange:&actual];
@@ -68,14 +68,19 @@ int main(int argc, const char *argv[]) { @autoreleasepool {
   require(open != NULL, @"Native scale entry point");
   open(&environment, NULL, 800, 1400, 2, NULL, 0, 4);
   for (int precise = 0; precise <= 1; ++precise) {
-    CGEventRef raw = CGEventCreateScrollWheelEvent(NULL, precise ? kCGScrollEventUnitPixel : kCGScrollEventUnitLine,
-                                                  1, precise ? -96 : 1);
-    NSEvent *event = [NSEvent eventWithCGEvent:raw];
-    [view scrollWheel:event];
-    CFRelease(raw);
-    require(event.hasPreciseScrollingDeltas == precise && poll(values), @"Native scroll input");
-    require(values[0] == (precise ? 19 : 3) && values[3] == (precise ? -192 : 1), @"Pixels and wheel notches");
-    empty();
+    for (int axes = 1; axes <= 3; ++axes) {
+      int v = (axes & 1) ? (precise ? -96 : 1) : 0;
+      int h = (axes & 2) ? (precise ? 48 : -2) : 0;
+      CGEventRef raw = CGEventCreateScrollWheelEvent(NULL, precise ? kCGScrollEventUnitPixel : kCGScrollEventUnitLine,
+                                                    2, v, h);
+      NSEvent *event = [NSEvent eventWithCGEvent:raw];
+      [view scrollWheel:event];
+      CFRelease(raw);
+      require(event.hasPreciseScrollingDeltas == precise && poll(values), @"Native scroll input");
+      require(values[0] == (precise ? 19 : 3) && values[3] == v * (precise ? 2 : 1), @"Vertical scroll");
+      require(values[5] == -h * (precise ? 2 : 1), @"Horizontal scroll, positive right");
+      empty();
+    }
   }
-  puts("PASS: composition, Unicode commit, cancellation, shortcuts, candidate position and scrolling");
+  puts("PASS: composition, Unicode commit, cancellation, shortcuts, candidate position and two-axis scrolling");
 }}

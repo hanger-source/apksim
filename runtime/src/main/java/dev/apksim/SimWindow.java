@@ -130,12 +130,14 @@ final class SimWindow {
     }
     public long present(ByteBuffer pixels, long damage) { return nativePresent(pixels, damage); }
     public void trimSurfaces() { nativeTrimSurfaces(); }
-    private final float[] slot = new float[5];
+    // Native type, position, value, age in milliseconds, horizontal scroll.
+    private final float[] slot = new float[6];
     public Input poll() {
       if (nativePoll(slot) == 0) return null;
       long at = System.nanoTime() - (long) (slot[4] * 1e6);
-      Event event = (int) slot[0] == SCROLL_PIXELS ? new Event(WHEEL, slot[1], slot[2], slot[3] / wheelPixels())
-          : new Event((int) slot[0], slot[1], slot[2], slot[3]);
+      boolean pixels = (int) slot[0] == SCROLL_PIXELS;
+      float scale = pixels ? wheelPixels() : 1;
+      Event event = new Event(pixels ? WHEEL : (int) slot[0], slot[1], slot[2], slot[3] / scale, slot[5] / scale);
       return new Input(event, at);
     }
     public int exposure() { return nativeWindowExposure(); }
