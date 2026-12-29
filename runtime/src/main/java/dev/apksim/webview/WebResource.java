@@ -3,6 +3,7 @@ package dev.apksim.webview;
 import android.net.Uri;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -21,6 +22,28 @@ final class WebResource {
     @Override public boolean hasGesture() { return gesture; }
     @Override public String getMethod() { return method; }
     @Override public Map<String, String> getRequestHeaders() { return headers; }
+  }
+
+  static WebResourceResponse response(String type, String encoding, int status, Map<String, String> headers) {
+    // The public constructor rejects nonstandard statuses, e.g. 999.
+    return new WebResourceResponse(true, type, encoding, status, reason(status), headers, null);
+  }
+
+  /** WebKit does not give the server's words. Android's for a server that has none (HTTP/2) are the last. */
+  private static String reason(int status) {
+    return switch (status) {
+      case 400 -> "Bad Request";
+      case 401 -> "Unauthorized";
+      case 403 -> "Forbidden";
+      case 404 -> "Not Found";
+      case 405 -> "Method Not Allowed";
+      case 429 -> "Too Many Requests";
+      case 500 -> "Internal Server Error";
+      case 502 -> "Bad Gateway";
+      case 503 -> "Service Unavailable";
+      case 504 -> "Gateway Timeout";
+      default -> "UNKNOWN REASON";
+    };
   }
 
   static final class Failure extends WebResourceError {

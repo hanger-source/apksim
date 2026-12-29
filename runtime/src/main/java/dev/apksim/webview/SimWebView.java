@@ -1104,7 +1104,7 @@ final class SimWebView {
         Map<String, String> headers = new HashMap<>();
         for (int i = 4; i + 1 < s.length; i += 2) headers.put(s[i], s[i + 1]);
         client.onReceivedHttpError(webView, new Request(Uri.parse(s[0]), n[3] != 0, n[3] != 0 && form != 0 ? "POST" : s[1], false, false),
-            new WebResourceResponse(true, s[2], s[3], (int) n[2], reason((int) n[2]), headers, null));  // the public one throws for a status like 999
+            WebResource.response(s[2], s[3], (int) n[2], headers));
       }
       case Mac.EV_DOWNLOAD -> {
         if (web(scheme(s[0]))) Mac.saveCookies();
@@ -1144,23 +1144,6 @@ final class SimWebView {
       }
       default -> {}
     }
-  }
-
-  /** WebKit does not give the server's words. Android's for a server that has none (HTTP/2) are the last. */
-  private static String reason(int status) {
-    return switch (status) {
-      case 400 -> "Bad Request";
-      case 401 -> "Unauthorized";
-      case 403 -> "Forbidden";
-      case 404 -> "Not Found";
-      case 405 -> "Method Not Allowed";
-      case 429 -> "Too Many Requests";
-      case 500 -> "Internal Server Error";
-      case 502 -> "Bad Gateway";
-      case 503 -> "Service Unavailable";
-      case 504 -> "Gateway Timeout";
-      default -> "UNKNOWN REASON";
-    };
   }
 
   /** Whether a load WebKit speaks of is one the page has since left for another. */

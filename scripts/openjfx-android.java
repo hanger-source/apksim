@@ -60,19 +60,29 @@ class OpenJfxAndroid {
       start.add(new VarInsnNode(Opcodes.ASTORE, 1));
       fail.instructions.insert(start);
     }
-    var notify = type.methods.stream().filter(m -> m.name.equals("notifyDidFail")).findFirst().orElseThrow();
-    for (var insn : notify.instructions) {
-      if (insn instanceof MethodInsnNode call && call.name.equals("twkDidFail")
-          && call.desc.equals("(ILjava/lang/String;Ljava/lang/String;J)V")) {
-        notify.instructions.insertBefore(call, new VarInsnNode(Opcodes.ALOAD, 0));
-        notify.instructions.insertBefore(call, new FieldInsnNode(Opcodes.GETFIELD, type.name, "method", "Ljava/lang/String;"));
+    int failures = 0, responses = 0;
+    for (var method : type.methods) {
+      for (var insn : method.instructions) {
+        if (!(insn instanceof MethodInsnNode call) || call.getOpcode() != Opcodes.INVOKESTATIC) continue;
+        if (call.name.equals("twkDidFail") && call.desc.equals("(ILjava/lang/String;Ljava/lang/String;J)V")) {
+          failures++;
+          call.name = "failed";
+        } else if (call.name.equals("twkDidReceiveResponse")
+            && call.desc.equals("(ILjava/lang/String;Ljava/lang/String;JLjava/lang/String;Ljava/lang/String;J)V")) {
+          responses++;
+          call.name = "response";
+          method.instructions.insertBefore(call, new VarInsnNode(Opcodes.ALOAD, 0));
+          method.instructions.insertBefore(call, new FieldInsnNode(Opcodes.GETFIELD, type.name, "webPage", "Lcom/sun/webkit/WebPage;"));
+          call.desc = call.desc.replace(")V", "Lcom/sun/webkit/WebPage;)V");
+        } else continue;
+        method.instructions.insertBefore(call, new VarInsnNode(Opcodes.ALOAD, 0));
+        method.instructions.insertBefore(call, new FieldInsnNode(Opcodes.GETFIELD, type.name, "method", "Ljava/lang/String;"));
         call.owner = helper;
-        call.name = "failed";
-        call.desc = "(ILjava/lang/String;Ljava/lang/String;JLjava/lang/String;)V";
-        return;
+        call.desc = call.desc.replace(")V", "Ljava/lang/String;)V");
       }
     }
-    throw new IllegalStateException("WebKit failure dispatch changed in " + type.name);
+    if (failures != 1 || responses != 1)
+      throw new IllegalStateException("WebKit response dispatch changed in " + type.name);
   }
 
   // Both HTTP loaders share one dispatch point. Android supplies the main

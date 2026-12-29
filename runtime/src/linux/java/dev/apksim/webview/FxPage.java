@@ -86,7 +86,8 @@ final class FxPage implements Runnable {
       view = new WebView();
       view.setContextMenuEnabled(false);
       engine = view.getEngine();
-      AndroidLoadError.listen(engine, error -> post(app -> app.failed(error)));
+      AndroidLoadError.listen(view, error -> post(app -> app.failed(error)),
+          response -> post(app -> app.httpError(response)));
       engine.setUserDataDirectory(data);
       engine.setCreatePopupHandler(p -> null);
       engine.setConfirmHandler(message -> false);

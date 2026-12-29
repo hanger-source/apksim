@@ -8,7 +8,6 @@ import javafx.concurrent.Worker;
 import javafx.scene.web.AndroidLoadError;
 import javafx.scene.web.AndroidNavigation;
 import javafx.scene.web.AndroidSurface;
-import javafx.scene.web.WebEngine;
 import javafx.scene.web.WebView;
 
 /** Real WebKit repaints, including a burst that ends while Android is copying the first frame. */
@@ -73,7 +72,7 @@ class OpenJfxSurfaceCheck {
     try {
       done.get(10, TimeUnit.SECONDS);
       System.out.println("WebView " + width + "x" + height + " origin, CSS, scroller and transparent pixels OK, buffers = " + buffers.size());
-      Platform.runLater(() -> failures(new WebEngine()));
+      Platform.runLater(() -> failures(new WebView()));
       errors.get(8, TimeUnit.SECONDS);
       System.out.println("WebView subresource, post-load fetch and main frame errors OK");
     } finally {
@@ -81,10 +80,11 @@ class OpenJfxSurfaceCheck {
     }
   }
 
-  private static void failures(WebEngine engine) {
+  private static void failures(WebView view) {
+    var engine = view.getEngine();
     String base = "https://fixture.invalid/";
     var pending = new HashSet<>(Set.of("GET image", "GET style", "GET frame", "POST data", "GET page"));
-    AndroidLoadError.listen(engine, event -> {
+    AndroidLoadError.listen(view, event -> {
       String path = event.url().substring(base.length());
       if (event.kind() != AndroidLoadError.Kind.LOOKUP || event.main() != path.equals("page")
           || !pending.remove(event.method() + " " + path)) {
@@ -94,7 +94,7 @@ class OpenJfxSurfaceCheck {
       } else if (pending.isEmpty()) {
         Platform.runLater(() -> errors.complete(null));
       }
-    });
+    }, ignored -> errors.completeExceptionally(new AssertionError("Unexpected HTTP response")));
     engine.getLoadWorker().stateProperty().addListener((o, before, state) -> {
       if (state == Worker.State.SUCCEEDED)
         engine.executeScript("fetch('/data',{method:'POST',body:'test'}).catch(()=>0)");

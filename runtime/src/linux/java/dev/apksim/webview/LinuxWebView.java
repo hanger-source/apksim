@@ -245,6 +245,12 @@ final class LinuxWebView {
     client.onReceivedError(web, WebViewClient.ERROR_UNKNOWN, reason, to);
   }
 
+  void httpError(AndroidLoadError.Http load) {
+    var request = new WebResource.Request(Uri.parse(load.url()), load.main(), load.method(), false, false);
+    client.onReceivedHttpError(web, request,
+        WebResource.response(load.type(), load.encoding(), load.status(), load.headers()));
+  }
+
   void failed(AndroidLoadError load) {
     PageErrors error = switch (load.kind()) {
       case LOOKUP -> PageErrors.LOOKUP;

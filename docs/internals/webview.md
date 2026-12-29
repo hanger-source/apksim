@@ -38,6 +38,13 @@ The log reports each resource error kind once before document completion and onc
 Document completion includes counts by kind. If more failures arrive, the next navigation
 or destruction reports the total and the late counts. The log contains no request addresses.
 
+WebKit can finish loading an HTTP error page. Both OpenJFX loaders deliver error
+responses through `WebViewClient.onReceivedHttpError`, separately from transport
+failures. The document's synchronous content-type event identifies the main frame.
+An iframe, image or fetch keeps its own method and status even when two requests
+share a URL. Replacing a page cancels its pending resources. WebKit's cancellation
+code does not signal a network failure to Android.
+
 Both WebKit's page fill and the embedded scene must remain transparent for an Android
 overlay to expose the view below it. An opaque default filled the unused part of a page
 with white. `scripts/openjfx-surface-check.java` checks a transparent pixel outside a CSS
