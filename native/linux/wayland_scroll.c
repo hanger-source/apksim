@@ -16,6 +16,8 @@ struct seat {
   struct wl_pointer *pointer;
   bool focused;
   float x, y;
+  uint32_t axis_ms;
+  Uint64 axis_ns;
   struct {
     float dx, dy, steps_x, steps_y;
     bool stop;
@@ -52,8 +54,19 @@ static void motion(void *data, struct wl_pointer *p, uint32_t time, wl_fixed_t x
 static void button(void *data, struct wl_pointer *p, uint32_t serial, uint32_t time,
                    uint32_t button, uint32_t state) {}
 
+// Use the compositor's sample intervals for Android velocity, even when
+// dispatch catches up in a burst. Unsigned subtraction spans the Wayland
+// clock's 32-bit wrap. Like SDL, keep the mapped time inside the local clock.
+static void axis_time(struct seat *s, uint32_t time) {
+  const Uint64 now = SDL_GetTicksNS();
+  const uint32_t elapsed = time - s->axis_ms;
+  s->axis_ns = s->axis_ns ? SDL_min(s->axis_ns + SDL_MS_TO_NS(elapsed), now) : now;
+  s->axis_ms = time;
+}
+
 static void axis(void *data, struct wl_pointer *p, uint32_t time, uint32_t which, wl_fixed_t distance) {
   struct seat *s = data;
+  axis_time(s, time);
   if (which == WL_POINTER_AXIS_HORIZONTAL_SCROLL) s->pending.dx += wl_fixed_to_double(distance);
   if (which == WL_POINTER_AXIS_VERTICAL_SCROLL) s->pending.dy += wl_fixed_to_double(distance);
 }
@@ -70,6 +83,7 @@ static void source(void *data, struct wl_pointer *p, uint32_t kind) {
 
 static void stop(void *data, struct wl_pointer *p, uint32_t time, uint32_t which) {
   struct seat *s = data;
+  axis_time(s, time);
   s->pending.stop = true;
 }
 
@@ -86,11 +100,11 @@ static void value120(void *data, struct wl_pointer *p, uint32_t which, int32_t v
   steps(data, which, value / 120.f);
 }
 
-static void send_frame(struct scroll_frame frame) {
+static void send_frame(Uint64 timestamp, struct scroll_frame frame) {
   struct scroll_frame *copy = SDL_malloc(sizeof *copy);
   if (!copy) return;
   *copy = frame;
-  SDL_Event e = { .user = { .type = scroll_event, .data1 = copy } };
+  SDL_Event e = { .user = { .type = scroll_event, .timestamp = timestamp, .data1 = copy } };
   if (!SDL_PushEvent(&e)) SDL_free(copy);
 }
 
@@ -102,8 +116,8 @@ static void frame(void *data, struct wl_pointer *p) {
     float x = wheel ? s->pending.steps_x : s->pending.dx;
     float y = wheel ? s->pending.steps_y : s->pending.dy;
     if (unit == WHEEL_STEPS && !wheel) unit = SURFACE_DISTANCE;
-    if (x || y) send_frame((struct scroll_frame){s->x, s->y, x, y, unit});
-    if (s->pending.stop) send_frame((struct scroll_frame){s->x, s->y, 0, 0, FINGER_STOP});
+    if (x || y) send_frame(s->axis_ns, (struct scroll_frame){s->x, s->y, x, y, unit});
+    if (s->pending.stop) send_frame(s->axis_ns, (struct scroll_frame){s->x, s->y, 0, 0, FINGER_STOP});
   }
   reset(s);
 }
