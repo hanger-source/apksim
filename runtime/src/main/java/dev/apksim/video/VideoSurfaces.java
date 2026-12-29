@@ -259,11 +259,12 @@ public final class VideoSurfaces {
     return e == null ? null : e.view;
   }
 
-  /** Notes the buffer size [surface] was given (ShadowSimSurfaceTexture); 0 forgets it. */
-  static void bufferSize(SurfaceTexture surface, int width, int height) {
+  /** Record the size for a view, and return it for the texture's own queue even without a view. */
+  static long bufferSize(SurfaceTexture surface, int width, int height) {
+    long size = width > 0 && height > 0 && width <= 16384 && height <= 16384 ? (long) width << 32 | height : 0;
     Entry e = surface == null ? null : ENTRIES.get(surface);
-    if (e == null) return;
-    e.bufferSize = width > 0 && height > 0 && width <= 16384 && height <= 16384 ? (long) width << 32 | height : 0;
+    if (e != null) e.bufferSize = size;
+    return size;
   }
 
   /** [surface]'s buffer size, {width, height}, or null when nothing set one. An encoder's is the size it encodes. */

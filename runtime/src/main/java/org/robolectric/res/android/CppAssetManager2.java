@@ -1121,6 +1121,36 @@ public class CppAssetManager2 {
     return GetBag(resid, found_resids);
   }
 
+  // Both theme ancestry and bag merging need the selected, unmerged entry for this configuration.
+  private ApkAssetsCookie FindBagEntry(int resid, Ref<FindEntryResult> entryRef) {
+    ApkAssetsCookie cookie = FindEntry(resid, (short) 0 /* density_override */, entryRef);
+    if (cookie.intValue() == kInvalidCookie) {
+      return K_INVALID_COOKIE;
+    }
+    ResTable_entry entry = entryRef.get().entry;
+    if (dtohs(entry.size) < ResTable_map_entry.BASE_SIZEOF
+        || (dtohs(entry.flags) & ResourceTypes.ResTable_entry.FLAG_COMPLEX) == 0) {
+      return K_INVALID_COOKIE;
+    }
+    return cookie;
+  }
+
+  /** The immediate parent is stored in the map header, even if the child adds no attributes. */
+  public final int GetParentThemeIdentifier(int resid) {
+    if (dev.apksim.ResourceHits.ON) dev.apksim.ResourceHits.hit(resid);
+    Ref<FindEntryResult> entryRef = new Ref<>(null);
+    if (FindBagEntry(resid, entryRef).intValue() == kInvalidCookie) {
+      return 0;
+    }
+    FindEntryResult entry = entryRef.get();
+    ResTable_map_entry map = new ResTable_map_entry(entry.entry.myBuf(), entry.entry.myOffset());
+    Ref<Integer> parent = new Ref<>(dtohl(map.parent.ident));
+    if (parent.get() == 0 || entry.dynamic_ref_table.lookupResourceId(parent) != NO_ERROR) {
+      return 0;
+    }
+    return parent.get();
+  }
+
   // Retrieves the best matching bag/map resource with ID `resid`.
   // This method will resolve all parent references for this bag and merge keys with the child.
   // To iterate over the keys, use the following idiom:
@@ -1141,21 +1171,12 @@ public class CppAssetManager2 {
     }
 
     final Ref<FindEntryResult> entryRef = new Ref<>(null);
-    ApkAssetsCookie cookie = FindEntry(resid, (short) 0 /* density_override */, entryRef);
+    ApkAssetsCookie cookie = FindBagEntry(resid, entryRef);
     if (cookie.intValue() == kInvalidCookie) {
       return null;
     }
 
     FindEntryResult entry = entryRef.get();
-
-    // Check that the size of the entry header is at least as big as
-    // the desired ResTable_map_entry. Also verify that the entry
-    // was intended to be a map.
-    if (dtohs(entry.entry.size) < ResTable_map_entry.BASE_SIZEOF
-        || (dtohs(entry.entry.flags) & ResourceTypes.ResTable_entry.FLAG_COMPLEX) == 0) {
-      // Not a bag, nothing to do.
-      return null;
-    }
 
     // final ResTable_map_entry map = reinterpret_cast<final ResTable_map_entry*>(entry.entry);
     // final ResTable_map map_entry =

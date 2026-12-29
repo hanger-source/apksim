@@ -35,6 +35,11 @@ public class ShadowSimMediaExtractor extends ShadowMediaExtractor {
     MediaInput open() throws IOException;
   }
 
+  static Mp4 container(MediaInput in) throws IOException {
+    if (Mp4.looksLike(in)) return Mp4.read(in);
+    return WebM.looksLike(in) ? WebM.read(in) : OggOpus.read(in);
+  }
+
   /** Opens an unregistered source; whether it is one this class answers for. */
   private boolean real(DataSource ds, Open open) throws IOException {
     close();
@@ -43,7 +48,7 @@ public class ShadowSimMediaExtractor extends ShadowMediaExtractor {
     MediaInput in = open.open();
     if (in == null) return false;
     try {
-      Mp4 found = Mp4.looksLike(in) ? Mp4.read(in) : WebM.looksLike(in) ? WebM.read(in) : OggOpus.read(in);
+      Mp4 found = container(in);
       if (found == null) {
         in.close();
         if (in.length() == 0) throw new IOException("Failed to instantiate extractor.");

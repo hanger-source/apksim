@@ -16,6 +16,10 @@ import org.robolectric.shadows.ShadowMediaRecorder;
 /** MP4 recording on the simulated device. The microphone supplies silence, never host microphone data. */
 @Implements(MediaRecorder.class)
 public class ShadowSimMediaRecorder extends ShadowMediaRecorder {
+  // Its framework initializer only loads media_jni and caches the JNI members
+  // for a native recorder. The writer and encoder below own the recording.
+  @Implementation protected static void __staticInitializer__() {}
+
   private boolean sound, video, paused;
   private int rotation;
   private Boolean privacy;
@@ -29,8 +33,20 @@ public class ShadowSimMediaRecorder extends ShadowMediaRecorder {
   /** The app's monotonic clock at start(), and at the last resume(): see {@link #timeUs(long)}. */
   private long startedNanos;
   private boolean toldEarly;
-  private final InputSurface.Taker taker = this::frame;
+  private InputSurface.Taker taker;
   private IOException failure;
+
+  @Implementation
+  protected void native_setup(Object owner, String packageName, android.os.Parcel attribution) {
+    taker = this::frame;
+  }
+
+  // A recorder abandoned after prepare() can still own a writer, encoder and
+  // input surface. Finalization must drop the same resources as release().
+  @Implementation
+  protected void native_finalize() {
+    if (getState() != STATE_RELEASED) release();
+  }
 
   protected boolean hasAudio() { return sound; }
 

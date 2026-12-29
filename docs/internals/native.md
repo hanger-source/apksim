@@ -284,8 +284,10 @@ See [Linux packaging](../linux-docker.md) for the external runtime and the selec
   (macOS's and glibc's would hand back a `sem_t` the calls above cannot take). Not done: process-shared semaphores
   across processes (`pshared` is ignored; there is one process). `loaderfixture.c` `sem` /
   `NativeLoaderTest.semaphoresBlockUntilPostedAtFourModEight`, which fails before the fix with `sem_init failed: errno 38`.
-- On a Mac, `-Dapksim.idlePacing=true` lets a CPU-bound guest pthread yield cooperatively when Host
-  is idle. A worker in a continuous allocation loop can go seconds without checking a clock, polling
+- For libraries running on their own ABI, `-Dapksim.idlePacing=true` lets a CPU-bound guest pthread
+  yield cooperatively when Host is idle. macOS and Linux share the policy in `bionic_common.c`.
+  Translated ARM64 libraries use the bridge's own bionic, outside this policy.
+  A worker in a continuous allocation loop can go seconds without checking a clock, polling
   or waiting on a lock. `s_free` samples after the system allocator returns. Only threads started through
   the guest's `pthread_create` qualify, after at least a second using 80% of a core with no 50 ms gap.
   The worker targets 5% CPU. Both the duration of the next sample and its utilization exclude the

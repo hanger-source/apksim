@@ -660,8 +660,9 @@ static int make_anonymous(uintptr_t from, size_t len) {
 // a large library's code; the rest are the pages whose thread-pointer reads get patched). The file must not be
 // rewritten in place while loaded: ElfLoader replaces libraries by renaming a new file over them.
 static void load_segment(uintptr_t base, const Phdr *p, const uint8_t *file, int fd, size_t page) {
-  uintptr_t seg = base + p->vaddr, end = seg + p->filesz;
+  uintptr_t seg = base + p->vaddr;
 #ifdef __APPLE__
+  uintptr_t end = seg + p->filesz;
   uintptr_t from = (seg + page - 1) & ~(page - 1), to = end & ~(page - 1);
   if ((p->flags & 1) && !(p->flags & 2) && p->offset % page == p->vaddr % page && to > from) {
     off_t at = (off_t)(p->offset + (from - seg));

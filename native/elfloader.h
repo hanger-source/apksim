@@ -122,6 +122,7 @@ long bionic_gettid(void);              // the thread's number as Java and /proc 
 long bionic_gettid_of(pthread_t t);    // another's; -1: there is none (macOS)
 void bionic_pthread_exit(void *value);  // runs what the thread has pushed
 // bionic_common.c: what both hosts' shims share.
+void bionic_begin_worker(void *signals);  // only a guest pthread inherits signals and participates in idle pacing
 void *missing_stub(const char *name);
 void *gles_symbol(const char *name);   // a GL or EGL function by name (dlsym, eglGetProcAddress), or NULL
 void *common_lookup(const char *name);

@@ -30,6 +30,20 @@ import org.robolectric.util.ReflectionHelpers;
  */
 @Implements(StorageManager.class)
 public class ShadowSimStorageManager extends ShadowStorageManager {
+  /**
+   * APKSim installs complete files on its primary volume. There is no IncFS
+   * mount, incremental service or IncFS signature metadata for these files.
+   * The package verifier still reads the APK's own signing block normally.
+   */
+  @Implements(value = android.os.incremental.IncrementalManager.class, isInAndroidSdk = false)
+  public static class Incremental {
+    @Implementation protected static boolean nativeIsEnabled() { return false; }
+    @Implementation protected static boolean nativeIsV2Available() { return false; }
+    @Implementation protected static boolean nativeIsIncrementalPath(String path) { return false; }
+    @Implementation protected static boolean nativeIsIncrementalFd(int fd) { return false; }
+    @Implementation protected static byte[] nativeUnsafeGetFileSignature(String path) { return null; }
+  }
+
   /** StorageManagerService's quota for an app it has not worked one out for yet. */
   private static final long CACHE_QUOTA = 64L << 20;
 

@@ -9,7 +9,6 @@ import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
 import org.robolectric.annotation.RealObject;
 import org.robolectric.shadows.ShadowSurfaceTexture;
-import org.robolectric.util.reflector.Direct;
 import org.robolectric.util.reflector.ForType;
 import org.robolectric.util.reflector.Static;
 
@@ -17,7 +16,7 @@ import org.robolectric.util.reflector.Static;
  * A SurfaceTexture's two uses. One that a view shows is a name in {@link VideoSurfaces}, whose pictures the view draws;
  * for it this keeps the buffer size it was given (setDefaultBufferSize): it is the size of the camera stream an app
  * opened into it (CameraX sets it to the resolution it chose before handing the Surface to the camera), which the fake
- * camera draws its preview at (issue 414). The call itself goes on as before.
+ * camera draws its preview at (issue 414).
  *
  * <p>One that the app reads itself has a queue of frames: each frame drawn into its Surface calls the listener, and
  * updateTexImage puts the next one into the texture it is attached to, if a real GLES context is current. The transform
@@ -204,21 +203,12 @@ public class ShadowSimSurfaceTexture extends ShadowSurfaceTexture {
   }
 
   @Implementation
-  protected void setDefaultBufferSize(int width, int height) {
-    VideoSurfaces.bufferSize(real, width, height);
-    defaultSize = width > 0 && height > 0 && width <= 16384 && height <= 16384 ? (long) width << 32 | height : 0;
-    try {
-      reflector(Direct_.class, real).setDefaultBufferSize(width, height);
-    } catch (UnsatisfiedLinkError e) {
-      // nothing native to tell
-    }
+  protected void nativeSetDefaultBufferSize(int width, int height) {
+    defaultSize = VideoSurfaces.bufferSize(real, width, height);
   }
 
   @ForType(SurfaceTexture.class)
   interface Direct_ {
-    @Direct
-    void setDefaultBufferSize(int width, int height);
-
     @Static
     void postEventFromNative(WeakReference<SurfaceTexture> weakSelf);
   }

@@ -277,7 +277,8 @@ static void fortify_fatal(const char *fn, size_t n, size_t c) {
 }
 static void *s_memchr_chk(const void *s, int ch, size_t n, size_t c) {
   if (n > c) fortify_fatal("memchr", n, c);
-  return memchr(s, ch, n);
+  // Bionic's ABI returns void *. Use the C function, not C23's qualifier-preserving macro.
+  return (memchr)(s, ch, n);
 }
 static char *s_strncpy_chk2(char *d, const char *s, size_t n, size_t dst_len, size_t src_len) {
   if (n > dst_len) fortify_fatal("strncpy", n, dst_len);
@@ -546,7 +547,7 @@ typedef struct { void *(*fn)(void *); void *arg, *signals; } ThreadStart;
 static void *thread_start(void *p) {
   ThreadStart s = *(ThreadStart *)p;
   free(p);
-  signals_begin(s.signals);
+  bionic_begin_worker(s.signals);
   return s.fn(s.arg);
 }
 static int s_pthread_create(pthread_t *t, void *a, void *(*fn)(void *), void *arg) {

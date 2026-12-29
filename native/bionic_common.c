@@ -10,7 +10,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#ifndef __APPLE__
+#ifdef __APPLE__
+#include <mach/mach_time.h>
+#else
 #include <sys/syscall.h>
 #endif
 #include <time.h>
@@ -516,6 +518,103 @@ static int s_pthread_gettid_np(pthread_t t) {
 #endif
 }
 
+// A guest pthread can compute continuously without ever polling, reading a clock or awaiting a frame.
+// When Host opts into idle pacing, sample at calls returning memory to the host. This is outside the
+// allocator, on the worker itself, never a suspension of another thread or a wait on the UI thread.
+// As in ElfLoader. Only idle can classify a worker. Navigation and streaming can carry an
+// existing classification across the change of frame rate, until the worker pauses.
+enum { WORKERS_FREE = 0, WORKERS_IDLE = 1, WORKERS_ACTIVE = 2, WORKER_MODE_MASK = 3 };
+static _Atomic unsigned worker_epoch;
+static __thread int guest_worker;
+static __thread int busy_worker;
+
+void bionic_begin_worker(void *signals) {
+  signals_begin(signals);
+  guest_worker = 1;
+}
+
+#ifdef __APPLE__
+static mach_timebase_info_data_t idle_timebase;
+#define WORKER_CLOCK CLOCK_UPTIME_RAW
+#define worker_ns clock_gettime_nsec_np
+#else
+#define WORKER_CLOCK CLOCK_MONOTONIC
+static uint64_t worker_ns(clockid_t clock) {
+  struct timespec ts;
+  if (clock_gettime(clock, &ts) != 0) return 0;
+  return (uint64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
+}
+#endif
+
+JNIEXPORT void JNICALL Java_dev_apksim_ElfLoader_nativePaceWorkers(JNIEnv *env, jclass c, jint mode) {
+  unsigned epoch = atomic_load(&worker_epoch);
+  if ((epoch & WORKER_MODE_MASK) == (unsigned)mode) return;
+#ifdef __APPLE__
+  if (mode && !idle_timebase.numer && mach_timebase_info(&idle_timebase) != KERN_SUCCESS) return;
+#endif
+  // Invalidate even a worker that made no calls during an interaction.
+  if (mode == WORKERS_FREE) epoch += WORKER_MODE_MASK + 1;
+  atomic_store(&worker_epoch, (epoch & ~WORKER_MODE_MASK) | mode);
+  if (getenv("APKSIM_TRACE_WORKERS")) {
+    fprintf(stderr, "[apksim] worker pace %.3f mode=%d\n", worker_ns(CLOCK_REALTIME) / 1e9, mode);
+  }
+}
+
+static void pace_worker(unsigned epoch) {
+  static __thread unsigned period;
+  static __thread uint64_t start, cpu_start, last, waited;
+  uint64_t now = worker_ns(WORKER_CLOCK);
+  // A fast allocator may return millions of blocks a second. Batch the clock reads and short waits.
+  if (period == epoch && now - last < (busy_worker ? 50000 : 1000000)) return;
+  uint64_t cpu = worker_ns(CLOCK_THREAD_CPUTIME_ID);
+  uint64_t elapsed = now - start, used = cpu - cpu_start;
+  int active = (epoch & WORKER_MODE_MASK) == WORKERS_ACTIVE;
+  // A runnable thread can be descheduled for more than one frame during a transition.
+  // Count that time against its next wait. As at idle, a 50 ms break drops the limit.
+  int gap = now - last > 50000000;
+  // Retest after a second outside our own waits. At 5% a wall second gives only 50 ms of
+  // work, so one 13 ms scheduling delay could otherwise send a busy loop back to full speed.
+  if (period != epoch || gap || elapsed - waited >= 1000000000) {
+    int was_busy = busy_worker;
+    if (period == epoch) busy_worker = !gap && used * 5 >= (elapsed - waited) * 4;
+    else busy_worker = busy_worker && !gap && !((period ^ epoch) & ~WORKER_MODE_MASK);
+    if (was_busy != busy_worker && getenv("APKSIM_TRACE_WORKERS")) {
+      fprintf(stderr, "[apksim] worker pace %.3f busy=%d mode=%u gap=%.3fms work=%.1fms cpu=%.1fms\n",
+          worker_ns(CLOCK_REALTIME) / 1e9, busy_worker, epoch & WORKER_MODE_MASK, (now - last) / 1e6,
+          (elapsed - waited) / 1e6, used / 1e6);
+    }
+    period = epoch;
+    start = now;
+    cpu_start = cpu;
+    waited = used = elapsed = 0;
+  }
+  last = now;
+  if (!busy_worker) return;
+  // Leave more CPU to the worker during interaction and keep each yield short.
+  uint64_t target = used * (active ? 4 : 20);
+  if (target <= elapsed) return;
+  uint64_t ns = target - elapsed, limit = active ? 250000 : 2000000;
+  if (ns > limit) ns = limit;
+#ifdef __APPLE__
+  mach_wait_until(mach_absolute_time() + ns * idle_timebase.denom / idle_timebase.numer);
+#else
+  nanosleep(&(struct timespec){.tv_nsec = (long)ns}, NULL);
+#endif
+  last = worker_ns(WORKER_CLOCK);
+  waited += last - now;
+}
+
+static void s_free(void *p) {
+  free(p);
+  static __thread unsigned samples;
+  unsigned epoch = atomic_load_explicit(&worker_epoch, memory_order_acquire);
+  unsigned mode = epoch & WORKER_MODE_MASK;
+  if (!mode || !guest_worker || (mode == WORKERS_ACTIVE && !busy_worker) || (++samples & (busy_worker ? 3 : 63))) return;
+  int saved = errno;
+  pace_worker(epoch);
+  errno = saved;
+}
+
 typedef struct { const char *name; void *fn; } Entry;
 #define E(a, b) {a, (void *)b}
 void *common_lookup(const char *name) {
@@ -527,6 +626,7 @@ void *common_lookup(const char *name) {
       E("__android_log_set_minimum_priority", s_log_set_minimum), E("__android_log_get_minimum_priority", s_log_get_minimum),
       E("getenv", s_getenv), E("__pthread_cleanup_push", s_cleanup_push), E("__pthread_cleanup_pop", s_cleanup_pop),
       E("pthread_exit", bionic_pthread_exit), E("pthread_gettid_np", s_pthread_gettid_np),
+      E("free", s_free),
   };
   for (size_t i = 0; i < sizeof table / sizeof table[0]; i++) {
     if (!strcmp(table[i].name, name)) return table[i].fn;
