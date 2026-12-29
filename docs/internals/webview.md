@@ -34,8 +34,9 @@ fetches. `AndroidLoadError` listens to frame and resource failures separately. T
 OpenJFX loaders convey the request method during the synchronous failure callback, without
 retaining URLs. A JDK connection exception caused by an unresolved address is a DNS failure.
 `LinuxWebView` delivers each error to `WebViewClient.onReceivedError` on the Android thread.
-The log reports the first failed resource and a count at document completion. Requests
-started later still reach the app. Error logs do not include request addresses.
+The log reports each resource error kind once before document completion and once after it.
+Document completion includes counts by kind. If more failures arrive, the next navigation
+or destruction reports the total and the late counts. The log contains no request addresses.
 
 Both WebKit's page fill and the embedded scene must remain transparent for an Android
 overlay to expose the view below it. An opaque default filled the unused part of a page
