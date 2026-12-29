@@ -233,6 +233,14 @@ turns green and all rectangles move 32 px right. Five points per row
 check the exposed margin, rims and center. Allow eight RGB levels from
 the calculated color and three levels of change from the first capture.
 
+The driver then taps the title again to show the rounded variant.
+Compare rounded-initial.png, rounded-idle.png and rounded-repaint.png.
+Both section and inner gradient have 7 px rounded corners and hidden
+overflow. Each 115 × 61 gradient excludes its content box from the
+border box with 1 px padding. Only the second section uses translateZ(0).
+The corner and center must show the dark background, while the left,
+right and bottom edges each show a single 48% blend.
+
 ### WebView inspection
 
 Run `python3 -B scripts/adapter-check.py --only web.inspect` with the same

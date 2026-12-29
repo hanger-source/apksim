@@ -548,15 +548,34 @@ i{position:absolute;left:168px;top:14px;width:264px;height:96px;padding:18px;
       mask:linear-gradient(white,white) content-box,linear-gradient(white,white);
       -webkit-mask-composite:xor;mask-composite:exclude}
 .again button{background:#147044}.again i{left:200px}
+article,.compact>section{display:none}
+.compact article{display:block;margin:30px 48px;line-height:21px}
+.compact button{background:#843730}.compact.again button{background:#246060}
+article section,article i{width:115px;height:61px;padding:0;border-radius:7px;overflow:hidden}
+article section{margin:14px 0 42px}
+article .layer{transform:translateZ(0)}
+article i{left:0;top:0;padding:1px;
+  background:linear-gradient(rgba(255,255,255,.48),rgba(255,255,255,.48));
+  -webkit-mask:linear-gradient(white,white) content-box,linear-gradient(white,white) border-box;
+  mask:linear-gradient(white,white) content-box,linear-gradient(white,white) border-box;
+  -webkit-mask-composite:xor;mask-composite:exclude}
+.compact.again article{margin-left:80px}.compact.again i{left:0}
 </style>
-<button onclick="document.body.className='again';this.textContent='CSS masks | Repainted'">
+<button onclick="let next=document.body.className==='again';
+ document.body.className=next?'compact':document.body.className+' again';
+ document.body.className=document.body.className.trim();
+ this.textContent=next?'Rounded masks | Tap to repaint':'CSS masks | Repainted'">
 CSS masks | 48% white | Tap to repaint</button>
 <section>No mask<i></i></section>
 <section>Transparent<i class=clear></i></section>
 <section>Opaque<i class=solid></i></section>
-<section>XOR / exclude<i class=ring></i></section>"""
+<section>XOR / exclude<i class=ring></i></section>
+<article>Rounded clip | No transform
+<section><i></i></section>
+Rounded clip | translateZ(0)
+<section class=layer><i></i></section></article>"""
 MASK_STAGES = ("initial", "idle", "repaint")
-MASK_CASES = ("reference", "transparent", "opaque", "exclude")
+MASK_CASES = ("reference", "transparent", "opaque", "exclude", "rounded", "transformed")
 
 
 def inspect_masks(cmd, folder, check):
@@ -567,41 +586,50 @@ def inspect_masks(cmd, folder, check):
     def near(pixel, expected, tolerance=8):
         return all(abs(v-ref) <= tolerance for v, ref in zip(pixel, expected))
 
-    for stage in MASK_STAGES:
-        moved = stage == "repaint"
-        if stage == "idle":
-            time.sleep(3.5)
-        elif moved:
-            cmd("tap 240 234")
-            cmd("settle 5000")
-        path = folder / f"mask-{stage}.png"
+    def frames(group, before, after):
+        for stage in MASK_STAGES:
+            moved = stage == "repaint"
+            if stage == "idle":
+                time.sleep(3.5)
+            elif moved or group == "rounded":
+                cmd("tap 240 234")
+                cmd("settle 5000")
+            path = folder / f"{group}-{stage}.png"
 
-        def capture():
-            cmd(f"shot {path}")
-            return read_png(path)[2]
+            def capture():
+                cmd(f"shot {path}")
+                return read_png(path)[2]
 
-        # Neither title color matches the native background before WebKit paints.
-        title = (20, 112, 68) if moved else (69, 51, 119)
-        pixel = wait_for(capture, lambda p: near(p(12, 212), title), 12 if stage == "initial" else 3)
-        # Probe the clear margin, left rim, center, top rim and right rim of
-        # each rectangle. The repaint shifts every edge by 32 Android pixels.
-        left = 200 if moved else 168
-        for i, case in enumerate(MASK_CASES):
+            # Use a header distinct from the Android background as a paint barrier.
+            title = after if moved else before
+            pixel = wait_for(capture, lambda p: near(p(12, 212), title), 12 if stage == "initial" else 3)
+            yield stage, pixel, title
+
+    def sample(stage, pixel, title, case, coords, expected):
+        colors = [pixel(x, y)[:3] for x, y in coords]
+        ok = near(pixel(12, 212), title) and all(near(c, ref) for c, ref in zip(colors, expected))
+        if stage == "initial":
+            baseline[case] = colors
+        else:
+            ok = ok and all(near(c, ref, 3) for c, ref in zip(colors, baseline[case]))
+        check(stage + "." + case, ok,
+              f"expected {expected}, initial {baseline[case]}, got {colors}, title {pixel(12, 212)[:3]}")
+
+    for stage, pixel, title in frames("mask", (69, 51, 119), (20, 112, 68)):
+        left = 200 if stage == "repaint" else 168
+        for i, case in enumerate(MASK_CASES[:4]):
             y = 330 + 124*i
             coords = [(left-12, y), (left+9, y), (left+132, y), (left+132, y-39), (left+255, y)]
-            colors = [pixel(x, row)[:3] for x, row in coords]
             edge = dark if case == "transparent" else blend
             center = dark if case in ("transparent", "exclude") else blend
-            expected = [dark, edge, center, edge, edge]
-            ok = all(near(c, ref) for c, ref in zip(colors, expected))
-            if stage == "initial":
-                baseline[case] = colors
-            else:
-                ok = ok and all(near(c, ref, 3) for c, ref in zip(colors, baseline[case]))
-            if case == "reference":
-                ok = ok and near(pixel(12, 212), title)
-            check(stage + "." + case, ok,
-                  f"expected {expected}, initial {baseline[case]}, got {colors}, title {pixel(12, 212)[:3]}")
+            sample(stage, pixel, title, case, coords, [dark, edge, center, edge, edge])
+
+    for stage, pixel, title in frames("rounded", (132, 55, 48), (36, 96, 96)):
+        x = 80 if stage == "repaint" else 48
+        for index, case in enumerate(MASK_CASES[4:]):
+            y = 333 + 138*index
+            coords = [(x, y), (x, y+30), (x+57, y+30), (x+114, y+30), (x+57, y+60)]
+            sample(stage, pixel, title, case, coords, [dark, blend, dark, blend, blend])
 
 
 INSPECT = ("visible", "occlusion", "clipping", "fields", "stable", "tap", "document")
