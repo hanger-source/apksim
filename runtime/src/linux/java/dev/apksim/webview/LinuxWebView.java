@@ -25,6 +25,7 @@ import java.nio.IntBuffer;
 import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.regex.Pattern;
 import javafx.scene.web.AndroidLoadError;
 import org.robolectric.fakes.RoboWebMessagePort;
@@ -34,7 +35,7 @@ import org.robolectric.fakes.RoboWebSettings;
  * Android half of the optional embedded Linux WebView. The normal WebViewProvider proxy
  * dispatches here on the app thread. Only FxPage touches WebKit on the JavaFX thread.
  */
-final class LinuxWebView {
+final class LinuxWebView implements PageInspection {
   private static final Cleaner CLEANER = Cleaner.create();
   private static final WebViewClient DEFAULT = new WebViewClient();
   private final WebView web;
@@ -204,6 +205,30 @@ final class LinuxWebView {
 
   void post(int current, Runnable action) {
     main.post(() -> { if (!destroyed && generation == current) action.run(); });
+  }
+
+  @Override public void inspect(boolean frame, CompletableFuture<String> reply) {
+    if (destroyed || !visible || page == null) {
+      reply.complete("{\"status\":\"unavailable\"}");
+      return;
+    }
+    int current = generation, w = web.getWidth(), h = web.getHeight();
+    FxPage source = page;
+    var document = source.displayed;
+    if (document == null || !frameReady) {
+      reply.complete("{\"status\":\"loading\"}");
+      return;
+    }
+    source.inspect(document, frame, reply, json -> main.post(() -> {
+      if (reply.isDone()) return;
+      if (destroyed || !visible || !web.isShown() || generation != current || page != source
+          || source.displayed != document) {
+        reply.complete("{\"status\":\"gone\"}");
+      } else if (front == null || !frameReady || web.getWidth() != w || web.getHeight() != h
+          || front.getWidth() != w || front.getHeight() != h) {
+        reply.complete("{\"status\":\"resizing\"}");
+      } else reply.complete(json);
+    }));
   }
 
   void started(String to) {

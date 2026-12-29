@@ -1297,8 +1297,8 @@ public class Host {
    * Native memory, which HotSpot does not count towards collecting (ART does): Bitmaps, HWUI display lists and
    * renderers are freed only when a collection finds their Java objects, so a session's footprint climbed by hundreds of
    * MB and then dropped at a ~150 ms full collection wherever it fell, mid-scroll included (docs/plan.md, step 2). Here,
-   * once the screen has been still for 2 s and the footprint has grown by -Dapksim.idleGcMB (64) since the last one, a
-   * collection runs then (D2). When the Mac is short of memory, the scaled-bitmap caches go and a collection runs at
+   * once the screen has been still for 2 s and private memory has grown by -Dapksim.idleGcMB (64) since the last one, a
+   * collection runs then (D2). When the host is short of memory, the scaled-bitmap caches go and a collection runs at
    * once (C4). Checked once a second.
    */
   private static final class Memory {
@@ -1349,7 +1349,7 @@ public class Host {
         trimFloor = -1;
         if (IDLE_GPU_TRIM) trimGpuAndHwui(android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN, hw);
         long idleFp = firstIdleDone && lastFullTrimFp > 0 && now - lastFullTrimAt >= FULL_RETRIM_COOLDOWN_NANOS
-            ? Footprint.bytes() : -1;
+            ? Footprint.collectionBytes() : -1;
         boolean grew = idleFp > 0 && idleFp - lastFullTrimFp > FULL_RETRIM_GROWTH;
         boolean full = IDLE_FULL_TRIM && (!firstIdleDone || grew);
         firstIdleDone = true;
@@ -1369,10 +1369,10 @@ public class Host {
       boolean pressed = pressure > 1 && lastPressure == 1;
       lastPressure = pressure;
       if (launching) return;
-      long fp = Footprint.bytes();
-      if (fp < 0) return;
+      long fp = Footprint.collectionBytes();
+      if (fp < 0 && !pressed) return;
       if (baseline < 0) baseline = fp;
-      if (trimmed) {
+      if (trimmed && fp >= 0) {
         // An idle app still allocates a little (timers, its own polling, a cache sweep), so eden's pages fill with
         // garbage again, slowly.
         if (trimFloor < 0) {
@@ -1408,14 +1408,16 @@ public class Host {
             ? android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE
             : android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN, hw);
       }
+      boolean log = !Boolean.getBoolean("apksim.quiet");
+      long before = log ? Footprint.bytes() : -1;
       long t0 = System.nanoTime();
       // A full collection whose end gives the heap's unused pages back to the system.
       HeapTrim.trim(true);
       if (!trimmed) HeapTrim.busy();  // in use (memory pressure mid-scroll): later collections leave the heap alone
-      long after = Footprint.bytes();
-      if (!Boolean.getBoolean("apksim.quiet")) {
+      long after = Footprint.collectionBytes();
+      if (log) {
         System.err.printf("[apksim] %s: collected in %d ms, footprint %d -> %d MB%n", pressed ? "memory pressure" : "idle",
-            (System.nanoTime() - t0) / 1_000_000, fp >> 20, after >> 20);
+            (System.nanoTime() - t0) / 1_000_000, before >> 20, Footprint.bytes() >> 20);
       }
       // Native memory goes when the Cleaners run, just after: measured again from the next check.
       baseline = -1;

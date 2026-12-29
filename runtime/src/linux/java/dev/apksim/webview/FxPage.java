@@ -15,6 +15,7 @@ import javafx.application.Platform;
 import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyEvent;
 import javafx.scene.web.AndroidImages;
+import javafx.scene.web.AndroidInspection;
 import javafx.scene.web.AndroidLoadError;
 import javafx.scene.web.AndroidNavigation;
 import javafx.scene.web.AndroidSurface;
@@ -40,6 +41,9 @@ final class FxPage implements Runnable {
   private WebView view;
   private WebEngine engine;
   private AndroidSurface surface;
+  // Only the identity travels to Android. DOM access stays on the FX thread.
+  volatile AndroidInspection displayed;
+  private final ArrayDeque<Runnable> afterPaint = new ArrayDeque<>();
   private int width, height, generation;
   private boolean visible, closed, inline, committed, bridgeInstalled, reported;
   private long started;
@@ -132,6 +136,7 @@ final class FxPage implements Runnable {
         String to = base;
         switch (state) {
           case RUNNING -> {
+            retireDocument();
             started = System.nanoTime();
             committed = bridgeInstalled = reported = false;
             post(app -> app.started(to));
@@ -233,6 +238,7 @@ final class FxPage implements Runnable {
   private void commit(String to) {
     if (!committed) {
       committed = true;
+      displayed = new AndroidInspection();
       surface.discard();
       post(app -> app.committed(to));
       report("document committed");
@@ -293,6 +299,7 @@ final class FxPage implements Runnable {
       if (show) surface.show();
       else {
         surface.hide();
+        finishReads();
         WebImages.clear();
       }
     });
@@ -307,7 +314,47 @@ final class FxPage implements Runnable {
       reported = true;
     }
     app.frame(generation, width, height, pixels, consumed);
+    finishReads();
     inspectLayout();
+  }
+
+  void inspect(AndroidInspection document, boolean frame, CompletableFuture<String> reply,
+               Consumer<String> send) {
+    enqueue(() -> {
+      if (reply.isDone()) return;
+      Runnable read = () -> {
+        if (reply.isDone()) return;
+        if (closed || !visible || document != displayed) {
+          reply.complete("{\"status\":\"gone\"}");
+          return;
+        }
+        try {
+          send.accept(new JSONObject(document.read(engine)).toString());
+        } catch (RuntimeException | LinkageError failure) {
+          reply.completeExceptionally(failure);
+        }
+      };
+      if (!frame || closed || !visible || document != displayed) {
+        read.run();
+        return;
+      }
+      try {
+        if (afterPaint.isEmpty()) surface.requestPaint();
+        afterPaint.add(read);
+        reply.whenComplete((v, ex) -> { if (ex != null) enqueue(() -> afterPaint.remove(read)); });
+      } catch (RuntimeException | LinkageError failure) {
+        reply.completeExceptionally(failure);
+      }
+    });
+  }
+
+  private void finishReads() {
+    while (!afterPaint.isEmpty()) afterPaint.remove().run();
+  }
+
+  private void retireDocument() {
+    displayed = null;
+    finishReads();
   }
 
   /** Only dimensions and the type of the focused field cross over, never field values or page text. */
@@ -371,6 +418,7 @@ final class FxPage implements Runnable {
   private void release() {
     if (closed) return;
     closed = true;
+    retireDocument();
     if (engine != null) {
       surface.hide();
       if (visible) WebImages.clear();

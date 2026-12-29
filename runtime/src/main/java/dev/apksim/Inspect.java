@@ -218,11 +218,11 @@ final class Inspect {
       if (reply.isDone()) return;
       try {
         View view = InspectTree.findView(AccessibleWindows.reported(Host.rootViews()), id);
-        if (!(view instanceof android.webkit.WebView) || !view.isShown()) {
+        if (!(view instanceof android.webkit.WebView web) || !view.isShown()) {
           reply.complete("{\"status\":\"gone\"}");
           return;
         }
-        dev.apksim.webview.Mac.inspect(view, frame, reply);
+        dev.apksim.webview.PageInspection.read(web, frame, reply);
       } catch (RuntimeException | LinkageError e) {
         reply.completeExceptionally(e);
       }

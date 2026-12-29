@@ -82,7 +82,7 @@ final class FrameStream {
   /** The bars changed (shown, hidden, their color, the clock): the current screen goes out again, even if still. */
   static void setBars(StreamBars.Overlay o) {
     synchronized (LOCK) {
-      if (SUBSCRIBERS.isEmpty()) return;  // the last one went while they were drawn
+      if (!drawsBars()) return;  // the last one that asked for bars went while they were drawn
       bars = o;
       barsChanged = true;
       wake = true;
@@ -415,7 +415,7 @@ final class FrameStream {
         recomputeBitrate();
         if (s.still && !wantsStill()) Stills.release();
         SimWindow.closeHides(!SUBSCRIBERS.isEmpty());
-        wake = true;  // the encoder lets go of an H.264 encoder no one needs any more, or ends
+        wake = true;  // release unused encoder state even on a screen that never redraws
         LOCK.notifyAll();
       }
     }
@@ -462,7 +462,7 @@ final class FrameStream {
   private static void encodeLoop() {
     boolean trackMotion = Boolean.getBoolean("apksim.idlePacing") && SimWindow.isHeadless();
     Bitmap bitmap = null;
-    ByteArrayOutputStream jpeg = new ByteArrayOutputStream(1 << 20);
+    ByteArrayOutputStream jpeg = null;
     VideoEncoder video = null;
     String videoCodec = null;
     int videoKbps = 0;
@@ -509,6 +509,17 @@ final class FrameStream {
             if (bitmap != null) bitmap.recycle();
             encoder = null;
             return;
+          }
+          if (wake) {
+            if (bitmap != null && !hasCodec(false)) {
+              bitmap.recycle();
+              bitmap = null;
+              jpeg = null;
+            }
+            if (!drawsBars()) {
+              bars = null;
+              underTop = underBottom = null;
+            }
           }
           // A frame presented again with the same pixels counts as none (unless someone still needs a frame): it
           // must not hold off a refinement or retry that is due.
@@ -621,6 +632,8 @@ final class FrameStream {
         if (scaled == null || scaled.length != ew * eh * 4) scaled = new byte[ew * eh * 4];
         scaleBgra(raw, w, h, scaled, ew, eh, ek);
         pix = scaled;
+      } else {
+        scaled = null;
       }
       refines = refine ? refines + 1 : 0;
       if (!refine) skippedRefines = 0;
@@ -633,7 +646,8 @@ final class FrameStream {
           bitmap = Bitmap.createBitmap(ew, eh, Bitmap.Config.ARGB_8888);
         }
         bitmap.copyPixelsFromBuffer(ByteBuffer.wrap(pix, 0, ew * eh * 4));
-        jpeg.reset();
+        if (jpeg == null) jpeg = new ByteArrayOutputStream(1 << 20);
+        else jpeg.reset();
         bitmap.compress(Bitmap.CompressFormat.JPEG, q, jpeg);
         int encodeMicros = (int) ((System.nanoTime() - t0) / 1000);
         Frame f = new Frame(jpeg.toByteArray(), sized(ew, w, ek > 1), sized(eh, h, ek > 1), micros,
@@ -764,33 +778,39 @@ final class FrameStream {
    * last H.264 refinement of it is encoded) the same pixels go once more, losslessly, as an image (flag 2 at offset 20,
    * then the image file). H.264 here is 4:2:0 (and on Linux OpenH264's Constrained Baseline at a few Mbps): colored
    * 1 px text and lines come out soft and tinted; the still is exactly the screen. One thread, one job at a time, the
-   * newest replacing one not started: the encoder thread only copies the pixels. The thread ends once no subscriber
+   * newest replacing one not started: the encoder thread replays or copies the pixels. The thread ends once no subscriber
    * wants stills and nothing is pending (its buffers with it), and post starts another.
    */
   static final class Stills {
     private static final Object JOBS = new Object();
 
     /** One screen to send: w x h BGRA (the video's even size), the header's width and height, its time and seq. */
-    private record Job(byte[] pix, int w, int h, int headerW, int headerH, long micros, long seq) {}
+    private record Job(byte[] pix, int w, int h, int headerW, int headerH, long micros, long seq) {
+      boolean matches(byte[] src, int width, int height) {
+        if (w != (width & ~1) || h != (height & ~1)) return false;
+        if (w == width) return Arrays.equals(pix, 0, pix.length, src, 0, pix.length);
+        // The extra column of an odd-width source does not appear in either the video or the PNG.
+        for (int y = 0; y < h; y++) {
+          int i = y * w * 4, j = y * width * 4;
+          if (!Arrays.equals(pix, i, i + w * 4, src, j, j + w * 4)) return false;
+        }
+        return true;
+      }
+    }
 
-    private static Job pending;  // guarded by JOBS: the newest screen to send, null when none
-    private static byte[] spare;  // guarded by JOBS: the buffer to copy into next (one is pending, one encoding)
+    // JOBS guards pending and the most recently encoded job. The worker exclusively owns a job between
+    // next() and publication. Only a pending or completed job may lend its pixels to the next copy.
+    private static Job pending;
+    private static Job last;
+    private static Frame encoded;
     private static Thread thread;  // guarded by JOBS
-    /**
-     * Guarded by JOBS: the last still's pixels (and size) and its encoding, which a screen settling again unchanged (a
-     * keyframe asked of a still screen, a viewer joining) reuses rather than encoding again.
-     */
-    private static byte[] lastPixels;
-    private static int lastW, lastH;
-    private static byte[] lastImage;
-    private static int lastEncodeMicros;
     private static boolean failedOnce;  // the still thread only: a failure is logged once
 
     /** The last subscriber that asked for stills went: their buffers go too, and the thread ends. */
     static void release() {
       synchronized (JOBS) {
-        pending = null;
-        spare = lastPixels = lastImage = null;
+        pending = last = null;
+        encoded = null;
         JOBS.notifyAll();
       }
     }
@@ -798,28 +818,37 @@ final class FrameStream {
     private Stills() {}
 
     /**
-     * From the encoder thread: pix (stride w * 4 BGRA) is copied, cropped to the even size the H.264 encoder encodes
-     * (the still's size is the video frame's: a page resizing its canvas between them would clear it), so the caller
-     * may reuse it at once. headerW and headerH are the video frame's header's.
+     * From the encoder thread. Repeated pixels need only a new header. For a changed screen, reuse the old
+     * job's buffer and copy once, cropping the odd edges as the video encoder does.
      */
     static void post(byte[] pix, int w, int h, int headerW, int headerH, long micros, long seq) {
-      int cw = w & ~1, ch = h & ~1;
+      Frame replay;
       synchronized (JOBS) {
-        byte[] b = spare != null && spare.length == cw * ch * 4 ? spare : new byte[cw * ch * 4];
-        spare = pending != null ? pending.pix : null;
-        if (cw == w) {
-          System.arraycopy(pix, 0, b, 0, b.length);
-        } else {
-          for (int y = 0; y < ch; y++) System.arraycopy(pix, y * w * 4, b, y * cw * 4, cw * 4);
+        if (!wantsStill()) return;
+        if (last == null || !last.matches(pix, w, h)) {
+          int cw = w & ~1, ch = h & ~1;
+          Job free = pending != null ? pending : last;
+          last = null;
+          encoded = null;
+          int len = cw * ch * 4;
+          byte[] b = free != null && free.pix.length == len ? free.pix : new byte[len];
+          if (cw == w) {
+            System.arraycopy(pix, 0, b, 0, b.length);
+          } else {
+            for (int y = 0; y < ch; y++) System.arraycopy(pix, y * w * 4, b, y * cw * 4, cw * 4);
+          }
+          pending = new Job(b, cw, ch, headerW, headerH, micros, seq);
+          if (thread == null) {
+            thread = new Thread(Stills::loop, "apksim-frame-still");
+            thread.setDaemon(true);
+            thread.start();
+          }
+          JOBS.notifyAll();
+          return;
         }
-        pending = new Job(b, cw, ch, headerW, headerH, micros, seq);
-        if (thread == null) {
-          thread = new Thread(Stills::loop, "apksim-frame-still");
-          thread.setDaemon(true);
-          thread.start();
-        }
-        JOBS.notifyAll();
+        replay = new Frame(encoded.data, headerW, headerH, micros, encoded.encodeMicros, false);
       }
+      offer(replay, seq);
     }
 
     /**
@@ -896,61 +925,43 @@ final class FrameStream {
           System.err.println("[apksim] still frame failed (" + j.w + "x" + j.h + "): " + e);
         }
       }
-      synchronized (JOBS) {
-        if (spare == null && wantsStill()) spare = j.pix;  // the next copy goes into it
-      }
       return true;
     }
 
-    /** Encodes one job (or reuses the last encoding of the same pixels) and offers it, if it is still the newest. */
+    /** Encodes on the worker thread and offers the still if the screen has not moved on. */
     private static void send(Job j) {
       if (j.seq != videoSeq || !wantsStill()) return;
-      byte[] seen, seenImage;
-      int seenMicros;
-      synchronized (JOBS) {
-        seen = lastW == j.w && lastH == j.h ? lastPixels : null;
-        seenImage = lastImage;
-        seenMicros = lastEncodeMicros;
+      long t0 = System.nanoTime();
+      // A bitmap for each still (they are seconds apart): its native pixels go at once, not when HotSpot collects.
+      Bitmap bitmap = Bitmap.createBitmap(j.w, j.h, Bitmap.Config.ARGB_8888);
+      // A buffer for each still too, rather than 1 MB kept between them.
+      ByteArrayOutputStream out = new ByteArrayOutputStream(j.w * j.h / 2 + 1024);
+      try {
+        bitmap.copyPixelsFromBuffer(ByteBuffer.wrap(j.pix, 0, j.w * j.h * 4));
+        // Opaque, as the video is (H.264 has no alpha): an RGB PNG, ~8% smaller than RGBA, and drawn over the canvas
+        // rather than blended with the frame before it.
+        bitmap.setHasAlpha(false);
+        out.write(2);  // the flag byte: a still frame
+        // PNG: lossless, and smaller than Skia's lossless WebP on every screen measured (docs/serve.md "Still
+        // frames": 91-128 KB against 145-163 KB for the test app's, encoded in about the same 25-45 ms); lossy WebP
+        // is 4:2:0 like the video, which is what a still is for not to be.
+        bitmap.compress(Bitmap.CompressFormat.PNG, 100, out);
+      } finally {
+        bitmap.recycle();
       }
-      byte[] image;
-      int encodeMicros;
-      if (seen != null && seenImage != null && Arrays.equals(seen, j.pix)) {
-        image = seenImage;
-        encodeMicros = seenMicros;
-      } else {
-        long t0 = System.nanoTime();
-        // A bitmap for each still (they are seconds apart): its native pixels go at once, not when HotSpot collects.
-        Bitmap bitmap = Bitmap.createBitmap(j.w, j.h, Bitmap.Config.ARGB_8888);
-        // A buffer for each still too, rather than 1 MB kept between them.
-        ByteArrayOutputStream out = new ByteArrayOutputStream(j.w * j.h / 2 + 1024);
-        try {
-          bitmap.copyPixelsFromBuffer(ByteBuffer.wrap(j.pix, 0, j.w * j.h * 4));
-          // Opaque, as the video is (H.264 has no alpha): an RGB PNG, ~8% smaller than RGBA, and drawn over the canvas
-          // rather than blended with the frame before it.
-          bitmap.setHasAlpha(false);
-          out.write(2);  // the flag byte: a still frame
-          // PNG: lossless, and smaller than Skia's lossless WebP on every screen measured (docs/serve.md "Still
-          // frames": 91-128 KB against 145-163 KB for the test app's, encoded in about the same 25-45 ms); lossy WebP
-          // is 4:2:0 like the video, which is what a still is for not to be.
-          bitmap.compress(Bitmap.CompressFormat.PNG, 100, out);
-        } finally {
-          bitmap.recycle();
-        }
-        image = out.toByteArray();
-        encodeMicros = (int) ((System.nanoTime() - t0) / 1000);
-        synchronized (JOBS) {
-          if (!wantsStill()) return;  // released meanwhile: nothing kept
-          byte[] keep = lastPixels != null && lastPixels.length == j.pix.length ? lastPixels : new byte[j.pix.length];
-          System.arraycopy(j.pix, 0, keep, 0, j.pix.length);
-          lastPixels = keep;
-          lastW = j.w;
-          lastH = j.h;
-          lastImage = image;
-          lastEncodeMicros = encodeMicros;
-        }
-      }
+      byte[] image = out.toByteArray();
+      int encodeMicros = (int) ((System.nanoTime() - t0) / 1000);
       Frame f = new Frame(image, j.headerW, j.headerH, j.micros, encodeMicros, false);
-      for (Subscriber s : SUBSCRIBERS) if (s.still) s.offerStill(f, j.seq);
+      synchronized (JOBS) {
+        if (j.seq != videoSeq || !wantsStill()) return;
+        last = j;
+        encoded = f;
+      }
+      offer(f, j.seq);
+    }
+
+    private static void offer(Frame f, long seq) {
+      for (Subscriber s : SUBSCRIBERS) if (s.still) s.offerStill(f, seq);
     }
   }
 

@@ -28,6 +28,7 @@ import android.webkit.WebViewProvider;
 import dev.apksim.KnownGaps;
 import dev.apksim.webview.WebResource.Failure;
 import dev.apksim.webview.WebResource.Request;
+import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
@@ -41,6 +42,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
 import org.json.JSONObject;
@@ -66,7 +68,7 @@ import org.robolectric.util.ReflectionHelpers;
  * <p>The public methods are those of WebViewProvider, its ViewDelegate and its ScrollDelegate that do something;
  * {@link #call} answers the others.
  */
-final class SimWebView {
+final class SimWebView implements PageInspection {
   private static final WebViewClient NO_CLIENT = new WebViewClient();
 
   private final WebView webView;
@@ -178,10 +180,10 @@ final class SimWebView {
   private static final Set<String> SAID = ConcurrentHashMap.newKeySet();
 
   static WebViewProvider provider(WebView webView, WebView.PrivateAccess view) {
-    Object v;
+    PageInspection v;
     if (dev.apksim.HostOs.LINUX_WEBKIT) {
       try {
-        v = Class.forName("dev.apksim.webview.LinuxWebView")
+        v = Class.forName("dev.apksim.webview.LinuxWebView").asSubclass(PageInspection.class)
             .getDeclaredConstructor(WebView.class, WebView.PrivateAccess.class).newInstance(webView, view);
       } catch (ReflectiveOperationException e) {
         throw new IllegalStateException("Linux WebView requires a runtime built with APKSIM_OPENJFX", e);
@@ -189,7 +191,17 @@ final class SimWebView {
     } else v = new SimWebView(webView, view);
     return (WebViewProvider) Proxy.newProxyInstance(SimWebView.class.getClassLoader(),
         new Class<?>[] {WebViewProvider.class, WebViewProvider.ViewDelegate.class, WebViewProvider.ScrollDelegate.class},
-        (self, method, args) -> call(v, view, self, method, args == null ? new Object[0] : args));
+        new Provider(webView, view, v));
+  }
+
+  record Provider(WebView web, WebView.PrivateAccess access, PageInspection backend) implements InvocationHandler {
+    @Override public Object invoke(Object self, Method method, Object[] args) throws Throwable {
+      return call(backend, access, self, method, args == null ? new Object[0] : args);
+    }
+  }
+
+  @Override public void inspect(boolean frame, CompletableFuture<String> reply) {
+    Mac.inspect(webView, frame, reply);
   }
 
   /** This class's method of that name, else the View's own behaviour (PrivateAccess.super_NAME), else an empty answer. */

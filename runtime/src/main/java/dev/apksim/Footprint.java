@@ -21,17 +21,37 @@ public final class Footprint {
     }
   }
 
-  private static final String[] STATUS = {"VmRSS:"};
+  private static final String[] RSS = {"VmRSS:"};
+  private static final String[] PRIVATE = {"RssAnon:", "VmSwap:"};
 
   static long residentBytes() {
-    if (HostOs.MAC) return HeapTrim.residentBytes();
-    long[] kb = {-1};
+    return HostOs.MAC ? HeapTrim.residentBytes() : statusBytes(RSS);
+  }
+
+  /**
+   * Growth that an idle collection can address. Clean pages faulted in from an APK, DEX or a shared
+   * framework count towards Linux RSS but are reclaimable by the kernel. Count private anonymous pages
+   * including swap, so reading them back does not look like another allocation. The Mac's physical
+   * footprint already excludes clean mappings and counts compressed private pages.
+   */
+  static long collectionBytes() {
+    return HostOs.MAC ? bytes() : statusBytes(PRIVATE);
+  }
+
+  private static long statusBytes(String[] fields) {
+    long[] kb = new long[fields.length];
+    java.util.Arrays.fill(kb, -1);
     try {
-      DevicePaths.readProcLines(Path.of("/proc/self/status"), STATUS, kb);
+      DevicePaths.readProcLines(Path.of("/proc/self/status"), fields, kb);
     } catch (java.io.IOException e) {
       return -1;
     }
-    return kb[0] < 0 ? -1 : kb[0] * 1024;
+    long sum = 0;
+    for (long value : kb) {
+      if (value < 0) return -1;
+      sum += value;
+    }
+    return sum * 1024;
   }
 
   /** One sample for Android's memory APIs, in KiB. Keep the more expensive rollup off the frame and GC paths. */
