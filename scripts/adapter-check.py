@@ -77,6 +77,58 @@ def frames(cmd, folder, stage, window, check):
         check(stage + "." + layer, matches(colors), f"expected {expected*2}, got {colors}")
 
 
+READERS = ("frame", "nested", "inline")
+SCROLL = ("ready", "expanded", "edges", "horizontal", "pick", "pickedEdge", "vertical", "position")
+
+
+def reading(cmd, folder, check):
+    for mode in READERS:
+        if mode != READERS[0]:
+            cmd("tap 120 40")
+
+        def state():
+            match = re.search(r"reading " + mode + r" (\d+(?:/\d+){7})", cmd("nodes"))
+            return list(map(int, match[1].split("/"))) if match else []
+
+        def expect(stage, predicate):
+            ready = lambda s: bool(s) and predicate(s)
+            values = wait_for(state, ready, 4)
+            check(mode + "." + stage, ready(values), f"reading state {values}")
+            return ready(values)
+
+        def pixels(stage, probes):
+            path = folder / f"{mode}-{stage}.png"
+            def read():
+                cmd(f"shot {path}")
+                _, _, pixel = read_png(path)
+                return [pixel(x, y)[:3] for x, y, _ in probes]
+            refs = [rgb for _, _, rgb in probes]
+            def matches(colors):
+                return all(abs(a-b) <= 12 for rgb, ref in zip(colors, refs) for a, b in zip(rgb, ref))
+            colors = wait_for(read, matches, 2)
+            check(mode + "." + stage, matches(colors), f"expected {refs}, got {colors}")
+
+        if not expect("ready", lambda s: s == [0]*8):
+            continue
+        cmd("tap 180 120")
+        if not expect("expanded", lambda s: s[0] == 1):
+            continue
+        blue, purple = (32, 112, 192), (128, 64, 176)
+        pixels("edges", [(x, y, blue) for x in (44, 420) for y in (236, 316, 396)]
+               + [(476, y, purple) for y in (456, 600, 690)])
+        cmd("swipe 430 280 50 280 450")
+        cmd("settle 5000")
+        if expect("horizontal", lambda s: s[1:6] == [0]*5 and s[6] > 250 and s[7] == 0):
+            cmd("tap 400 316")
+            if expect("pick", lambda s: s[4] == 2):
+                pixels("pickedEdge", [(400, 236, blue), (400, 316, (255, 206, 32)), (400, 396, blue)])
+        cmd("swipe 260 665 260 195 450")
+        cmd("settle 5000")
+        expect("vertical", lambda s: s[1] > 200 and s[2:4] == [0, 0])
+        pixels("position", [(460, 40, (24, 72, 120)), (460, 760, (24, 72, 120)),
+                            (420, 280, purple)])
+
+
 def damage(cmd, folder, check):
     log = folder / "engine.log"
     def trims():
@@ -375,7 +427,7 @@ def pacing(cmd, folder, check):
     check("resume", ratio["resume"] > max(2 * ratio["input"], ratio["guestStart"] / 2), summary)
 
 
-def launch(args, folder, apk, guest, page, window, check, private=False, archive=None, http=None):
+def launch(args, folder, apk, guest, page, window, check, private=False, archive=None, http=None, scroll=False):
     env = {k: v for k, v in os.environ.items() if not k.startswith("APKSIM_") or
            k in ("APKSIM_JAVA", "APKSIM_OPENJFX", "APKSIM_GLES_DIR")}
     state = folder / "state"
@@ -404,7 +456,8 @@ def launch(args, folder, apk, guest, page, window, check, private=False, archive
         argv += ["--activity", "dev.apksim.adapterfixture/.ProfileActivity",
                  "--jvm", "-Dadapter.pacing=true", "--jvm", "-Dapksim.idlePacing=true"]
     if page:
-        argv += ["--activity", "dev.apksim.adapterfixture/.PageActivity"]
+        activity = "ScrollActivity" if scroll else "PageActivity"
+        argv += ["--activity", "dev.apksim.adapterfixture/." + activity]
     if window and page:
         argv += ["--jvm", "-Dadapter.damage=true", "--jvm", "-Dapksim.heapTrim.log=true"]
     if http:
@@ -443,6 +496,8 @@ def launch(args, folder, apk, guest, page, window, check, private=False, archive
                 try:
                     if apk.name == "profile.apk":
                         pacing(cmd, folder, check)
+                    elif scroll:
+                        reading(cmd, folder, check)
                     elif http:
                         http_callbacks(cmd, log, http[1], check)
                     elif private:
@@ -530,7 +585,9 @@ def main():
         scenarios += ["bridge.arm", "bridge.dual", "bridge.web", "bridge.web.window", "bridge.web.http"]
     else:
         scenarios += ["native.arm"]
-    scenarios += ["web.headless", "web.window", "web.http"]
+    scenarios += ["web.headless", "web.window", "web.http", "web.scroll"]
+    if X64:
+        scenarios.append("bridge.web.scroll")
     scenarios.append("native.pacing")
     if args.only and not set(args.only) <= set(scenarios):
         parser.error("available here: " + " ".join(scenarios))
@@ -591,6 +648,8 @@ def main():
                 missing.append(root_scripts[0].name)
         if name.endswith(".http"):
             ids = [*HTTP_ERRORS, "replace", "cancel", "refused"]
+        if name.endswith(".scroll"):
+            ids = [mode + "." + stage for mode in READERS for stage in SCROLL]
         if name == "native.pacing":
             ids = ["tap", "host", "idle", "input", "resume"]
         cases = dict.fromkeys([*ids, "exit", *(ARCHIVED if archive else ())], "NOT_RUN")
@@ -616,7 +675,7 @@ def main():
             try:
                 with loopback() if name.endswith(".http") else nullcontext() as http:
                     launch(args, folder, apk, guest, page, window, check, private=name == "linux.private",
-                           archive=archive, http=http)
+                           archive=archive, http=http, scroll=name.endswith(".scroll"))
                 log = (folder / "engine.log").read_text(errors="replace")
                 if window and LINUX:
                     backend = re.search(r"desktop: SDL (\S+) renderer=(\S+)", log)

@@ -20,6 +20,8 @@ Keep the report and relevant failure logs before recycling the directory. Never 
 | bridge.arm | Linux x86_64 | arm | ARM64 via translation |
 | bridge.dual | Linux x86_64 | dual | Explicit translation selects ARM64 despite x86_64 being present |
 | web.headless | all supported | dual | Native, Android capture |
+| web.scroll | all supported | dual | Offline expandable article and nested gestures |
+| bridge.web.scroll | Linux x86_64 | arm | Same article on a translated launch |
 | web.http | all supported | dual | Headless WebView callbacks on loopback |
 | bridge.web.http | Linux x86_64 | arm | Same callbacks on a translated launch |
 | bridge.web | Linux x86_64 | arm | Translated launch, host WebKit, Android capture |
@@ -130,6 +132,24 @@ with the `adapter-framework` prefix.
   480 × 800 RGBA frame and more than zero bytes. Compare consecutive stats in
   commands.log. Inspect small.ppm and large.ppm for both centers, four corners
   inside each square, and the unchanged green and blue backgrounds.
+
+### Offline reader
+
+Run `python3 -B scripts/adapter-check.py --only web.scroll` or launch dual.apk with
+`--activity dev.apksim.adapterfixture/.ScrollActivity` at 480×800 px, 160 dpi,
+both system bars off. Tap the fixed Android header to cycle through a scrolling
+iframe document, an overflow container inside an iframe and a top-level overflow
+container. Only two Android text labels are needed. The outer page deliberately
+has spare height. The fixture uses default WebKit scrollbars and no gesture handlers.
+
+Tap 展开说明. Check the right edge of the article and the bottom of each of the
+three horizontal rows. Swipe left in row two, tap its newly visible option near
+the lower edge and confirm only that row turns yellow. Swipe up in the article.
+The fixed footer reports mode and slash-separated values for expanded, reader Y,
+outer Y, other Y (frame document or container), selected row and each row's X.
+Only reader Y should move vertically. Compare commands.log with the edges,
+pickedEdge and position PNGs. Edge colors expose desktop scrollbar tracks
+even when DOM state and clicks look correct.
 
 Exit 0 means all selected scenarios passed. Exit 2 includes missing prerequisites (BLOCKED) or bad arguments.
 Exit 1 includes a behavioral mismatch (FAIL) or a launch, transport or observation error (ERROR).
