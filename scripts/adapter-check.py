@@ -11,6 +11,7 @@ import platform
 import re
 import secrets
 import shutil
+import signal
 import socket
 import struct
 import subprocess
@@ -352,6 +353,49 @@ def exercise(cmd, folder, page, window, arm, check):
     frames(cmd, folder, "restored", window, check)
     if window:
         damage(cmd, folder, check)
+
+
+def watchdog(cmd, app, folder, mode, check):
+    log = folder / "engine.log"
+
+    def logged(text):
+        return text in log.read_text(errors="replace")
+
+    if "Watchdog ready" not in wait_for(lambda: cmd("nodes"), lambda n: "Watchdog ready" in n, 15):
+        raise RuntimeError("watchdog fixture did not start")
+    cmd("settle 5000")
+    check_pixels(cmd, folder / "ready.png", [(240, 400, (24, 72, 120))], check, "ready")
+    if mode == "pause":
+        # Never signal an external PID, launcher wrapper or process group.
+        if not re.search(rf"\bpid={app.pid}\b", cmd("stats")):
+            check("paused", None, "test JVM is not the direct child")
+            return
+    cmd("tap 240 400")
+    if not wait_for(lambda: logged("adapter-watchdog start " + mode), bool, 4):
+        raise RuntimeError("missing main-thread work marker")
+    if mode == "block":
+        code = app.wait(timeout=8)
+        check("anr", code == 11 and logged("[apksim] exit 11:") and logged("WatchdogActivity.work")
+              and not logged("adapter-watchdog finished"), f"expected exit 11 in work(), got {code}")
+        return
+
+    def stopped():
+        return subprocess.check_output(["ps", "-p", str(app.pid), "-o", "stat="], text=True).strip().startswith("T")
+
+    try:
+        app.send_signal(signal.SIGSTOP)
+        if not wait_for(stopped, bool, 1) or logged("adapter-watchdog finished"):
+            raise RuntimeError("did not stop the JVM during the measured turn")
+        time.sleep(3)
+    finally:
+        app.send_signal(signal.SIGCONT)
+    check("paused", True, "")
+    finished = wait_for(lambda: logged("adapter-watchdog finished") or app.poll() is not None, bool, 6)
+    if not finished or app.poll() is not None:
+        check("resumed", False, f"main turn did not finish after SIGCONT, exit={app.poll()}")
+        return
+    check("resumed", "Watchdog resumed" in cmd("nodes"), "missing resumed text")
+    check_pixels(cmd, folder / "resumed.png", [(240, 400, (32, 176, 96))], check, "paint")
 
 
 WINDOW_WHEEL = ("windows", "outside", "inside", "outsideBack", "insideBack")
@@ -954,7 +998,7 @@ def dex_cache(args, folder, apk, check):
 
 
 def launch(args, folder, apk, guest, page, window, check, private=False, archive=None, http=None, scroll=False,
-           dex_home=None, queue=False, web_probe=None, floating=False):
+           dex_home=None, queue=False, web_probe=None, floating=False, watch=None):
     env = {k: v for k, v in os.environ.items() if not k.startswith("APKSIM_") or
            k in ("APKSIM_JAVA", "APKSIM_OPENJFX", "APKSIM_GLES_DIR")}
     state = dex_home or folder / "state"
@@ -978,7 +1022,10 @@ def launch(args, folder, apk, guest, page, window, check, private=False, archive
     argv += ["--window", "background"] if window else ["--headless"]
     if dex_home:
         argv += ["--record-profile", str(folder / "profile.txt")]
-    if private:
+    if watch:
+        argv += ["--activity", "dev.apksim.adapterfixture/.WatchdogActivity", "--anr-timeout", "2",
+                 "--jvm", "-Dadapter.block=" + str(watch == "block").lower()]
+    elif private:
         argv.insert(0, str(args.engine.parent / "scripts/linux-bridge-root.sh"))
         argv += ["--activity", "dev.apksim.adapterfixture/.PrivateRootActivity"]
     elif queue:
@@ -1031,7 +1078,9 @@ def launch(args, folder, apk, guest, page, window, check, private=False, archive
                     return reply
 
                 try:
-                    if stream:
+                    if watch:
+                        watchdog(cmd, app, folder, watch, check)
+                    elif stream:
                         stream_reader(cmd, folder, int(port[1]), token, check)
                     elif dex_home:
                         dex_mapping(cmd, state, folder, check)
@@ -1061,7 +1110,7 @@ def launch(args, folder, apk, guest, page, window, check, private=False, archive
                             cmd("quit")
                         except (OSError, RuntimeError):
                             pass
-            check("exit", app.wait(timeout=8) == 0, f"exit={app.returncode}")
+            check("exit", app.wait(timeout=8) == (11 if watch == "block" else 0), f"exit={app.returncode}")
             if archive:
                 loaded = (state / "classes.log").read_text(errors="replace")
                 for cls in ARCHIVED:
@@ -1128,6 +1177,7 @@ def main():
             (platform.system(), platform.machine()) == ("Darwin", "arm64")):
         parser.error("unsupported host")
     scenarios = ["native.dual", "framework", "framework.queues", "framework.wheel", "dex.cache", "stream.still"]
+    scenarios += ["watchdog.pause", "watchdog.block"]
     if LINUX:
         scenarios.append("linux.private")
     if X64:
@@ -1174,7 +1224,8 @@ def main():
         if name in ("dex.cache", "stream.still"):
             apk = Path(__file__).resolve().parents[1] / "testapks/reader-fixture/reader-fixture.apk"
             report["sha256"][apk.name] = digest(apk)
-        if name in ("framework", "framework.queues", "framework.wheel", "linux.private"):
+        watch = name.split(".")[1] if name.startswith("watchdog.") else None
+        if watch or name in ("framework", "framework.queues", "framework.wheel", "linux.private"):
             apk = args.apks / "framework.apk"
         if name == "native.pacing":
             apk = args.apks / "perf/profile.apk"
@@ -1198,6 +1249,10 @@ def main():
             ids = QUEUES
         if name == "framework.wheel":
             ids = WINDOW_WHEEL
+        if watch:
+            ids = ["ready", "anr"] if watch == "block" else ["ready", "paused", "resumed", "paint"]
+            if watch == "pause" and not shutil.which("ps"):
+                missing.append("ps")
         if name == "stream.still":
             ids = STREAM
         if name == "linux.private":
@@ -1239,7 +1294,7 @@ def main():
             row["archive"] = archive.name
 
         def check(case, passed, reason):
-            if passed is None and (name in ("framework", "framework.queues", "native.pacing", "stream.still") or case == "idleTrim"):
+            if passed is None:
                 cases[case] = "BLOCKED: " + reason
             else:
                 cases[case] = "PASS" if passed else "FAIL: " + reason
@@ -1255,7 +1310,8 @@ def main():
                     with loopback(cross, document) if cross or web_probe or name.endswith(".http") else nullcontext() as http:
                         launch(args, folder, apk, guest, page, window, check, private=name == "linux.private",
                                archive=archive, http=http, scroll=cross or name.endswith(".scroll"),
-                               queue=name == "framework.queues", web_probe=web_probe, floating=name == "framework.wheel")
+                               queue=name == "framework.queues", web_probe=web_probe, floating=name == "framework.wheel",
+                               watch=watch)
                 if window and LINUX:
                     log = (folder / "engine.log").read_text(errors="replace")
                     backend = re.search(r"desktop: SDL (\S+) renderer=(\S+)", log)
