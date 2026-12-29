@@ -133,7 +133,11 @@ public final class EglWindow {
    */
   public static void swapped(long handle) {
     EglWindow w = WINDOWS.get(handle);
-    if (w != null) w.present();
+    if (w == null) return;
+    // Mesa swaps a pbuffer without the implicit flush of a window. As in nativegl.c,
+    // release sampler views of textures deleted by another context on this display.
+    if (!HostOs.MAC) Gl.call("glFlush", "V");
+    w.present();
   }
 
   /** Native EGL may be destroying a pbuffer or passing the wrong display. Only our own window needs closing. */

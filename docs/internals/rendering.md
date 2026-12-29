@@ -332,6 +332,10 @@ SurfaceTexture; `EGL14`, `EGL10` and GLSurfaceView all end in `ShadowSimEGL14`).
 `swapped(HANDLE)` reads the pbuffer with `glReadPixels` on the thread that swapped and publishes a Bitmap through `VideoSurfaces`,
 so the view, `shot`, recordings and the browser stream have it. The handle and the current context are all it needs, so another
 way to swap (a library's own `eglSwapBuffers`) can end there too. Windows native code makes itself are shown by `nativegl.c` instead (native.md "Native EGL").
+- *Shared textures*: a window swap flushes its client context. Mesa's pbuffer swap returns immediately and
+  `glReadPixels` alone leaves sampler views queued for release when the upload context deletes a texture
+  sampled by the display context. Both `EglWindow.swapped` and a native window swap issue `glFlush` on
+  that display context, even for a dropped picture. The app's own pbuffers keep their normal semantics.
 - *Size*: the texture's buffer size (`setDefaultBufferSize`, `setFixedSize`), else the view's. When that changed, the first swap
   after it makes a pbuffer of the new size current, as a device's window takes it with its next buffer. The app keeps its handle:
   that is the first pbuffer's, which lives until `eglDestroySurface` so that no other surface gets its address.
