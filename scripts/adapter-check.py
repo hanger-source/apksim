@@ -82,6 +82,21 @@ READERS = ("frame", "nested", "inline")
 SCROLL = ("ready", "expanded", "edges", "horizontal", "pick", "pickedEdge", "vertical", "position")
 
 
+def check_pixels(cmd, path, probes, check, name, timeout=2):
+    refs = [rgb for _, _, rgb in probes]
+
+    def read():
+        cmd(f"shot {path}")
+        _, _, pixel = read_png(path)
+        return [pixel(x, y)[:3] for x, y, _ in probes]
+
+    def matches(colors):
+        return all(abs(a-b) <= 12 for rgb, ref in zip(colors, refs) for a, b in zip(rgb, ref))
+
+    colors = wait_for(read, matches, timeout)
+    check(name, matches(colors), f"expected {refs}, got {colors}")
+
+
 def reading(cmd, folder, check):
     for mode in READERS:
         if mode != READERS[0]:
@@ -98,16 +113,7 @@ def reading(cmd, folder, check):
             return ready(values)
 
         def pixels(stage, probes):
-            path = folder / f"{mode}-{stage}.png"
-            def read():
-                cmd(f"shot {path}")
-                _, _, pixel = read_png(path)
-                return [pixel(x, y)[:3] for x, y, _ in probes]
-            refs = [rgb for _, _, rgb in probes]
-            def matches(colors):
-                return all(abs(a-b) <= 12 for rgb, ref in zip(colors, refs) for a, b in zip(rgb, ref))
-            colors = wait_for(read, matches, 2)
-            check(mode + "." + stage, matches(colors), f"expected {refs}, got {colors}")
+            check_pixels(cmd, folder / f"{mode}-{stage}.png", probes, check, mode + "." + stage)
 
         if not expect("ready", lambda s: s == [0]*8):
             continue
@@ -380,6 +386,7 @@ def loopback(cross=False):
             if self.path == "/pending":
                 pending.set()
                 release.wait(45)
+                pending.clear()
                 return
             status = HTTP_ERRORS.get(self.path[1:], (None, None, 200))[2]
             body = b"error"
@@ -388,7 +395,9 @@ def loopback(cross=False):
             elif cross and self.path == "/article" and self.server is peer:
                 body = reader_page(None, origin)
             elif self.path == "/main":
-                body = (b'<!doctype html><iframe src="/frame"></iframe><img src="/image">'
+                body = (b'<!doctype html><style>body{background:#8040b0}'
+                        b'main{position:fixed;left:10%;right:10%;top:40%;bottom:10%;background:#e04030}</style>'
+                        b'<main></main><iframe src="/frame"></iframe><img src="/image">'
                         b'<img src="/pending"><script>fetch("/fetch",{method:"POST"})</script>')
             elif self.path == "/next":
                 # A bound, non-listening TCP socket times out on macOS. Close
@@ -401,7 +410,8 @@ def loopback(cross=False):
                     if client.connect_ex(address) != errno.ECONNREFUSED:
                         self.send_error(500, "No loopback refusal")
                         return
-                body = f'<img src="http://127.0.0.1:{address[1]}/refused">'.encode()
+                body = (f'<!doctype html><body style="background:#20b060">'
+                        f'<img src="http://127.0.0.1:{address[1]}/refused">').encode()
             self.send_response(status)
             self.send_header("Content-Type", "text/html")
             self.send_header("Content-Length", str(len(body)))
@@ -474,12 +484,19 @@ def http_callbacks(cmd, log, pending, check):
 
     if not pending.wait(12):
         raise RuntimeError("WebView did not request pending image")
+    folder = log.parent
+    probes = [(100, 500, (224, 64, 48)), (380, 680, (224, 64, 48)), (24, 620, (128, 64, 176))]
+    check_pixels(cmd, folder / "pending.png", probes, check, "firstPaint", 5)
     wait_for(events, lambda rows: len([r for r in rows if r.startswith("http ")]) >= 4)
+    if not pending.is_set():
+        raise RuntimeError("pending image handler expired before replacement")
     cmd("tap 100 50")
     nodes = wait_for(lambda: cmd("nodes"), lambda n: "Replacement finished" in n)
     check("replace", "Replacement finished" in nodes, "second document did not finish")
     wait_for(events, lambda rows: any("/refused " in r for r in rows))
     cmd("settle 5000")
+    check_pixels(cmd, folder / "replacement.png", [(x, y, (32, 176, 96)) for x, y, _ in probes],
+                 check, "replacedPaint", 5)
     rows = events()
     for name, (method, main, status) in HTTP_ERRORS.items():
         observed = [r for r in rows if f" /{name} " in r]
@@ -820,7 +837,7 @@ def main():
             if not root_scripts[0].is_file():
                 missing.append(root_scripts[0].name)
         if name.endswith(".http"):
-            ids = [*HTTP_ERRORS, "replace", "cancel", "refused"]
+            ids = [*HTTP_ERRORS, "firstPaint", "replace", "replacedPaint", "cancel", "refused"]
         if name.endswith(".scroll"):
             ids = [mode + "." + stage for mode in READERS for stage in SCROLL]
         cross = name.endswith(".cross")

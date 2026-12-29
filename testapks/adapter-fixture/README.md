@@ -54,8 +54,11 @@ Plain engines keep their original launch directory and no archive requirement.
 
 `--only web.http` starts an ephemeral loopback server. The existing PageActivity
 opens a 503 document with a 410 iframe, a 404 image, a POST fetch returning
-500 and a pending image. The driver waits for the pending request before
-tapping the replacement control. The second page references a port verified
+500 and a pending image. While the server withholds the image, **firstPaint**
+must see the red rectangle and purple background in pending.png. The driver
+checks the handler is still waiting before tapping the replacement control.
+After page completion, **replacedPaint** requires green at all three old
+sample points in replacement.png. The second page references a port verified
 to refuse connections. Require exactly one onReceivedHttpError per failed HTTP
 request, GET except for the POST, and main-frame true only for the document.
 The pending image must not generate an error. The refused image must report
