@@ -9,9 +9,19 @@ bt=${BUILD_TOOLS:-$sdk/build-tools/36.0.0}
 android=${ANDROID_JAR:-$sdk/platforms/android-36/android.jar}
 mkdir "$out"
 mkdir "$out/classes"
-javac --release 11 -encoding UTF-8 -cp "$android" -d "$out/classes" src/*.java
+src=src
+if [[ "${2:-}" == --framework ]]; then src=framework; fi
+javac --release 11 -encoding UTF-8 -cp "$android" -d "$out/classes" "$src"/*.java
 jar cf "$out/app.jar" -C "$out/classes" .
 java -cp "$bt/lib/d8.jar" com.android.tools.r8.D8 --release --min-api 26 --lib "$android" --output "$out" "$out/app.jar"
+if [[ "$src" == framework ]]; then
+    mkdir "$out/assets"
+    cp ../composeapp/app/src/main/res/raw/clip.mp4 "$out/assets/"
+    cp ../composeapp/app/src/main/assets/media/aac-lc.m4a "$out/assets/"
+    "$bt/aapt2" link -o "$out/framework.apk" -I "$android" --manifest framework/AndroidManifest.xml -A "$out/assets"
+    (cd "$out" && zip -q -X framework.apk classes.dex)
+    exit
+fi
 "$bt/aapt2" link -o "$out/base.apk" -I "$android" --manifest AndroidManifest.xml
 libs="$PWD/../composeapp/app/src/main/jniLibs"
 cd "$out"

@@ -18,6 +18,7 @@ from png_pixels import read_png
 
 LINUX = platform.system() == "Linux"
 X64 = platform.machine() == "x86_64"
+FRAMEWORK = ("egl", "storage", "cursor", "surfaces", "tracks", "recorder", "encoder")
 NATIVE = {"negative": "ok", "deps": "true/10/20/30/1/ok", "register": "200/201/200/ok",
           "relro": "ok/ok", "media": "ok"}
 
@@ -97,6 +98,49 @@ def exercise(cmd, folder, page, window, arm, check):
     frames(cmd, folder, "restored", window, check)
 
 
+def framework(cmd, folder, check):
+    nodes = wait_for(lambda: cmd("nodes"), lambda s: "DONE debug=" in s, 15)
+    if "DONE debug=" not in nodes:
+        raise RuntimeError("framework activity did not finish")
+    log = folder / "engine.log"
+    text = log.read_text(errors="replace")
+    for name in FRAMEWORK:
+        if name == "egl" and "[apksim] GLES: no OpenGL ES library" in text:
+            check(name, None, "GLES library")
+            continue
+        if name == "encoder" and "adapter-framework encoder java.io.IOException: no H.264 encoder" in text:
+            check(name, None, "H.264 encoder")
+            continue
+        check(name, name + "=OK" in nodes, "see adapter-framework " + name + " in engine.log")
+    check("listening", "debug=false" in nodes, "listener reported a connection")
+    if not shutil.which("jdb"):
+        check("attached", None, "JDK jdb")
+        return
+    listener = r"Listening for transport dt_socket at address: (\d+)"
+    port = re.search(listener, log.read_text(errors="replace"))
+    if not port:
+        raise RuntimeError("no loopback JDWP listener")
+    with (folder / "jdb.log").open("w") as trace:
+        debugger = subprocess.Popen(["jdb", "-attach", "127.0.0.1:" + port[1]], cwd=folder,
+                                    stdin=subprocess.PIPE, stdout=trace, stderr=subprocess.STDOUT)
+        try:
+            state = wait_for(lambda: cmd("nodes"), lambda s: "debug=true" in s or debugger.poll() is not None)
+            if debugger.poll() is not None:
+                raise RuntimeError("debugger exited during attach, see jdb.log")
+            check("attached", "debug=true" in state, "APK did not observe debugger")
+            debugger.communicate(b"exit\n", timeout=6)
+        finally:
+            if debugger.poll() is None:
+                debugger.kill()
+                debugger.wait()
+    if debugger.returncode or not wait_for(lambda: len(re.findall(listener, log.read_text(errors="replace"))) >= 2, bool):
+        raise RuntimeError("JDWP did not resume listening")
+    if "debug=true" not in state:
+        return
+    state = wait_for(lambda: cmd("nodes"), lambda s: "debug=false" in s)
+    check("detached", "debug=false" in state, "APK still reports debugger")
+
+
 def launch(args, folder, apk, guest, page, window, check):
     env = {k: v for k, v in os.environ.items() if not k.startswith("APKSIM_") or
            k in ("APKSIM_JAVA", "APKSIM_OPENJFX", "APKSIM_GLES_DIR")}
@@ -115,6 +159,8 @@ def launch(args, folder, apk, guest, page, window, check):
             "--device", "480x800px@160dpi", "--status-bar", "off", "--nav-bar", "off",
             "--no-autofill", "--timeout", "60", "--jvm", "-Duser.home=" + str(state)]
     argv += ["--window", "background"] if window else ["--headless"]
+    if apk.name == "framework.apk":
+        argv += ["--debug", "127.0.0.1:0", "--gles", "on"]
     if page:
         argv += ["--activity", "dev.apksim.adapterfixture/.PageActivity"]
     argv.append(str(apk))
@@ -146,7 +192,10 @@ def launch(args, folder, apk, guest, page, window, check):
                     return reply
 
                 try:
-                    exercise(cmd, folder, page, window, guest or not X64, check)
+                    if apk.name == "framework.apk":
+                        framework(cmd, folder, check)
+                    else:
+                        exercise(cmd, folder, page, window, guest or not X64, check)
                 finally:
                     if app.poll() is None:
                         try:
@@ -179,7 +228,7 @@ def main():
     if not ((LINUX and platform.machine() in ("x86_64", "aarch64")) or
             (platform.system(), platform.machine()) == ("Darwin", "arm64")):
         parser.error("unsupported host")
-    scenarios = ["native.dual"]
+    scenarios = ["native.dual", "framework"]
     if X64:
         scenarios += ["bridge.arm", "bridge.dual", "bridge.web", "bridge.web.window"]
     else:
@@ -191,7 +240,7 @@ def main():
     print(root, flush=True)
     work = args.engine.parent / "work"
     binaries = [args.engine, work / "apksim.jar", work / "javafx-glass.jar", work / "javafx-web.jar",
-                args.apks / "arm.apk", args.apks / "dual.apk"]
+                args.apks / "arm.apk", args.apks / "dual.apk", args.apks / "framework.apk"]
     binaries += sorted((work / "runtime").glob("lib*.*"))
     if args.bridge:
         binaries += [args.bridge / "lib/libdroiduin_arm64_bridge.so"]
@@ -207,6 +256,8 @@ def main():
         page = "web" in name
         window = name.endswith(".window")
         apk = args.apks / ("arm.apk" if name.endswith(".arm") or (guest and page) else "dual.apk")
+        if name == "framework":
+            apk = args.apks / "framework.apk"
         missing = [p.name for p in (apk, args.engine, work / "apksim.jar") if not p.is_file()]
         if guest and (not args.bridge or not (args.bridge / "lib/libdroiduin_arm64_bridge.so").is_file()
                       or not (args.bridge / "system/bin/arm64/linker64").is_file()
@@ -222,13 +273,18 @@ def main():
             "font", "input", "resume",
             *(stage + "." + layer for stage in ("initial", "clicked", "restored")
               for layer in (["shot", "wshot"] if window else ["shot"]))]
+        if name == "framework":
+            ids = [*FRAMEWORK, "listening", "attached", "detached"]
         cases = dict.fromkeys([*ids, "exit"], "NOT_RUN")
         if window and LINUX:
             cases["renderer"] = "NOT_RUN"
         row = results[name] = dict(apk=apk.name, translated=guest, window=window, checks=cases)
 
         def check(case, passed, reason):
-            cases[case] = "PASS" if passed else "FAIL: " + reason
+            if passed is None and name == "framework":
+                cases[case] = "BLOCKED: " + reason
+            else:
+                cases[case] = "PASS" if passed else "FAIL: " + reason
             print(name, case, cases[case], flush=True)
 
         if missing:
@@ -245,6 +301,9 @@ def main():
                     check("renderer", backend and (not requested or backend[2] in requested.split(",")),
                           f"requested {requested or 'SDL'}, observed {row.get('renderer')}")
                 row["status"] = "PASS" if all(v == "PASS" for v in cases.values()) else "FAIL"
+                if any(v.startswith("BLOCKED:") for v in cases.values()) and not any(
+                        v.startswith("FAIL:") for v in cases.values()):
+                    row["status"] = "BLOCKED"
             except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired, AssertionError) as e:
                 row.update(status="ERROR", detail=str(e))
         print(name, row["status"], row.get("detail", ""), flush=True)

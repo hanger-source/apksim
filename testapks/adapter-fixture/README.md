@@ -2,7 +2,7 @@
 
 For Linux native call timings and guest instruction samples see the [performance variant](perf/README.md).
 
-From the checkout run `python3 -B scripts/adapter-check.py`. The two unsigned APKs need no SDK at run time.
+From the checkout run `python3 -B scripts/adapter-check.py`. The unsigned APKs need no Android SDK at run time.
 Use Python 3.9+ and an assembled apksim engine. Pass `--engine /path/to/apksim` to test another build.
 A run creates a private temporary directory, prints its path and writes `results.json`. Each scenario gets
 a fresh process, control channel, APKSIM_HOME, engine.log, commands.log and, for pages, frame captures.
@@ -13,6 +13,7 @@ Keep the report and relevant failure logs before recycling the directory. Never 
 | Scenario | Host | APK | Expected execution |
 | --- | --- | --- | --- |
 | native.dual | all supported | dual | Host ABI, no bridge |
+| framework | all supported | framework | Headless Android API and debugger lifecycle, no APK native libraries |
 | native.arm | ARM64 | arm | ARM64, no bridge |
 | bridge.arm | Linux x86_64 | arm | ARM64 via translation |
 | bridge.dual | Linux x86_64 | dual | Explicit translation selects ARM64 despite x86_64 being present |
@@ -26,6 +27,30 @@ APKSIM_OPENJFX to its JavaFX module directory and pass `--bridge /path/to/arm64`
 (bubblewrap required). For SDL compare the default with `SDL_RENDER_DRIVER=software` on web.window
 and bridge.web.window. The renderer check reads the actual SDL backend in engine.log. Run Windows x64 coverage inside WSL2 with WSLg and record that
 environment separately. A generic Linux pass says nothing about WSLg.
+
+Run `python3 -B scripts/adapter-check.py --only framework` with a full JDK's
+`jdb` on PATH, working EGL/GLES (ANGLE on Mac, use APKSIM_GLES_DIR if needed)
+and an H.264 encoder. The VM opens an ephemeral loopback-only JDWP port.
+The driver reads the APK's actual Debug state before, during and after a
+JDB connection, verifying the second listening event on detach. A missing
+debugger leaves the other cases runnable. Look in framework/commands.log
+for observed UI state, jdb.log for the client and engine.log for exceptions
+with the `adapter-framework` prefix.
+
+* **egl** reads all three EGL_NO_* objects before acquiring a display.
+  Their identities must survive that call and match the current handles
+  on the unbound thread, including both the read and draw surfaces.
+* **tracks** checks prepared 640×360 MP4 video and audio, selection and
+  invalid scaling mode rejection. After reset the same player opens a
+  single-track M4A. Only audio at index zero may remain.
+* **surfaces, recorder, encoder** distinguish caller-owned player surfaces
+  from recorder inputs. Prepare H.264 twice, exercising reset and direct
+  release. The recorder writes an MP4 header while the caller retains its
+  file descriptor. This checks allocation and observable ownership, not
+  long-run native heap usage or video quality.
+* **storage, cursor** check an ordinary private file and descriptor for
+  absent IncFS metadata, then query and explicitly close SQLite cursors
+  while the database remains usable.
 
 * **abi, uname, marker, negative** compare Android Build and uname with the expected process ABI, load an
   ABI-specific library and require UnsatisfiedLinkError for an absent name and the other ABI's marker.
@@ -62,7 +87,9 @@ The prebuilt libraries are from composeapp/app/src/main/jniLibs. No NDK rebuild 
 ```bash
 scratch=$(mktemp -d)
 bash testapks/adapter-fixture/build.sh "$scratch/apks"
+bash testapks/adapter-fixture/build.sh "$scratch/framework" --framework
+cp "$scratch/framework/framework.apk" "$scratch/apks/"
 python3 -B scripts/adapter-check.py "$scratch/apks"
 ```
 
-Review changed APK contents before replacing the checked-in pair. Do not include local SDKs or runtime data.
+Review changed APK contents before replacing checked-in builds. Do not include local SDKs or runtime data.
