@@ -19,6 +19,8 @@ from png_pixels import read_png
 LINUX = platform.system() == "Linux"
 X64 = platform.machine() == "x86_64"
 FRAMEWORK = ("egl", "storage", "cursor", "surfaces", "tracks", "recorder", "encoder")
+PRIVATE = ("javaSdk", "properties", "shellSdk", "write", "emulated", "emulatedStat",
+           "sdcard", "sdcardStat", "primary", "primaryStat")
 NATIVE = {"negative": "ok", "deps": "true/10/20/30/1/ok", "register": "200/201/200/ok",
           "relro": "ok/ok", "media": "ok"}
 
@@ -141,7 +143,17 @@ def framework(cmd, folder, check):
     check("detached", "debug=false" in state, "APK still reports debugger")
 
 
-def launch(args, folder, apk, guest, page, window, check):
+def private_root(cmd, check):
+    nodes = wait_for(lambda: cmd("nodes"), lambda s: "DONE" in s, 35)
+    if "DONE" not in nodes:
+        raise RuntimeError("private filesystem probes did not finish")
+    if "NO_PRIVATE_ROOT" in nodes:
+        raise RuntimeError("launcher did not enter the private root")
+    for name in PRIVATE:
+        check(name, name + "=OK" in nodes, "see adapter-root " + name + " in engine.log")
+
+
+def launch(args, folder, apk, guest, page, window, check, private=False):
     env = {k: v for k, v in os.environ.items() if not k.startswith("APKSIM_") or
            k in ("APKSIM_JAVA", "APKSIM_OPENJFX", "APKSIM_GLES_DIR")}
     state = folder / "state"
@@ -159,7 +171,10 @@ def launch(args, folder, apk, guest, page, window, check):
             "--device", "480x800px@160dpi", "--status-bar", "off", "--nav-bar", "off",
             "--no-autofill", "--timeout", "60", "--jvm", "-Duser.home=" + str(state)]
     argv += ["--window", "background"] if window else ["--headless"]
-    if apk.name == "framework.apk":
+    if private:
+        argv.insert(0, str(args.engine.parent / "scripts/linux-bridge-root.sh"))
+        argv += ["--activity", "dev.apksim.adapterfixture/.PrivateRootActivity"]
+    elif apk.name == "framework.apk":
         argv += ["--debug", "127.0.0.1:0", "--gles", "on"]
     if page:
         argv += ["--activity", "dev.apksim.adapterfixture/.PageActivity"]
@@ -192,7 +207,9 @@ def launch(args, folder, apk, guest, page, window, check):
                     return reply
 
                 try:
-                    if apk.name == "framework.apk":
+                    if private:
+                        private_root(cmd, check)
+                    elif apk.name == "framework.apk":
                         framework(cmd, folder, check)
                     else:
                         exercise(cmd, folder, page, window, guest or not X64, check)
@@ -229,6 +246,8 @@ def main():
             (platform.system(), platform.machine()) == ("Darwin", "arm64")):
         parser.error("unsupported host")
     scenarios = ["native.dual", "framework"]
+    if LINUX:
+        scenarios.append("linux.private")
     if X64:
         scenarios += ["bridge.arm", "bridge.dual", "bridge.web", "bridge.web.window"]
     else:
@@ -242,6 +261,10 @@ def main():
     binaries = [args.engine, work / "apksim.jar", work / "javafx-glass.jar", work / "javafx-web.jar",
                 args.apks / "arm.apk", args.apks / "dual.apk", args.apks / "framework.apk"]
     binaries += sorted((work / "runtime").glob("lib*.*"))
+    root_scripts = [args.engine.parent / "scripts" / script
+                    for script in ("linux-bridge-root.sh", "linux-getprop.sh")]
+    if LINUX:
+        binaries += root_scripts
     if args.bridge:
         binaries += [args.bridge / "lib/libdroiduin_arm64_bridge.so"]
     results = {name: {"status": "NOT_RUN"} for name in scenarios}
@@ -256,7 +279,7 @@ def main():
         page = "web" in name
         window = name.endswith(".window")
         apk = args.apks / ("arm.apk" if name.endswith(".arm") or (guest and page) else "dual.apk")
-        if name == "framework":
+        if name in ("framework", "linux.private"):
             apk = args.apks / "framework.apk"
         missing = [p.name for p in (apk, args.engine, work / "apksim.jar") if not p.is_file()]
         if guest and (not args.bridge or not (args.bridge / "lib/libdroiduin_arm64_bridge.so").is_file()
@@ -275,6 +298,12 @@ def main():
               for layer in (["shot", "wshot"] if window else ["shot"]))]
         if name == "framework":
             ids = [*FRAMEWORK, "listening", "attached", "detached"]
+        if name == "linux.private":
+            ids = PRIVATE
+            if not shutil.which("bwrap"):
+                missing.append("bwrap")
+            if not root_scripts[0].is_file():
+                missing.append(root_scripts[0].name)
         cases = dict.fromkeys([*ids, "exit"], "NOT_RUN")
         if window and LINUX:
             cases["renderer"] = "NOT_RUN"
@@ -291,7 +320,7 @@ def main():
             row.update(status="BLOCKED", detail=missing)
         else:
             try:
-                launch(args, folder, apk, guest, page, window, check)
+                launch(args, folder, apk, guest, page, window, check, private=name == "linux.private")
                 log = (folder / "engine.log").read_text(errors="replace")
                 if window and LINUX:
                     backend = re.search(r"desktop: SDL (\S+) renderer=(\S+)", log)

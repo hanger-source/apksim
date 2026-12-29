@@ -14,6 +14,7 @@ Keep the report and relevant failure logs before recycling the directory. Never 
 | --- | --- | --- | --- |
 | native.dual | all supported | dual | Host ABI, no bridge |
 | framework | all supported | framework | Headless Android API and debugger lifecycle, no APK native libraries |
+| linux.private | Linux including WSL2 | framework | Headless native launch in the engine's private filesystem |
 | native.arm | ARM64 | arm | ARM64, no bridge |
 | bridge.arm | Linux x86_64 | arm | ARM64 via translation |
 | bridge.dual | Linux x86_64 | dual | Explicit translation selects ARM64 despite x86_64 being present |
@@ -27,6 +28,18 @@ APKSIM_OPENJFX to its JavaFX module directory and pass `--bridge /path/to/arm64`
 (bubblewrap required). For SDL compare the default with `SDL_RENDER_DRIVER=software` on web.window
 and bridge.web.window. The renderer check reads the actual SDL backend in engine.log. Run Windows x64 coverage inside WSL2 with WSLg and record that
 environment separately. A generic Linux pass says nothing about WSLg.
+
+Use `python3 -B scripts/adapter-check.py --only linux.private` with bubblewrap,
+sh, cat and GNU stat. The driver invokes the target's linux-bridge-root.sh
+directly so native Linux also exercises the same private filesystem without
+an ARM translation backend or GPU. Do not set APKSIM_PRIVATE_ROOT by hand.
+The APK compares Java getprop with the full shell listing without logging
+property values. Both direct SDK lookup and the absolute getprop command
+through sh must return Build.VERSION.SDK_INT. It writes a fresh UUID through
+Environment.getExternalStorageDirectory and requires child processes to read
+it and run stat -f through /storage/emulated/0, /sdcard and /storage/self/primary.
+See the adapter-root messages in engine.log for failed commands. An absent
+private root is a launch error. Missing bubblewrap blocks this scenario.
 
 Run `python3 -B scripts/adapter-check.py --only framework` with a full JDK's
 `jdb` on PATH, working EGL/GLES (ANGLE on Mac, use APKSIM_GLES_DIR if needed)
