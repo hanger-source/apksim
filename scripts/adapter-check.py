@@ -490,6 +490,76 @@ def reader_page(child, parent):
         </script>""".replace("PARENT", parent)).encode()
 
 
+MASK_HTML = b"""<!doctype html><meta name=viewport content="width=device-width,initial-scale=1">
+<style>
+body{margin:0;color:white;background:#423d37;font:18px sans-serif}
+button{display:block;width:100%;height:68px;border:0;background:#453377;color:white;
+       font:bold 20px sans-serif;appearance:none;-webkit-appearance:none}
+section{height:124px;position:relative;line-height:124px;padding-left:16px}
+i{position:absolute;left:168px;top:14px;width:264px;height:96px;padding:18px;
+  box-sizing:border-box;background:rgba(255,255,255,.48)}
+.clear{-webkit-mask:linear-gradient(transparent,transparent);mask:linear-gradient(transparent,transparent)}
+.solid{-webkit-mask:linear-gradient(white,white);mask:linear-gradient(white,white)}
+.ring{-webkit-mask:linear-gradient(white,white) content-box,linear-gradient(white,white);
+      mask:linear-gradient(white,white) content-box,linear-gradient(white,white);
+      -webkit-mask-composite:xor;mask-composite:exclude}
+.again button{background:#147044}.again i{left:200px}
+</style>
+<button onclick="document.body.className='again';this.textContent='CSS masks | Repainted'">
+CSS masks | 48% white | Tap to repaint</button>
+<section>No mask<i></i></section>
+<section>Transparent<i class=clear></i></section>
+<section>Opaque<i class=solid></i></section>
+<section>XOR / exclude<i class=ring></i></section>"""
+MASK_STAGES = ("initial", "idle", "repaint")
+MASK_CASES = ("reference", "transparent", "opaque", "exclude")
+
+
+def inspect_masks(cmd, folder, check):
+    dark = (66, 61, 55)
+    blend = tuple(round(v * .52 + 255 * .48) for v in dark)
+    baseline = {}
+
+    def near(pixel, expected, tolerance=8):
+        return all(abs(v-ref) <= tolerance for v, ref in zip(pixel, expected))
+
+    for stage in MASK_STAGES:
+        moved = stage == "repaint"
+        if stage == "idle":
+            time.sleep(3.5)
+        elif moved:
+            cmd("tap 240 234")
+            cmd("settle 5000")
+        path = folder / f"mask-{stage}.png"
+
+        def capture():
+            cmd(f"shot {path}")
+            return read_png(path)[2]
+
+        # Neither title color matches the native background before WebKit paints.
+        title = (20, 112, 68) if moved else (69, 51, 119)
+        pixel = wait_for(capture, lambda p: near(p(12, 212), title), 12 if stage == "initial" else 3)
+        # Probe the clear margin, left rim, center, top rim and right rim of
+        # each rectangle. The repaint shifts every edge by 32 Android pixels.
+        left = 200 if moved else 168
+        for i, case in enumerate(MASK_CASES):
+            y = 330 + 124*i
+            coords = [(left-12, y), (left+9, y), (left+132, y), (left+132, y-39), (left+255, y)]
+            colors = [pixel(x, row)[:3] for x, row in coords]
+            edge = dark if case == "transparent" else blend
+            center = dark if case in ("transparent", "exclude") else blend
+            expected = [dark, edge, center, edge, edge]
+            ok = all(near(c, ref) for c, ref in zip(colors, expected))
+            if stage == "initial":
+                baseline[case] = colors
+            else:
+                ok = ok and all(near(c, ref, 3) for c, ref in zip(colors, baseline[case]))
+            if case == "reference":
+                ok = ok and near(pixel(12, 212), title)
+            check(stage + "." + case, ok,
+                  f"expected {expected}, initial {baseline[case]}, got {colors}, title {pixel(12, 212)[:3]}")
+
+
 INSPECT = ("visible", "occlusion", "clipping", "fields", "stable", "tap", "document")
 INSPECT_HTML = b"""<!doctype html><meta name=viewport content="width=device-width,initial-scale=1">
 <style>
@@ -557,7 +627,7 @@ def inspect_web(cmd, folder, check):
 
 
 @contextmanager
-def loopback(cross=False, inspect=False):
+def loopback(cross=False, document=None):
     pending = threading.Event()
     release = threading.Event()
 
@@ -573,9 +643,9 @@ def loopback(cross=False, inspect=False):
                 return
             status = HTTP_ERRORS.get(self.path[1:], (None, None, 200))[2]
             body = b"error"
-            if inspect and self.path in ("/main", "/next"):
+            if document is not None and self.path in ("/main", "/next"):
                 status = 200
-                body = INSPECT_HTML if self.path == "/main" else b"<!doctype html><button>New notes</button>"
+                body = document if self.path == "/main" else b"<!doctype html><button>New notes</button>"
             elif cross and self.path == "/reader" and self.server is server:
                 body = reader_page(child, origin)
             elif cross and self.path == "/article" and self.server is peer:
@@ -884,7 +954,7 @@ def dex_cache(args, folder, apk, check):
 
 
 def launch(args, folder, apk, guest, page, window, check, private=False, archive=None, http=None, scroll=False,
-           dex_home=None, queue=False, inspect=False, floating=False):
+           dex_home=None, queue=False, web_probe=None, floating=False):
     env = {k: v for k, v in os.environ.items() if not k.startswith("APKSIM_") or
            k in ("APKSIM_JAVA", "APKSIM_OPENJFX", "APKSIM_GLES_DIR")}
     state = dex_home or folder / "state"
@@ -971,8 +1041,8 @@ def launch(args, folder, apk, guest, page, window, check, private=False, archive
                         cross_reader(cmd, folder, check)
                     elif scroll:
                         reading(cmd, folder, check)
-                    elif inspect:
-                        inspect_web(cmd, folder, check)
+                    elif web_probe:
+                        web_probe(cmd, folder, check)
                     elif http:
                         http_callbacks(cmd, log, http[1], check)
                     elif private:
@@ -1064,9 +1134,9 @@ def main():
         scenarios += ["bridge.arm", "bridge.dual", "bridge.web", "bridge.web.window", "bridge.web.http"]
     else:
         scenarios += ["native.arm"]
-    scenarios += ["web.headless", "web.window", "web.http", "web.scroll", "web.cross", "web.inspect"]
+    scenarios += ["web.headless", "web.window", "web.http", "web.scroll", "web.cross", "web.inspect", "web.mask"]
     if X64:
-        scenarios += ["bridge.web.scroll", "bridge.web.cross", "bridge.web.inspect"]
+        scenarios += ["bridge.web.scroll", "bridge.web.cross", "bridge.web.inspect", "bridge.web.mask"]
     scenarios.append("native.pacing")
     if args.only and not set(args.only) <= set(scenarios):
         parser.error("available here: " + " ".join(scenarios))
@@ -1142,9 +1212,13 @@ def main():
             ids = [mode + "." + stage for mode in READERS for stage in SCROLL]
             ids += ["wheel.native", "wheel.right", "wheel.web", "wheel.left"]
         cross = name.endswith(".cross")
-        inspect = name.endswith(".inspect")
-        if inspect:
+        document = web_probe = None
+        if name.endswith(".inspect"):
+            document, web_probe = INSPECT_HTML, inspect_web
             ids = INSPECT
+        if name.endswith(".mask"):
+            document, web_probe = MASK_HTML, inspect_masks
+            ids = [stage + "." + case for stage in MASK_STAGES for case in MASK_CASES]
         if cross:
             ids = ["ready", "expand", *(key for stage in ("up", "down", "wheelDown", "wheelUp")
                                         for key in (stage, stage + ".marker"))]
@@ -1178,10 +1252,10 @@ def main():
                 if name == "dex.cache":
                     dex_cache(args, folder, apk, check)
                 else:
-                    with loopback(cross, inspect) if cross or inspect or name.endswith(".http") else nullcontext() as http:
+                    with loopback(cross, document) if cross or web_probe or name.endswith(".http") else nullcontext() as http:
                         launch(args, folder, apk, guest, page, window, check, private=name == "linux.private",
                                archive=archive, http=http, scroll=cross or name.endswith(".scroll"),
-                               queue=name == "framework.queues", inspect=inspect, floating=name == "framework.wheel")
+                               queue=name == "framework.queues", web_probe=web_probe, floating=name == "framework.wheel")
                 if window and LINUX:
                     log = (folder / "engine.log").read_text(errors="replace")
                     backend = re.search(r"desktop: SDL (\S+) renderer=(\S+)", log)

@@ -30,6 +30,8 @@ Keep the report and relevant failure logs before recycling the directory. Never 
 | bridge.web.scroll | Linux x86_64 | arm | Same article on a translated launch |
 | web.http | all supported | dual | Headless WebView callbacks on loopback |
 | web.inspect | all supported | dual | Main-document visibility, field filtering, stable reads and replacement |
+| web.mask | all supported | dual | CSS alpha mask and exclusion pixels before and after repaint |
+| bridge.web.mask | Linux x86_64 | arm | Same CSS mask checks on a translated launch |
 | bridge.web.inspect | Linux x86_64 | arm | Same inspection checks on a translated launch |
 | bridge.web.http | Linux x86_64 | arm | Same callbacks on a translated launch |
 | bridge.web | Linux x86_64 | arm | Translated launch, host WebKit, Android capture |
@@ -202,6 +204,19 @@ deflated classes.dex, and the second launch must preserve its path, inode
 and modification time. Compare cold/ and warm/ mapping.txt, screen.png
 and profile.txt. The driver compares decoded image rows and complete
 `--record-profile` output including MainActivity.onCreate.
+
+### CSS mask compositing
+
+Run `python3 -B scripts/adapter-check.py --only web.mask`. The local page
+compares 48% white over #423d37 with no mask, transparent and opaque
+gradients, and a content-box mask excluded from a full mask using WebKit
+xor and standard exclude. Transparent and ring centers must show the
+original background. The no-mask rectangle, opaque rectangle and ring
+edges must show one blend. Compare mask-initial.png, mask-idle.png after
+3.5 seconds, and mask-repaint.png after tapping the title. The title
+turns green and all rectangles move 32 px right. Five points per row
+check the exposed margin, rims and center. Allow eight RGB levels from
+the calculated color and three levels of change from the first capture.
 
 ### WebView inspection
 
