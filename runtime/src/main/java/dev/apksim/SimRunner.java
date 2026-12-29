@@ -767,6 +767,7 @@ public class SimRunner extends RobolectricTestRunner {
       {"android.net.ConnectivityManager", "dev.apksim.ShadowSimConnectivityManager", "0"},
       {"android.net.TrafficStats", "dev.apksim.ShadowSimTrafficStats", "0"},
       {"android.content.BroadcastReceiver", "dev.apksim.ShadowSimBroadcastReceiver", "0"},
+      {"android.content.res.AssetManager", "org.robolectric.shadows.ShadowSimAssetManager", "0"},
       {"android.media.AudioManager", "dev.apksim.SystemBroadcasts$ShadowSimAudioManager", "0"},
       {"android.media.session.MediaSessionManager", "dev.apksim.VolumeKeys$ShadowSimMediaSessionManager", "0"},
       {"android.net.wifi.WifiManager", "dev.apksim.SimWifi$ShadowSimWifiManager", "0"},
