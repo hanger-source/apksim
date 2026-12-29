@@ -18,6 +18,7 @@ Keep the report and relevant failure logs before recycling the directory. Never 
 | native.pacing | all supported, explicit selection only | perf/profile | Same-ABI pthread and JVM-thread allocation comparison |
 | framework | all supported | framework | Headless Android API and debugger lifecycle, no APK native libraries |
 | framework.queues | all supported | framework | Idle HandlerThreads, message ordering, cancellation and shutdown |
+| framework.wheel | all supported | framework | Wheel routing between an activity and an offset non-modal popup |
 | linux.private | Linux including WSL2 | framework | Headless native launch in the engine's private filesystem |
 | native.arm | ARM64 | arm | ARM64, no bridge |
 | bridge.arm | Linux x86_64 | arm | ARM64 via translation |
@@ -149,6 +150,17 @@ with the `adapter-framework` prefix.
   480 × 800 RGBA frame and more than zero bytes. Compare consecutive stats in
   commands.log. Inspect small.ppm and large.ppm for both centers, four corners
   inside each square, and the unchanged green and blue backgrounds.
+
+### Wheel targeting across Android windows
+
+Run `python3 -B scripts/adapter-check.py --only framework.wheel`. On the
+480 × 800 device, WheelActivity shows an article and an index in a non-modal
+PopupWindow at (220,216)–(420,496). Each has its own vertical ScrollView.
+Commands alternate between (100,340) outside and (320,340) inside the popup.
+Each forward wheel must move only its target. Returning the article to
+zero must leave the index scrolled, then the index returns to zero too.
+Check baseY and panelY in commands.log and the four PNGs. These are
+Android windows even in headless mode.
 
 ### HandlerThread queues
 

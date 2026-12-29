@@ -354,6 +354,45 @@ def exercise(cmd, folder, page, window, arm, check):
         damage(cmd, folder, check)
 
 
+WINDOW_WHEEL = ("windows", "outside", "inside", "outsideBack", "insideBack")
+
+
+def window_wheel(cmd, folder, check):
+    def lists():
+        def walk(nodes):
+            for node in nodes:
+                if node.get("class", "").endswith(".ScrollView"):
+                    yield node["bounds"]
+                yield from walk(node.get("children", []))
+        return [list(walk([root])) for root in json.loads(cmd("ui tree"))["windows"]]
+
+    def offsets():
+        match = re.search(r"baseY=(\d+) panelY=(\d+)", cmd("nodes"))
+        return tuple(map(int, match.groups())) if match else None
+
+    bounds = wait_for(lists, lambda roots: len([r for r in roots if r]) >= 2, 12)
+    initial = offsets()
+    ready = ([[0, 64, 480, 800]] in bounds and [[220, 216, 420, 496]] in bounds
+             and initial == (0, 0))
+    check("windows", ready, f"scroll bounds {bounds}, offsets {initial}")
+    if not ready:
+        return
+    previous = initial
+    for stage, x, target, amount in [("outside", 100, 0, -3), ("inside", 320, 1, -3),
+                                     ("outsideBack", 100, 0, 3), ("insideBack", 320, 1, 3)]:
+        cmd(f"wheel {x} 340 {amount}")
+        cmd("settle 5000")
+        current = offsets()
+        cmd(f"shot {folder / (stage + '.png')}")
+        if current is None:
+            raise RuntimeError("missing scroll offsets after " + stage)
+        moved = (current[target] > previous[target] if amount < 0
+                 else previous[target] > 0 and current[target] == 0)
+        check(stage, moved and current[1-target] == previous[1-target] and lists() == bounds,
+              f"wheel at {x},340: {previous} -> {current}")
+        previous = current
+
+
 QUEUES = ("idle", "delivery", "quit", "safe", "stopped")
 
 
@@ -845,7 +884,7 @@ def dex_cache(args, folder, apk, check):
 
 
 def launch(args, folder, apk, guest, page, window, check, private=False, archive=None, http=None, scroll=False,
-           dex_home=None, queue=False, inspect=False):
+           dex_home=None, queue=False, inspect=False, floating=False):
     env = {k: v for k, v in os.environ.items() if not k.startswith("APKSIM_") or
            k in ("APKSIM_JAVA", "APKSIM_OPENJFX", "APKSIM_GLES_DIR")}
     state = dex_home or folder / "state"
@@ -874,6 +913,8 @@ def launch(args, folder, apk, guest, page, window, check, private=False, archive
         argv += ["--activity", "dev.apksim.adapterfixture/.PrivateRootActivity"]
     elif queue:
         argv += ["--activity", "dev.apksim.adapterfixture/.QueueActivity"]
+    elif floating:
+        argv += ["--activity", "dev.apksim.adapterfixture/.WheelActivity"]
     elif apk.name == "framework.apk":
         argv += ["--debug", "127.0.0.1:0", "--gles", "on"]
     elif apk.name == "profile.apk":
@@ -938,6 +979,8 @@ def launch(args, folder, apk, guest, page, window, check, private=False, archive
                         private_root(cmd, check)
                     elif queue:
                         queues(cmd, check)
+                    elif floating:
+                        window_wheel(cmd, folder, check)
                     elif apk.name == "framework.apk":
                         framework(cmd, folder, check)
                     else:
@@ -1014,7 +1057,7 @@ def main():
     if not ((LINUX and platform.machine() in ("x86_64", "aarch64")) or
             (platform.system(), platform.machine()) == ("Darwin", "arm64")):
         parser.error("unsupported host")
-    scenarios = ["native.dual", "framework", "framework.queues", "dex.cache", "stream.still"]
+    scenarios = ["native.dual", "framework", "framework.queues", "framework.wheel", "dex.cache", "stream.still"]
     if LINUX:
         scenarios.append("linux.private")
     if X64:
@@ -1061,7 +1104,7 @@ def main():
         if name in ("dex.cache", "stream.still"):
             apk = Path(__file__).resolve().parents[1] / "testapks/reader-fixture/reader-fixture.apk"
             report["sha256"][apk.name] = digest(apk)
-        if name in ("framework", "framework.queues", "linux.private"):
+        if name in ("framework", "framework.queues", "framework.wheel", "linux.private"):
             apk = args.apks / "framework.apk"
         if name == "native.pacing":
             apk = args.apks / "perf/profile.apk"
@@ -1083,6 +1126,8 @@ def main():
             ids = [*FRAMEWORK, "listening", "attached", "detached"]
         if name == "framework.queues":
             ids = QUEUES
+        if name == "framework.wheel":
+            ids = WINDOW_WHEEL
         if name == "stream.still":
             ids = STREAM
         if name == "linux.private":
@@ -1136,7 +1181,7 @@ def main():
                     with loopback(cross, inspect) if cross or inspect or name.endswith(".http") else nullcontext() as http:
                         launch(args, folder, apk, guest, page, window, check, private=name == "linux.private",
                                archive=archive, http=http, scroll=cross or name.endswith(".scroll"),
-                               queue=name == "framework.queues", inspect=inspect)
+                               queue=name == "framework.queues", inspect=inspect, floating=name == "framework.wheel")
                 if window and LINUX:
                     log = (folder / "engine.log").read_text(errors="replace")
                     backend = re.search(r"desktop: SDL (\S+) renderer=(\S+)", log)
