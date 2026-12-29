@@ -365,19 +365,24 @@ def watchdog(cmd, app, folder, mode, check):
         raise RuntimeError("watchdog fixture did not start")
     cmd("settle 5000")
     check_pixels(cmd, folder / "ready.png", [(240, 400, (24, 72, 120))], check, "ready")
-    if mode == "pause":
+    if mode != "block":
         # Never signal an external PID, launcher wrapper or process group.
         if not re.search(rf"\bpid={app.pid}\b", cmd("stats")):
             check("paused", None, "test JVM is not the direct child")
             return
     cmd("tap 240 400")
-    if not wait_for(lambda: logged("adapter-watchdog start " + mode), bool, 4):
+    work = "pause" if mode == "pause" else "block"
+    if not wait_for(lambda: logged("adapter-watchdog start " + work), bool, 4):
         raise RuntimeError("missing main-thread work marker")
-    if mode == "block":
+
+    def expect_anr():
         code = app.wait(timeout=8)
         check("anr", code == 11 and logged("[apksim] exit 11:") and logged("WatchdogActivity.work")
               and not logged("adapter-watchdog finished"), f"expected exit 11 in work(), got {code}")
-        return
+        return 11
+
+    if mode == "block":
+        return expect_anr()
 
     def stopped():
         return subprocess.check_output(["ps", "-p", str(app.pid), "-o", "stat="], text=True).strip().startswith("T")
@@ -390,6 +395,15 @@ def watchdog(cmd, app, folder, mode, check):
     finally:
         app.send_signal(signal.SIGCONT)
     check("paused", True, "")
+    if mode == "pausedBlock":
+        # The suspended interval alone must not exhaust the two-second budget.
+        try:
+            app.wait(timeout=0.6)
+        except subprocess.TimeoutExpired:
+            pass
+        check("grace", app.poll() is None and not logged("[apksim] exit 11:"),
+              "ANR immediately after resuming the JVM")
+        return expect_anr()
     finished = wait_for(lambda: logged("adapter-watchdog finished") or app.poll() is not None, bool, 6)
     if not finished or app.poll() is not None:
         check("resumed", False, f"main turn did not finish after SIGCONT, exit={app.poll()}")
@@ -1052,7 +1066,7 @@ def launch(args, folder, apk, guest, page, window, check, private=False, archive
         argv += ["--record-profile", str(folder / "profile.txt")]
     if watch:
         argv += ["--activity", "dev.apksim.adapterfixture/.WatchdogActivity", "--anr-timeout", "2",
-                 "--jvm", "-Dadapter.block=" + str(watch == "block").lower()]
+                 "--jvm", "-Dadapter.block=" + str(watch != "pause").lower()]
     elif private:
         argv.insert(0, str(args.engine.parent / "scripts/linux-bridge-root.sh"))
         argv += ["--activity", "dev.apksim.adapterfixture/.PrivateRootActivity"]
@@ -1105,9 +1119,10 @@ def launch(args, folder, apk, guest, page, window, check, private=False, archive
                         raise RuntimeError(f"{line}: {reply or 'EOF'}")
                     return reply
 
+                expected_exit = 0
                 try:
                     if watch:
-                        watchdog(cmd, app, folder, watch, check)
+                        expected_exit = watchdog(cmd, app, folder, watch, check) or 0
                     elif stream:
                         stream_reader(cmd, folder, int(port[1]), token, check)
                     elif dex_home:
@@ -1138,7 +1153,7 @@ def launch(args, folder, apk, guest, page, window, check, private=False, archive
                             cmd("quit")
                         except (OSError, RuntimeError):
                             pass
-            check("exit", app.wait(timeout=8) == (11 if watch == "block" else 0), f"exit={app.returncode}")
+            check("exit", app.wait(timeout=8) == expected_exit, f"exit={app.returncode}")
             if archive:
                 loaded = (state / "classes.log").read_text(errors="replace")
                 for cls in ARCHIVED:
@@ -1205,7 +1220,7 @@ def main():
             (platform.system(), platform.machine()) == ("Darwin", "arm64")):
         parser.error("unsupported host")
     scenarios = ["native.dual", "framework", "framework.queues", "framework.wheel", "dex.cache", "stream.still"]
-    scenarios += ["watchdog.pause", "watchdog.block"]
+    scenarios += ["watchdog.pause", "watchdog.block", "watchdog.pausedBlock"]
     if LINUX:
         scenarios.append("linux.private")
     if X64:
@@ -1279,7 +1294,9 @@ def main():
             ids = WINDOW_WHEEL
         if watch:
             ids = ["ready", "anr"] if watch == "block" else ["ready", "paused", "resumed", "paint"]
-            if watch == "pause" and not shutil.which("ps"):
+            if watch == "pausedBlock":
+                ids = ["ready", "paused", "grace", "anr"]
+            if watch != "block" and not shutil.which("ps"):
                 missing.append("ps")
         if name == "stream.still":
             ids = STREAM

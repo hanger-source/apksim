@@ -21,6 +21,7 @@ Keep the report and relevant failure logs before recycling the directory. Never 
 | framework.wheel | all supported | framework | Wheel routing between an activity and an offset non-modal popup |
 | watchdog.pause | all supported | framework | Stop and resume only the test JVM during a bounded UI callback |
 | watchdog.block | all supported | framework | A genuinely blocked main loop must exit with ANR status 11 |
+| watchdog.pausedBlock | all supported | framework | Resume a still-blocked JVM and verify both the grace interval and eventual ANR |
 | linux.private | Linux including WSL2 | framework | Headless native launch in the engine's private filesystem |
 | native.arm | ARM64 | arm | ARM64, no bridge |
 | bridge.arm | Linux x86_64 | arm | ARM64 via translation |
@@ -157,7 +158,7 @@ with the `adapter-framework` prefix.
 
 ### Watchdog
 
-Run `python3 -B scripts/adapter-check.py --only watchdog.pause watchdog.block`.
+Run `python3 -B scripts/adapter-check.py --only watchdog.pause watchdog.block watchdog.pausedBlock`.
 Each starts its own headless process with a two-second ANR timeout. After
 the blue first frame a tap schedules work on the UI thread. The pause test
 requires the JVM PID from stats to match the direct child and uses ps to
@@ -166,7 +167,10 @@ sends SIGCONT in a finally block. The callback does 24 short sleeps of 25 ms
 so it still has work left when resumed. Expect green pixels, resumed text
 and normal exit. The independent block run sends no signals. A 12-second
 main-thread sleep must trigger exit 11 with WatchdogActivity.work in the
-stack before the callback can finish. See commands.log and engine.log.
+stack before the callback can finish. The pausedBlock run applies the same
+three-second stop during that sleep. It checks for 600 ms without an ANR
+after resume, then requires the same exit and stack within eight seconds.
+See commands.log and engine.log.
 
 ### Wheel targeting across Android windows
 
