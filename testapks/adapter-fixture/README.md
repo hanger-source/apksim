@@ -39,6 +39,8 @@ Keep the report and relevant failure logs before recycling the directory. Never 
 | web.inspect | all supported | dual | Main-document visibility, field filtering, stable reads and replacement |
 | web.mask | all supported | dual | CSS alpha mask and exclusion pixels before and after repaint |
 | bridge.web.mask | Linux x86_64 | arm | Same CSS mask checks on a translated launch |
+| web.video | all supported | dual | Keep a decoded cover visible under a failed video |
+| bridge.web.video | Linux x86_64 | arm | Same failed video on a translated launch |
 | bridge.web.inspect | Linux x86_64 | arm | Same inspection checks on a translated launch |
 | bridge.web.http | Linux x86_64 | arm | Same callbacks on a translated launch |
 | bridge.web | Linux x86_64 | arm | Translated launch, host WebKit, Android capture |
@@ -288,6 +290,19 @@ deflated classes.dex, and the second launch must preserve its path, inode
 and modification time. Compare cold/ and warm/ mapping.txt, screen.png
 and profile.txt. The driver compares decoded image rows and complete
 `--record-profile` output including MainActivity.onCreate.
+
+### Failed video over a cover
+
+Run `python3 -B scripts/adapter-check.py --only web.video` or add
+`bridge.web.video` on x86_64 Linux. PageActivity loads a two-color SVG
+image and overlays a control-free video. The loopback server returns
+404 for /missing.mp4. The button turns purple only after the image has
+dimensions and the video error event reports no frame. Two taps move
+the video from red to green and then remove it. Compare failed.png,
+moved.png and removed.png. The white outline must move and disappear.
+All eight sampled cover points must keep their colors in the same frame
+as the corresponding button and outline. This tests no-frame compositing,
+not successful playback or decoding.
 
 ### CSS mask compositing
 

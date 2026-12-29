@@ -698,6 +698,57 @@ def reader_page(child, parent):
         </script>""".replace("PARENT", parent)).encode()
 
 
+VIDEO_HTML = b"""<!doctype html><meta name=viewport content="width=device-width,initial-scale=1">
+<style>
+body{margin:0;background:#222}
+button{display:block;width:100%;height:68px;background:#842020;color:white;
+       font:bold 19px sans-serif;border:0;appearance:none;-webkit-appearance:none}
+img{display:block;width:480px;height:320px}
+video{position:absolute;top:120px;left:24px;width:192px;height:200px;outline:8px solid white}
+</style>
+<button>Waiting for cover and video error</button>
+<img src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='480' height='320'%3E%3Cpath fill='%23b04828' d='M0 0h240v320H0z'/%3E%3Cpath fill='%23209070' d='M240 0h240v320H240z'/%3E%3C/svg%3E">
+<video muted playsinline preload=auto></video>
+<script>
+const button=document.querySelector('button'), video=document.querySelector('video');
+const cover=document.querySelector('img');
+let failed=false;
+function ready(){
+  if(!failed || !cover.naturalWidth || !video.error || video.readyState!==0)return;
+  button.style.background='#453377';
+  button.textContent='Video failed | Move';
+  button.onclick=()=>{
+    video.style.left='264px';
+    button.style.background='#147044';
+    button.textContent='Video failed | Remove';
+    button.onclick=()=>{video.remove();button.style.background='#246060';button.textContent='Cover only'};
+  };
+}
+cover.onload=ready;
+video.onerror=()=>{failed=true;ready()};
+video.src='/missing.mp4';
+video.load();
+</script>"""
+
+
+def inspect_video(cmd, folder, check):
+    red, green, white = (176, 72, 40), (32, 144, 112), (255, 255, 255)
+    for stage, title in (("failed", (69, 51, 119)), ("moved", (20, 112, 68)), ("removed", (36, 96, 96))):
+        if stage != "failed":
+            cmd("tap 240 234")
+        path = folder / (stage + ".png")
+        # The outline moves with the failed element. The image must stay visible under it.
+        probes = [(12, 212, title), (20, 400, white if stage == "failed" else red),
+                  (260, 400, white if stage == "moved" else green)]
+        check_pixels(cmd, path, probes, check, stage, timeout=12 if stage == "failed" else 3)
+        # Check that same frame. A later repaint could hide the initial black rectangle.
+        pixel = read_png(path)[2]
+        colors = [pixel(x, y)[:3] for x in (52, 188, 292, 428) for y in (350, 490)]
+        expected = [red] * 4 + [green] * 4
+        check(stage + ".cover", all(abs(a-b) <= 12 for c, ref in zip(colors, expected) for a, b in zip(c, ref)),
+              f"expected {expected}, got {colors}")
+
+
 MASK_HTML = b"""<!doctype html><meta name=viewport content="width=device-width,initial-scale=1">
 <style>
 body{margin:0;color:white;background:#423d37;font:18px sans-serif}
@@ -887,6 +938,9 @@ def loopback(cross=False, document=None):
                 return
             status = HTTP_ERRORS.get(self.path[1:], (None, None, 200))[2]
             body = b"error"
+            if self.path == "/missing.mp4":
+                self.send_error(404, "Missing fixture video")
+                return
             if document is not None and self.path in ("/main", "/next"):
                 status = 200
                 body = document if self.path == "/main" else b"<!doctype html><button>New notes</button>"
@@ -1399,9 +1453,9 @@ def main():
         scenarios += ["bridge.arm", "bridge.dual", "bridge.web", "bridge.web.window", "bridge.web.http"]
     else:
         scenarios += ["native.arm"]
-    scenarios += ["web.headless", "web.window", "web.http", "web.scroll", "web.cross", "web.inspect", "web.mask"]
+    scenarios += ["web.headless", "web.window", "web.http", "web.scroll", "web.cross", "web.inspect", "web.mask", "web.video"]
     if X64:
-        scenarios += ["bridge.web.scroll", "bridge.web.cross", "bridge.web.inspect", "bridge.web.mask"]
+        scenarios += ["bridge.web.scroll", "bridge.web.cross", "bridge.web.inspect", "bridge.web.mask", "bridge.web.video"]
     scenarios.append("native.pacing")
     if args.only and not set(args.only) <= set(scenarios):
         parser.error("available here: " + " ".join(scenarios))
@@ -1501,6 +1555,9 @@ def main():
         if name.endswith(".mask"):
             document, web_probe = MASK_HTML, inspect_masks
             ids = [stage + "." + case for stage in MASK_STAGES for case in MASK_CASES]
+        if name.endswith(".video"):
+            document, web_probe = VIDEO_HTML, inspect_video
+            ids = [stage + suffix for stage in ("failed", "moved", "removed") for suffix in ("", ".cover")]
         if cross:
             ids = ["ready", "expand", *(key for stage in ("up", "down", "wheelDown", "wheelUp")
                                         for key in (stage, stage + ".marker"))]
