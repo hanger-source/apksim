@@ -64,6 +64,7 @@ final class PageHandled {
       try {
         if (v != null) failed = answer(v, key, call, ask(id, asked, main), main, led);
       } catch (IOException e) {
+        PageProxy.traceFailure(e);
         failed = LOST;
       } catch (Throwable e) {
         System.err.println("[apksim] webview: " + asked[0] + ": " + e);

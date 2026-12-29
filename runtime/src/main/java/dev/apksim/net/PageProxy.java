@@ -376,6 +376,7 @@ public final class PageProxy {
       String target = target(c);
       if (target != null) connect(c, target);
     } catch (IOException e) {
+      traceFailure(e);
       if (Boolean.getBoolean("apksim.networkTrace")) Net.log("page proxy: " + e);
     } catch (RuntimeException e) {
       Net.log("page proxy: " + e);
@@ -903,6 +904,20 @@ public final class PageProxy {
 
   // ------------------------------------------------------------------ failures
 
+  /** WebKit may report the same connection loss for an app stream, an upstream read and a local task.
+   * Keep just the engine call sites. Exception messages, like request addresses, may contain private data. */
+  public static void traceFailure(IOException e) {
+    if (!Boolean.getBoolean("apksim.webview.trace")) return;
+    StringBuilder line = new StringBuilder("[apksim] webview io=").append(e.getClass().getSimpleName());
+    if (e.getCause() != null) line.append(" cause=").append(e.getCause().getClass().getSimpleName());
+    for (StackTraceElement at : e.getStackTrace()) {
+      String name = at.getClassName();
+      if (name.startsWith("dev.apksim.net.Page") || name.startsWith("dev.apksim.webview.Page"))
+        line.append(' ').append(name.substring(name.lastIndexOf('.') + 1)).append('.').append(at.getMethodName()).append(':').append(at.getLineNumber());
+    }
+    System.err.println(line);
+  }
+
   private void failed(Conn c, String host, int port, Net.Route route, IOException e) {
     if (c.late) e = new SocketTimeoutException(host + " did not answer in time");
     else if (c.closed() && !Net.offline()) return;  // ended here: not the host's doing
@@ -910,6 +925,7 @@ public final class PageProxy {
   }
 
   private void failed(String host, int port, Net.Route route, Reason reason, String message) {
+    if (Boolean.getBoolean("apksim.webview.trace")) System.err.println("[apksim] webview transport=" + reason);
     synchronized (failures) {
       String key = host + ":" + port;
       failures.remove(key);  // to the end of the order they are forgotten in

@@ -543,7 +543,7 @@ final class SimWebView implements PageInspection {
       });
       throw e;
     }
-    if (TRACE && main) System.err.println("[apksim] webview main intercepted=" + (answer != null));
+    if (TRACE) System.err.println("[apksim] webview " + (main ? "main" : "part") + " intercepted=" + (answer != null));
     if (answer == null ? !say : answer.getData() != null) return answer;
     Mac.onMain(() -> {
       if (client == null) return;
