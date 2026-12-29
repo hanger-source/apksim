@@ -3,6 +3,7 @@ package dev.apksim.adapterfixture;
 import android.app.Activity;
 import android.os.Bundle;
 import android.text.TextUtils;
+import android.view.MotionEvent;
 import android.webkit.WebChromeClient;
 import android.webkit.WebView;
 import android.widget.LinearLayout;
@@ -25,6 +26,12 @@ public class ScrollActivity extends Activity {
     header.setTextColor(0xffffffff);
     footer.setTextColor(0xffffffff);
     header.setOnClickListener(v -> show(mode.equals("frame") ? "nested" : mode.equals("nested") ? "inline" : "frame"));
+    header.setOnGenericMotionListener((v, event) -> {
+      if (event.getActionMasked() != MotionEvent.ACTION_SCROLL) return false;
+      header.setText("wheel H=" + event.getAxisValue(MotionEvent.AXIS_HSCROLL)
+          + " V=" + event.getAxisValue(MotionEvent.AXIS_VSCROLL));
+      return true;
+    });
     page = new WebView(this);
     page.getSettings().setJavaScriptEnabled(true);
     page.setWebChromeClient(new WebChromeClient() {

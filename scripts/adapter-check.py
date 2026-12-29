@@ -98,6 +98,36 @@ def check_pixels(cmd, path, probes, check, name, timeout=2):
     check(name, matches(colors), f"expected {refs}, got {colors}")
 
 
+def wheel_axes(cmd, folder, state, check):
+    # Read the native event directly, independent of WebKit's CSS scroll factor.
+    received = []
+    for v, h in ((0, .125), (-.25, .5), (.25, -.5)):
+        cmd(f"wheel 240 40 {v} {h}")
+        cmd("settle 5000")
+        match = re.search(r'wheel H=([-.\d]+) V=([-.\d]+)', cmd("nodes"))
+        received.append(tuple(map(float, match.groups())) if match else None)
+    check("wheel.native", received == [(.125, 0), (.5, -.25), (-.5, .25)], f"H,V={received}")
+
+    # Two half ticks right and one full tick left in the first row. No other
+    # row or document may move, even when the nested scroll target changes.
+    positions = []
+    for delta in (.5, .5, -1):
+        cmd(f"wheel 240 200 0 {delta}")
+        cmd("settle 5000")
+        values = state()
+        positions.append(values)
+        if len(positions) == 2:
+            check_pixels(cmd, folder / "wheel-right.png",
+                         [(460, 210, (32, 176, 96)), (460, 290, (32, 112, 192))], check, "wheel.right")
+    ok = all(s and s[:5] == [1, 0, 0, 0, 0] and s[6:] == [0, 0] for s in positions)
+    if ok:
+        half, whole, back = (s[5] for s in positions)
+        ok = 0 < half < whole and abs(whole - 2*half) <= 1 and back <= 1
+    check("wheel.web", ok, f"reader states {positions}")
+    if positions[1] and positions[1][5] > 20:
+        check_pixels(cmd, folder / "wheel-left.png", [(460, 210, (32, 112, 192))], check, "wheel.left")
+
+
 def reading(cmd, folder, check):
     for mode in READERS:
         if mode != READERS[0]:
@@ -124,6 +154,8 @@ def reading(cmd, folder, check):
         blue, purple = (32, 112, 192), (128, 64, 176)
         pixels("edges", [(x, y, blue) for x in (44, 420) for y in (236, 316, 396)]
                + [(476, y, purple) for y in (456, 600, 690)])
+        if mode == "inline":
+            wheel_axes(cmd, folder, state, check)
         cmd("swipe 430 280 50 280 450")
         cmd("settle 5000")
         if expect("horizontal", lambda s: s[1:6] == [0]*5 and s[6] > 250 and s[7] == 0):
@@ -992,6 +1024,7 @@ def main():
             ids = [*HTTP_ERRORS, "firstPaint", "replace", "replacedPaint", "cancel", "refused"]
         if name.endswith(".scroll"):
             ids = [mode + "." + stage for mode in READERS for stage in SCROLL]
+            ids += ["wheel.native", "wheel.right", "wheel.web", "wheel.left"]
         cross = name.endswith(".cross")
         if cross:
             ids = ["ready", "expand", *(key for stage in ("up", "down", "wheelDown", "wheelUp")

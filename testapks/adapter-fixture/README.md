@@ -207,6 +207,15 @@ Only reader Y should move vertically. Compare commands.log with the edges,
 pickedEdge and position PNGs. Edge colors expose desktop scrollbar tracks
 even when DOM state and clicks look correct.
 
+In inline mode the same scenario tests `wheel X Y V H`. The native header
+shows the two ACTION_SCROLL axes directly. Check H,V pairs (0.125,0),
+(0.5,-0.25) and (-0.5,0.25). On row one two +0.5 horizontal ticks must
+give two equal positive steps (within one CSS pixel), and -1 must return
+to the start. Other rows and vertical offsets must stay still. Compare
+wheel-right.png and wheel-left.png at (460,210) for green then blue.
+This exercises the control command through Android and WebView. Test
+physical touchpad delivery through the desktop window separately.
+
 ### Cross-origin reader
 
 Run `python3 -B scripts/adapter-check.py --only web.cross`. The driver serves
