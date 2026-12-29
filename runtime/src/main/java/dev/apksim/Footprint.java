@@ -77,23 +77,21 @@ public final class Footprint {
         return 1;
       }
     }
-    if (!HostOs.MAC) return 1;
-    int v = HeapTrim.sysctlInt("kern.memorystatus_vm_pressure_level");
-    return v > 0 ? v : 1;
+    if (HostOs.MAC) {
+      int v = HeapTrim.sysctlInt("kern.memorystatus_vm_pressure_level");
+      return v > 0 ? v : 1;
+    }
+    return linuxPressure(linuxMemory());
   }
 
-  /**
-   * Whether the machine (or its container) is short of memory, for a standby to give way: macOS's memory pressure
-   * above normal; on Linux, memory still to be had below a tenth of the limit, and below 256 MB. A test level
-   * ({@code -Dapksim.test.pressureFile}) above 1 answers yes on either.
-   */
+  /** Warn only below both 10% of the host or container limit and 256 MiB. */
+  static int linuxPressure(long[] memory) {
+    return memory != null && memory[0] < memory[1] / 10 && memory[0] < (256L << 20) ? 2 : 1;
+  }
+
+  /** Standbys and active instances respond to the same pressure signal. */
   public static boolean memoryShort() {
-    // The test level (pressure) counts on Linux too: scripts/standby-memory-check.sh sets it for serve and standbys.
-    if (HostOs.MAC || System.getProperty("apksim.test.pressureFile") != null) return pressure() > 1;
-    long[] m = linuxMemory();
-    if (m == null) return false;
-    long free = m[0], total = m[1];
-    return free < total / 10 && free < 256L << 20;
+    return pressure() > 1;
   }
 
   /**
@@ -109,6 +107,8 @@ public final class Footprint {
     return m == null ? 100 : (int) (100 * m[0] / m[1]);
   }
 
+  private static final String[] MEMINFO = {"MemAvailable:", "MemTotal:"};
+
   /** {free, total} bytes on Linux by the rule above, or null when neither cgroup nor /proc says. */
   static long[] linuxMemory() {
     try {
@@ -120,12 +120,9 @@ public final class Footprint {
             "total_inactive_file");
       }
       if (cg != null) return cg;
-      long avail = -1, total = -1;
-      for (String line : Files.readAllLines(Path.of("/proc/meminfo"))) {
-        if (line.startsWith("MemAvailable:")) avail = Long.parseLong(line.replaceAll("[^0-9]", "")) << 10;
-        else if (line.startsWith("MemTotal:")) total = Long.parseLong(line.replaceAll("[^0-9]", "")) << 10;
-      }
-      return avail >= 0 && total > 0 ? new long[] {avail, total} : null;
+      long[] kb = {-1, -1};
+      DevicePaths.readProcLines(Path.of("/proc/meminfo"), MEMINFO, kb);
+      return kb[0] >= 0 && kb[1] > 0 ? new long[] {kb[0] << 10, kb[1] << 10} : null;
     } catch (Exception e) {
       return null;
     }

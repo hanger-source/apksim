@@ -31,19 +31,10 @@ public final class HeapTrim {
   @SuppressWarnings("unused")
   private static volatile byte[] sink;
 
-  /** Checks JVM arguments for SerialGC without loading java.lang.management / JMX / JFR (~60-80 unshared classes). */
+  /** Linux ProcessHandle can omit arguments for long launches. Check the running VM, not its command line. */
   private static boolean isSerialGc() {
-    String[] args = ProcessHandle.current().info().arguments().orElse(null);
-    if (args == null) return false;
-    boolean serial = false;
-    for (String a : args) {
-      if ("-XX:+UseSerialGC".equals(a)) serial = true;
-      else if ("-XX:-UseSerialGC".equals(a) || "-XX:+UseG1GC".equals(a) || "-XX:+UseParallelGC".equals(a)
-          || "-XX:+UseZGC".equals(a) || "-XX:+UseShenandoahGC".equals(a)) {
-        serial = false;
-      }
-    }
-    return serial;
+    var vm = java.lang.management.ManagementFactory.getPlatformMXBean(com.sun.management.HotSpotDiagnosticMXBean.class);
+    return vm != null && Boolean.parseBoolean(vm.getVMOption("UseSerialGC").getValue());
   }
 
   private static synchronized boolean ready() {
