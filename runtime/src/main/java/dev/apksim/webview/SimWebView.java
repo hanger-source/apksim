@@ -1460,6 +1460,11 @@ final class SimWebView {
     if (page != null) Mac.nativeTap(page.id(), sent(r -> then.accept(json(r))), script, x, y);
   }
 
+  /** WebKit hit-tests inside a foreign frame. All coordinates are in CSS pixels. */
+  void wheel(float x, float y, int dx, int dy) {
+    if (page != null && (dx != 0 || dy != 0)) Mac.nativeWheel(page.id(), sent(r -> {}), x, y, dx, dy);
+  }
+
   void text(int what, String text, int start, int length) {
     if (page != null) Mac.nativeText(page.id(), sent(r -> {}), what, text, start, length);
   }

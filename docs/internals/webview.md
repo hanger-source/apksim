@@ -224,6 +224,10 @@ dropped, or a drag would jump back. `window.scrollY` is a whole number of CSS pi
   (`rest`); taken after every step, a slow drag would never leave the first place.
 - A finger a parent took, or whose document went, scrolls and flings nothing with the answers that still come
   (`Finger.cancelled`); nor does the one before a finger that is down.
+- On Mac, a hit that ends at an iframe boundary leaves scrolling to WebKit. `PageInput` sends pixel wheel events to that
+  WKWebView at the initial contact for a drag and its fling, or at the pointer for a wheel. The outer document cannot inspect
+  the child. In particular its own available scrolling space does not make it the first target. The offline `web.cross`
+  fixture uses two loopback origins and measures each document separately.
 - The end of a swipe is no user activation: webview.m asks the page first whether it has begun to scroll (`own`), as
   Java may not have heard.
 
@@ -591,7 +595,7 @@ gives a page the first of a stream only once it has some of it (1 byte was not e
   itself), but a moment after `onPageFinished`: drawn within that call it is still empty.
 - Touch and pointer events of a finger are not trusted ones; a page that asks `isTrusted` of them sees it. A second tap is a click of
   its own, not `dblclick`. `matchMedia('(pointer: coarse)')` and `hover` answer for a Mac's mouse.
-- A frame of another origin gets the click and the keys, not the touch events, and nothing scrolls in it by a drag.
+- A frame of another origin receives clicks, keys and scrolling. Its scripts do not receive the simulated touch events.
 - The page is not in the accessibility tree: `nodes` and `tap-text` do not see its text.
 - An input method's `setSelection` does nothing in a `contenteditable`.
 - No console messages, find, zoom, `WebMessagePort`. `androidx.webkit`'s feature queries answer as before.

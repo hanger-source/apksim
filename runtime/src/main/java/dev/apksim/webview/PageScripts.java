@@ -16,7 +16,7 @@ final class PageScripts {
   /**
    * One call per MotionEvent, {@code touch(kind, id, points, dx, dy, tap)}: points are [id, x, y] in CSS pixels of the view, and
    * dx, dy how far the finger has come since it left the slop. The answer has p (the page took it: no scroll, no click),
-   * s (what scrolls: 1 an element of the page, which is scrolled here, 2 the page itself, which is Java's to scroll) with
+   * s (what scrolls: 1 an element here, 2 the Android view, 3 a frame only WebKit can reach) with
    * a (0 both ways, 1 across only, 2 up and down only, 3 neither), for the first finger h (WebView.getHitTestResult), and for a
    * tap click and g (a field whose picker there is none of here).
    *
@@ -71,6 +71,7 @@ final class PageScripts {
         }
         const points = new Map();
         let next = 1000, taken = false, lastNo = false, noMouse = false, cancelled = false, box = null, from = null, way = null, clicking = false;
+        const frame = t => t && (t.localName === 'iframe' || t.localName === 'frame');
 
         // The innermost element at a place, through shadow roots and the frames a script may enter, and that frame's corner.
         function at(x, y) {
@@ -82,7 +83,7 @@ final class PageScripts {
               t = i;
             }
             let c = null;
-            try { c = t && (t.localName === 'iframe' || t.localName === 'frame') && t.contentWindow[KEY] ? t.contentDocument : null; } catch (e) {}
+            try { c = frame(t) && t.contentWindow[KEY] ? t.contentDocument : null; } catch (e) {}
             if (!c) return {t: t || d.documentElement || d, ox, oy};
             const r = t.getBoundingClientRect();
             ox += r.left + t.clientLeft;
@@ -211,13 +212,17 @@ final class PageScripts {
             if (!cancelled) pointer('pointermove', p, {buttons: 1});
           }
           const no = lastNo = moved.length ? touches('touchmove', moved, !cancelled) || taken : lastNo;
+          const p = points.values().next().value;
           if (cancelled) {
             if (box) scroll([-dx, -dy]);
-            return {p: false, s: box ? 1 : 2};
+            return {p: false, s: box ? 1 : p && frame(p.t) ? 3 : 2};
           }
           if (no || points.size !== 1 || (!dx && !dy)) return {p: no, s: 0};
-          const p = [...points.values()][0], rail = Math.abs(dy) > 1.25 * Math.abs(dx) ? 2 : Math.abs(dx) > 1.25 * Math.abs(dy) ? 1 : 0;
-          const n = scroller(p.t, rail === 2 ? 0 : -dx, rail === 1 ? 0 : -dy), pan = pans(p.t, n);
+          const rail = Math.abs(dy) > 1.25 * Math.abs(dx) ? 2 : Math.abs(dx) > 1.25 * Math.abs(dy) ? 1 : 0;
+          // at() descends into accessible documents. At a frame boundary only
+          // WebKit can hit-test inside, even when the outer page has room.
+          const child = frame(p.t);
+          const n = child ? null : scroller(p.t, rail === 2 ? 0 : -dx, rail === 1 ? 0 : -dy), pan = pans(p.t, n);
           const x = pan[0] && rail !== 2, y = pan[1] && rail !== 1;
           if (!x && !y) return {p: false, s: 0};
           pointer('pointercancel', p, {cancelable: false});  // the browser has the finger now
@@ -225,9 +230,9 @@ final class PageScripts {
           cancelled = true;
           box = n;
           from = n ? [n.scrollLeft, n.scrollTop] : null;
-          way = ways(n);
+          way = child ? [true, true] : ways(n);
           way = [x && way[0], y && way[1]];
-          return {p: false, s: n ? 1 : 2, a: way[0] ? way[1] ? 0 : 1 : way[1] ? 2 : 3};
+          return {p: false, s: child ? 3 : n ? 1 : 2, a: way[0] ? way[1] ? 0 : 1 : way[1] ? 2 : 3};
         }
         function end(id, x, y, tap, type) {
           const p = points.get(id);
@@ -291,6 +296,7 @@ final class PageScripts {
           flingFrom() { if (box) from = [box.scrollLeft, box.scrollTop]; return ''; },
           wheel(x, y, dx, dy) {
             const {t, ox, oy} = at(x, y), w = view(t);
+            if (frame(t)) return 'frame';
             const e = new w.WheelEvent('wheel', {deltaX: dx, deltaY: dy, clientX: x - ox, clientY: y - oy, screenX: x, screenY: y, view: w, bubbles: true, cancelable: true, composed: true});
             fire.call(t, e);
             if (e.defaultPrevented) return '';

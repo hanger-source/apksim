@@ -1213,9 +1213,9 @@ static BOOL flag(WKNavigationAction *action, NSString *name) {  // a private one
   BOOL redirect = flag(action, @"_isRedirect"), gesture = !redirect && flag(action, @"_isUserInitiated");  // as on Android
   BOOL mine = main && !redirect && [self isAppLoad:action];
   if (main && !mine) drops = 0;
-  BOOL again = action.navigationType == WKNavigationTypeReload || action.navigationType == WKNavigationTypeFormSubmitted
+  BOOL revisit = action.navigationType == WKNavigationTypeReload || action.navigationType == WKNavigationTypeFormSubmitted
       || action.navigationType == WKNavigationTypeFormResubmitted;
-  BOOL inPage = !again && !redirect && [urlString(url) containsString:@"#"] && [withoutFragment(url) isEqualToString:withoutFragment(main ? self.there : action.targetFrame.request.URL)];
+  BOOL inPage = !revisit && !redirect && [urlString(url) containsString:@"#"] && [withoutFragment(url) isEqualToString:withoutFragment(main ? self.there : action.targetFrame.request.URL)];
   BOOL script = [scheme isEqualToString:@"javascript"], empty = !main && [scheme isEqualToString:@"about"];
   if (mine && action.navigationType == WKNavigationTypeBackForward && ![action.request.HTTPMethod ?: @"GET" isEqualToString:@"GET"]) {
     refusing(^{ decisionHandler(WKNavigationActionPolicyCancel, preferences); });  // nothing is posted again by going back
@@ -1375,13 +1375,13 @@ static BOOL flag(WKNavigationAction *action, NSString *name) {  // a private one
 // rests cost a load more than a hundred.
 - (void)dropped {
   if (!starting || begun || coming) return;
-  void (^again)(SimWebView *) = appLoad;
-  if (again && !held && ++drops < 100) {
-    again(self);
+  void (^retryLoad)(SimWebView *) = appLoad;
+  if (retryLoad && !held && ++drops < 100) {
+    retryLoad(self);
     return;
   }
   [self settled];
-  if (again && !held) [self failed:[NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorUnknown userInfo:nil] of:0 at:address before:YES];
+  if (retryLoad && !held) [self failed:[NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorUnknown userInfo:nil] of:0 at:address before:YES];
 }
 
 // A page that was let go may stay after all, and WebKit does not say so: it called window.stop() meanwhile, or asked to go
@@ -1801,14 +1801,30 @@ static NSString *methodOf(id load) {
            ^(id r, NSError *error) { then(); });
 }
 
+- (NSPoint)windowPoint:(float)x y:(float)y {
+  return [web convertPoint:NSMakePoint(x, web.isFlipped ? y : web.bounds.size.height - y) toView:nil];
+}
+
 - (void)mouse:(NSEventType)type x:(float)x y:(float)y {
-  NSPoint at = [web convertPoint:NSMakePoint(x, web.isFlipped ? y : web.bounds.size.height - y) toView:nil];
+  NSPoint at = [self windowPoint:x y:y];
   // Made here and handed to the view: no event of the Mac's.
   NSEvent *e = [NSEvent mouseEventWithType:type location:at modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:window.windowNumber
                                    context:nil eventNumber:0 clickCount:type == NSEventTypeMouseMoved ? 0 : 1 pressure:type == NSEventTypeLeftMouseDown];
   if (type == NSEventTypeLeftMouseDown) [web mouseDown:e];
   else if (type == NSEventTypeLeftMouseUp) [web mouseUp:e];
   else [web mouseMoved:e];
+}
+
+// Only WebKit can route a scroll inside a child of another origin. A wheel
+// created here has no associated window: give it the window-local point,
+// flipped from AppKit's lower left, and hand it directly to this web view.
+- (void)wheelAt:(float)x y:(float)y dx:(int)dx dy:(int)dy {
+  NSPoint at = [self windowPoint:x y:y];
+  CGEventRef wheel = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitPixel, 2, -dy, -dx);
+  if (!wheel) return;
+  CGEventSetLocation(wheel, CGPointMake(at.x, NSMaxY(NSScreen.screens.firstObject.frame) - at.y));
+  [web scrollWheel:[NSEvent eventWithCGEvent:wheel]];
+  CFRelease(wheel);
 }
 
 // The mouse a tap is to a page after its touch: moved there, down, up, and WebKit's click, focus, link or form.
@@ -2816,6 +2832,15 @@ JNIEXPORT void JNICALL Java_dev_apksim_webview_Mac_nativeTap(JNIEnv *env, jclass
         if (!v || (answer.length && ![answer containsString:@"\"click\":true"])) done(answer);
         else [v clickAt:x y:y then:^{ done(answer); }];
       });
+    }];
+  });
+}
+
+JNIEXPORT void JNICALL Java_dev_apksim_webview_Mac_nativeWheel(JNIEnv *env, jclass c, jlong ident, jlong token, jfloat x, jfloat y, jint dx, jint dy) {
+  with(ident, ^(SimWebView *v) {
+    [v input:token do:^(SimWebView *v, Answer done) {
+      [v wheelAt:x y:y dx:dx dy:dy];
+      [v afterPage:@"false" then:^{ done(@""); }];
     }];
   });
 }

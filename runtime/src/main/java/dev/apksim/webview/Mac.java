@@ -504,6 +504,8 @@ public final class Mac {
   /** Runs the script; a click at x, y (CSS pixels) if its answer has "click":true. */
   static native void nativeTap(long id, long token, String script, float x, float y);
 
+  static native void nativeWheel(long id, long token, float x, float y, int dx, int dy);
+
   /** what: 0 the text goes in, in place of a composed one; 1 it is the composed one, from `start` for `length`, or where that was (-1); 2 the composed one stays. */
   static native void nativeText(long id, long token, int what, String text, int start, int length);
 

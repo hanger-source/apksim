@@ -21,7 +21,7 @@ import org.json.JSONObject;
  * An element of the page with a scroll position of its own is scrolled in the page and never seen by the View.
  */
 final class PageInput {
-  private static final int PAGE = 2, ELEMENT = 1;  // what a finger scrolls, as PageScripts.PAGE says it
+  private static final int ELEMENT = 1, PAGE = 2, FRAME = 3;  // what a finger scrolls, as PageScripts.PAGE says it
   /** AwScrollOffsetManager's: how much of a page stays in view, and how fast pageDown() goes there. */
   private static final int PAGE_OVERLAP = 24, SPEED_PER_SECOND = 480, LONGEST_MS = 750;
 
@@ -36,7 +36,9 @@ final class PageInput {
   private int orders;        // scrolls the page was told; its reports name the last it has done
   private boolean telling;   // one is on its way: the next waits and is then the newest
   private OverScroller scroller;
-  private boolean elementFling, flingSent;
+  private int flingTarget = PAGE;
+  private boolean flingSent;
+  private float frameX, frameY;
   private int flungX, flungY;
   private Finger finger;     // on the view
   private Finger last;       // it, or the one before: the page may still have moves of it
@@ -58,7 +60,7 @@ final class PageInput {
     final VelocityTracker velocity = VelocityTracker.obtain();
     float x, y;            // where it is
     float fromX, fromY;    // where a scroll counts from: the place it left the slop
-    float doneX, doneY;    // how far of that the page's own scroll has gone
+    int doneX, doneY;      // distance already delivered, in the receiving view's units
     boolean tap = true;    // it may still be one
     boolean moved, several, taken, up;
     boolean asking;        // a move is with the page
@@ -134,7 +136,7 @@ final class PageInput {
       f.fromY = f.downY + dy * slop / far;
     }
     if (!f.moved && !f.several) return;  // Chromium keeps moves within the slop from the page
-    if (f.scrolls == PAGE) scrollPage(f);
+    scrollFinger(f);
     if (!f.asking) {
       ask(f, e);
       return;
@@ -156,7 +158,7 @@ final class PageInput {
           f.fromX = atX;
           f.fromY = atY;
         }
-        if (f.scrolls == PAGE) scrollPage(f);
+        scrollFinger(f);
       }
       MotionEvent next = f.latest;
       f.latest = null;
@@ -181,13 +183,13 @@ final class PageInput {
     end(f);
     boolean tap = f.tap && !f.taken;
     if (f.moved) {
-      if (f.scrolls == PAGE) scrollPage(f);
+      scrollFinger(f);
       page.call(touchScript(1, e, 0, f.x - f.fromX, f.y - f.fromY, false), false, r -> {
         if (f.cancelled) return;
         if (f.scrolls == 0) {
           f.scrolls = r.optInt("s");
           f.axis = r.optInt("a");
-          if (f.scrolls == PAGE) scrollPage(f);
+          scrollFinger(f);
         }
         if (f.scrolls != 0) fling(f);
       });
@@ -276,12 +278,17 @@ final class PageInput {
 
   // ---------------------------------------------------------------- scrolling
 
-  private void scrollPage(Finger f) {
+  private void scrollFinger(Finger f) {
+    if (f.scrolls != PAGE && f.scrolls != FRAME) return;
     float wantX = f.axis >= 2 ? 0 : f.fromX - f.x, wantY = f.axis % 2 == 1 ? 0 : f.fromY - f.y;
-    int dx = Math.round(wantX - f.doneX), dy = Math.round(wantY - f.doneY);
+    // Round the distance from the start, not each move. A frame takes CSS
+    // pixels at the original contact, even when the finger leaves its bounds.
+    float scale = f.scrolls == FRAME ? density : 1;
+    int dx = Math.round(wantX / scale) - f.doneX, dy = Math.round(wantY / scale) - f.doneY;
     f.doneX += dx;
     f.doneY += dy;
-    scrollBy(dx, dy, true);
+    if (f.scrolls == FRAME) page.wheel(f.downX / density, f.downY / density, dx, dy);
+    else scrollBy(dx, dy, true);
   }
 
   /** Through View.overScrollBy, as Chromium does: apps override it and onOverScrolled. */
@@ -332,7 +339,7 @@ final class PageInput {
     if (Math.abs(x - view.getScrollX()) < density && Math.abs(y - view.getScrollY()) < density) return;
     toldX = x;
     toldY = y;
-    if (scroller != null && !elementFling) scroller.forceFinished(true);
+    if (scroller != null && flingTarget == PAGE) scroller.forceFinished(true);
     access.super_scrollTo(x, y);
   }
 
@@ -351,16 +358,21 @@ final class PageInput {
     f.flung = true;
     int least = config.getScaledMinimumFlingVelocity();
     int vx = f.axis >= 2 || Math.abs(f.vx) < least ? 0 : Math.round(-f.vx), vy = f.axis % 2 == 1 || Math.abs(f.vy) < least ? 0 : Math.round(-f.vy);
-    if (vx != 0 || vy != 0) fling(vx, vy, f.scrolls == ELEMENT);
+    if (vx == 0 && vy == 0) return;
+    if (f.scrolls == FRAME) {
+      frameX = f.downX / density;
+      frameY = f.downY / density;
+    }
+    fling(vx, vy, f.scrolls);
   }
 
-  private void fling(int vx, int vy, boolean element) {
+  private void fling(int vx, int vy, int target) {
     if (scroller == null) scroller = new OverScroller(view.getContext());
-    elementFling = element;
+    flingTarget = target;
     flungX = flungY = 0;
     flingSent = false;
-    if (element) {
-      page.call(script("flingFrom()"), false, r -> {});
+    if (target != PAGE) {
+      if (target == ELEMENT) page.call(script("flingFrom()"), false, r -> {});
       scroller.fling(0, 0, vx, vy, Integer.MIN_VALUE, Integer.MAX_VALUE, Integer.MIN_VALUE, Integer.MAX_VALUE);
     } else {
       scroller.fling(view.getScrollX(), view.getScrollY(), vx, vy, 0, maxX, 0, maxY);
@@ -381,7 +393,12 @@ final class PageInput {
       rest();
       return;
     }
-    if (elementFling) {
+    if (flingTarget == FRAME) {
+      int x = Math.round(scroller.getCurrX() / density), y = Math.round(scroller.getCurrY() / density);
+      page.wheel(frameX, frameY, x - flungX, y - flungY);
+      flungX = x;
+      flungY = y;
+    } else if (flingTarget == ELEMENT) {
       flungX = scroller.getCurrX();
       flungY = scroller.getCurrY();
       if (!flingSent) sendFling();
@@ -397,14 +414,14 @@ final class PageInput {
     flingSent = true;
     page.callText(script("fling(" + css(x) + "," + css(y) + ")"), r -> {
       flingSent = false;
-      if (scroller != of || !elementFling) return;
+      if (scroller != of || flingTarget != ELEMENT) return;
       if (r.equals("false") && !of.isFinished()) of.forceFinished(true);  // at its end
       else if (x != flungX || y != flungY) sendFling();
     });
   }
 
   void flingScroll(int vx, int vy) {
-    fling(vx, vy, false);
+    fling(vx, vy, PAGE);
   }
 
   /** WebView.pageUp and pageDown: by a view's height less a little, or to the end. */
@@ -414,7 +431,7 @@ final class PageInput {
     int to = Math.clamp(toEnd ? (down ? maxY : 0) : y + (down ? step : -step), 0, maxY);
     if (to == y) return false;
     if (scroller == null) scroller = new OverScroller(view.getContext());
-    elementFling = false;
+    flingTarget = PAGE;
     scroller.startScroll(x, y, 0, to - y, Math.min(Math.abs(to - y) * 1000 / SPEED_PER_SECOND, LONGEST_MS));
     view.postInvalidateOnAnimation();
     return true;
@@ -434,8 +451,10 @@ final class PageInput {
     float dx = e.getAxisValue(MotionEvent.AXIS_HSCROLL) * access.getHorizontalScrollFactor();
     float dy = -e.getAxisValue(MotionEvent.AXIS_VSCROLL) * access.getVerticalScrollFactor();
     stopFling();
-    page.callText(script("wheel(" + css(e.getX()) + "," + css(e.getY()) + "," + css(dx) + "," + css(dy) + ")"), r -> {
-      scrollBy(r.contains("x") ? Math.round(dx) : 0, r.contains("y") ? Math.round(dy) : 0, false);
+    float x = e.getX(), y = e.getY();
+    page.callText(script("wheel(" + css(x) + "," + css(y) + "," + css(dx) + "," + css(dy) + ")"), r -> {
+      if (r.equals("frame")) page.wheel(x / density, y / density, Math.round(dx / density), Math.round(dy / density));
+      else scrollBy(r.contains("x") ? Math.round(dx) : 0, r.contains("y") ? Math.round(dy) : 0, false);
     });
     return true;
   }
