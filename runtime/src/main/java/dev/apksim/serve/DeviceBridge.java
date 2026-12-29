@@ -501,8 +501,8 @@ public final class DeviceBridge {
           return "ok";
         }
         case "wheel" -> {
-          if (a.length != 4) return "error: usage: wheel X Y AMOUNT";
-          scroll(Float.parseFloat(a[1]), Float.parseFloat(a[2]), Float.parseFloat(a[3]));
+          if (a.length != 4 && a.length != 5) return "error: usage: wheel X Y VERTICAL [HORIZONTAL]";
+          scroll(Float.parseFloat(a[1]), Float.parseFloat(a[2]), Float.parseFloat(a[3]), a.length == 5 ? Float.parseFloat(a[4]) : 0);
           return "ok";
         }
         case "key" -> {
@@ -591,12 +591,15 @@ public final class DeviceBridge {
     sendControl(b.array());
   }
 
-  /** apksim's wheel amount is AXIS_VSCROLL's (notches, up positive); scrcpy's is a 16-bit fraction of 16 notches. */
-  private void scroll(float x, float y, float amount) {
-    float v = Math.max(-16, Math.min(16, amount)) / 16f;
+  /** scrcpy encodes each wheel axis as a signed 16-bit fraction of 16 notches, horizontal first. */
+  private static short scrollAxis(float notches) {
+    return (short) Math.max(-0x8000, Math.min(0x7fff, Math.round(notches * (0x8000 / 16f))));
+  }
+
+  private void scroll(float x, float y, float vertical, float horizontal) {
     java.nio.ByteBuffer b = java.nio.ByteBuffer.allocate(21);
     b.put(TYPE_INJECT_SCROLL).putInt(Math.round(x)).putInt(Math.round(y)).putShort((short) width).putShort((short) height)
-        .putShort((short) 0).putShort((short) Math.max(-0x8000, Math.min(0x7fff, Math.round(v * 0x8000)))).putInt(0);
+        .putShort(scrollAxis(horizontal)).putShort(scrollAxis(vertical)).putInt(0);
     sendControl(b.array());
   }
 

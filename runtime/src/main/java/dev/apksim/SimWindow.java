@@ -44,10 +44,14 @@ final class SimWindow {
    */
   static final float PASTED = 1;
 
-  /** Raw input in device pixels. */
-  record Event(int type, float x, float y, float value) {}
+  /** Device pixel positions. For a wheel, value is positive up and horizontal is positive right, both in notches. */
+  record Event(int type, float x, float y, float value, float horizontal) {
+    Event(int type, float x, float y, float value) { this(type, x, y, value, 0); }
 
-  private static final float[] SLOT = new float[5];
+    boolean sameWheelPoint(Event other) {
+      return type == WHEEL && other != null && other.type == WHEEL && other.x == x && other.y == y;
+    }
+  }
   private static volatile WindowBackend window;
   private static WindowBackend viewer;
 
@@ -126,7 +130,14 @@ final class SimWindow {
     }
     public long present(ByteBuffer pixels, long damage) { return nativePresent(pixels, damage); }
     public void trimSurfaces() { nativeTrimSurfaces(); }
-    public boolean poll(float[] event) { return nativePoll(event) != 0; }
+    private final float[] slot = new float[5];
+    public Input poll() {
+      if (nativePoll(slot) == 0) return null;
+      long at = System.nanoTime() - (long) (slot[4] * 1e6);
+      Event event = (int) slot[0] == SCROLL_PIXELS ? new Event(WHEEL, slot[1], slot[2], slot[3] / wheelPixels())
+          : new Event((int) slot[0], slot[1], slot[2], slot[3]);
+      return new Input(event, at);
+    }
     public int exposure() { return nativeWindowExposure(); }
     public String state() { return nativeWindowState(); }
     public String displayInfo() { return nativeDisplayInfo(); }
@@ -204,7 +215,7 @@ final class SimWindow {
     viewerPixels.flip();
     // Nothing else reads the window's events in a test run: drain them. The window cannot be resized by its edges
     // (nativeOpenFixed), and its menu's zoom is Cocoa's alone, so nothing here waits on Cocoa.
-    while (viewer.poll(SLOT)) {}
+    while (viewer.poll() != null) {}
     viewer.present(viewerPixels, 0);
   }
 
@@ -248,14 +259,16 @@ final class SimWindow {
 
   /** The event {@link #poll} returns next, left in the queue. */
   static Event peek() {
-    while (ahead == null && window != null && window.poll(SLOT)) {
-      aheadNanos = System.nanoTime() - (long) (SLOT[4] * 1e6);
-      if (!Control.acceptsWindowInput((int) SLOT[0], aheadNanos)) {
-        if ((int) SLOT[0] == CLOSE) window.setMode(mode("hide"));
+    while (ahead == null && window != null) {
+      WindowBackend.Input input = window.poll();
+      if (input == null) break;
+      aheadNanos = input.atNanos();
+      int type = input.event().type();
+      if (!Control.acceptsWindowInput(type, aheadNanos)) {
+        if (type == CLOSE) window.setMode(mode("hide"));
         continue;
       }
-      ahead = (int) SLOT[0] == SCROLL_PIXELS ? new Event(WHEEL, SLOT[1], SLOT[2], SLOT[3] / wheelPixels())
-          : new Event((int) SLOT[0], SLOT[1], SLOT[2], SLOT[3]);
+      ahead = input.event();
     }
     return ahead;
   }

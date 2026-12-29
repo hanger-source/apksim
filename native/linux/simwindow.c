@@ -141,7 +141,7 @@ static bool logical_size(int w, int h) {
 JNIEXPORT jstring JNICALL JNI(init)(JNIEnv *env, jobject self, jint w, jint h, jfloat scale,
                                     jbyteArray title, jboolean viewer, jboolean integrated) {
   jclass type = (*env)->GetObjectClass(env, self);
-  on_input = (*env)->GetMethodID(env, type, "input", "(IFFFJ)V");
+  on_input = (*env)->GetMethodID(env, type, "input", "(IFFFFJ)V");
   on_exposed = (*env)->GetMethodID(env, type, "exposed", "(I)V");
   if (!on_input || !on_exposed) return NULL;
   SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
@@ -354,10 +354,14 @@ JNIEXPORT jbyteArray JNICALL JNI(captureRgb)(JNIEnv *env, jclass cls, jintArray 
   return result;
 }
 
-static void send(JNIEnv *env, jobject self, int type, float x, float y, float value, Uint64 timestamp) {
+static void send_input(JNIEnv *env, jobject self, int type, float x, float y, float value, float horizontal, Uint64 timestamp) {
   Uint64 now = SDL_GetTicksNS();
   jlong age = timestamp && now > timestamp ? (jlong)(now - timestamp) : 0;
-  (*env)->CallVoidMethod(env, self, on_input, type, (double)x, (double)y, (double)value, age);
+  (*env)->CallVoidMethod(env, self, on_input, type, (double)x, (double)y, (double)value, (double)horizontal, age);
+}
+
+static void send(JNIEnv *env, jobject self, int type, float x, float y, float value, Uint64 timestamp) {
+  send_input(env, self, type, x, y, value, 0, timestamp);
 }
 
 static void text(JNIEnv *env, jobject self, const char *str, bool pasted, Uint64 timestamp) {
@@ -505,9 +509,12 @@ static void dispatch(JNIEnv *env, jobject self, SDL_Event *e) {
     case SDL_EVENT_MOUSE_WHEEL:
       if (!SDL_ConvertEventToRenderCoordinates(renderer, e)) break;
       to_device(&e->wheel.mouse_x, &e->wheel.mouse_y);
-      if (inside(e->wheel.mouse_x, e->wheel.mouse_y))
-        send(env, self, WHEEL, e->wheel.mouse_x, e->wheel.mouse_y,
-             e->wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -e->wheel.y : e->wheel.y, at);
+      if (inside(e->wheel.mouse_x, e->wheel.mouse_y)) {
+        // SDL's floating-point deltas keep sub-notch input and both axes of a single gesture.
+        float sign = e->wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -1.f : 1.f;
+        send_input(env, self, WHEEL, e->wheel.mouse_x, e->wheel.mouse_y,
+                   sign * e->wheel.y, sign * e->wheel.x, at);
+      }
       break;
     case SDL_EVENT_KEY_DOWN:
       key(env, self, &e->key);

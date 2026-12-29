@@ -14,7 +14,9 @@ interface WindowBackend {
   long present(ByteBuffer pixels, long damage);
   /** Release unused staging buffers without losing the displayed or queued image. */
   void trimSurfaces();
-  boolean poll(float[] event);
+  /** Time of input on the host's monotonic clock, before it waited in the window queue. */
+  record Input(SimWindow.Event event, long atNanos) {}
+  Input poll();
   int exposure();
   String state();
   String displayInfo();

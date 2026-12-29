@@ -301,7 +301,10 @@ def run_step(c, step, timeout, by_coordinates=False):
     elif d == "back":
         r = c("back")
     elif d == "wheel":
-        r = c("wheel {} {} {}".format(*step["at"], step["amount"]))
+        wheel = "wheel {} {} {}".format(*step["at"], step["amount"])
+        if "horizontal" in step:
+            wheel += " {}".format(step["horizontal"])
+        r = c(wheel)
     elif d == "rotary":
         r = c(f"rotary {step['amount']}")
     elif d == "command":

@@ -14,7 +14,6 @@ import java.util.function.Supplier;
  * One pending frame replaces the previous one, never the frame being displayed.
  */
 final class SdlWindow implements WindowBackend {
-  private record Input(int type, float x, float y, float value, long at) {}
   private final ArrayDeque<Input> input = new ArrayDeque<>();
   private final ConcurrentLinkedQueue<Runnable> actions = new ConcurrentLinkedQueue<>();
   private final boolean viewer;
@@ -205,7 +204,7 @@ final class SdlWindow implements WindowBackend {
     if (!viewer) Host.wake();
   }
 
-  private void input(int type, float x, float y, float value, long ageNanos) {
+  private void input(int type, float x, float y, float value, float horizontal, long ageNanos) {
     if (type == SimWindow.CLOSE && (hideOnClose || viewer)) {
       mode(SimWindow.mode("hide"));
       return;
@@ -213,26 +212,21 @@ final class SdlWindow implements WindowBackend {
     if (viewer) return;
     long at = System.nanoTime() - ageNanos;
     synchronized (input) {
-      Input last = input.peekLast();
-      if (last != null && last.type == type) {
-        if (type == SimWindow.MOVE) input.removeLast();
-        if (type == SimWindow.WHEEL && last.x == x && last.y == y) value += input.removeLast().value;
+      SimWindow.Event event = new SimWindow.Event(type, x, y, value, horizontal);
+      SimWindow.Event last = input.isEmpty() ? null : input.getLast().event();
+      if (type == SimWindow.MOVE && last != null && last.type() == type) input.removeLast();
+      if (event.sameWheelPoint(last)) {
+        input.removeLast();
+        event = new SimWindow.Event(type, x, y, value + last.value(), horizontal + last.horizontal());
       }
-      input.addLast(new Input(type, x, y, value, at));
+      if (type == SimWindow.WHEEL && event.value() == 0 && event.horizontal() == 0) return;
+      input.addLast(new Input(event, at));
     }
     Host.wake();
   }
 
-  public boolean poll(float[] event) {
-    Input next;
-    synchronized (input) { next = input.pollFirst(); }
-    if (next == null) return false;
-    event[0] = next.type;
-    event[1] = next.x;
-    event[2] = next.y;
-    event[3] = next.value;
-    event[4] = (System.nanoTime() - next.at) / 1e6f;
-    return true;
+  public Input poll() {
+    synchronized (input) { return input.pollFirst(); }
   }
 
   public String state() { return call(SdlWindow::describe); }
@@ -256,7 +250,7 @@ final class SdlWindow implements WindowBackend {
   public boolean floating() { return call(SdlWindow::onTop); }
   public void zoom(int how) { run(() -> magnify(how)); }
   public void closeHides(boolean hide) { hideOnClose = hide; }
-  public void close() { run(() -> input(SimWindow.CLOSE, 0, 0, 0, 0)); }
+  public void close() { run(() -> input(SimWindow.CLOSE, 0, 0, 0, 0, 0)); }
   public void snapshot(String path) {
     int[] size = new int[2];
     byte[] pixels = call(() -> {
