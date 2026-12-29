@@ -18,6 +18,7 @@ import javafx.scene.input.MouseEvent;
 import javafx.scene.input.PickResult;
 import javafx.scene.input.ScrollEvent;
 import javafx.scene.web.AndroidImages;
+import javafx.scene.web.AndroidLoadError;
 import javafx.scene.web.AndroidNavigation;
 import javafx.scene.web.AndroidSurface;
 import javafx.scene.web.WebEngine;
@@ -90,6 +91,8 @@ final class FxPage implements Runnable {
       view.setContextMenuEnabled(false);
       view.setZoom(density);
       engine = view.getEngine();
+      AndroidLoadError.listen(view, error -> post(app -> app.failed(error)),
+          response -> post(app -> app.httpError(response)));
       engine.setUserDataDirectory(data);
       engine.setCreatePopupHandler(p -> null);
       engine.setConfirmHandler(message -> false);
@@ -150,12 +153,9 @@ final class FxPage implements Runnable {
             post(app -> { app.history(index, size); app.finished(to); });
             report("document loaded " + AndroidImages.status(engine));
           }
-          case FAILED -> {
-            AndroidNavigation.clear(engine);
-            Throwable cause = worker.getException();
-            String reason = cause == null ? "navigation failed" : cause.getClass().getSimpleName();
-            post(app -> app.failed(to, reason));
-          }
+          // WebKit's page listener reports the main-frame failure with its
+          // request. Do not notify the client again from the load worker.
+          case FAILED -> AndroidNavigation.clear(engine);
           case CANCELLED -> {
             AndroidNavigation.clear(engine);
             report("load stopped");

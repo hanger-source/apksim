@@ -22,9 +22,9 @@ public final class AndroidSurface implements HostInterface {
   private final BiConsumer<int[], Runnable> receiver;
   private EmbeddedStageInterface stage;
   private EmbeddedSceneInterface scene;
-  private IntBuffer pending, spare;
+  private IntBuffer writer, spare;
   private int width, height;
-  private boolean busy;
+  private boolean ready, busy;
 
   public AndroidSurface(WebView view, int width, int height, BiConsumer<int[], Runnable> receiver) {
     this.view = view;
@@ -41,7 +41,8 @@ public final class AndroidSurface implements HostInterface {
     synchronized (this) {
       width = w;
       height = h;
-      pending = spare = null;
+      writer = spare = null;
+      ready = false;
     }
     view.resize(w, h);
     if (stage != null) stage.setSize(w, h);
@@ -51,7 +52,7 @@ public final class AndroidSurface implements HostInterface {
   public void show() { window.show(); }
   public void hide() { window.hide(); discard(); }
 
-  public synchronized void discard() { pending = null; }
+  public synchronized void discard() { ready = false; }
 
   @Override public void setEmbeddedStage(EmbeddedStageInterface peer) {
     stage = peer;
@@ -61,7 +62,8 @@ public final class AndroidSurface implements HostInterface {
   @Override public void setEmbeddedScene(EmbeddedSceneInterface peer) {
     synchronized (this) {
       scene = peer;
-      pending = spare = null;
+      writer = spare = null;
+      ready = false;
     }
     if (scene == null) return;
     if (scene.getPixelFormat().getType() != PixelFormat.Type.INT_ARGB_PRE)
@@ -75,15 +77,10 @@ public final class AndroidSurface implements HostInterface {
   // for pixels from the FX thread can wait behind the next full software paint.
   @Override public synchronized void repaint() {
     if (scene == null) return;
-    if (pending == null) {
-      pending = spare != null ? spare : IntBuffer.allocate(width * height);
-      spare = null;
-    }
-    if (!scene.getPixels(pending.clear(), width, height) || pending.hasRemaining()) {
-      pending = null;
-      return;
-    }
-    if (!busy) {
+    if (writer == null) writer = IntBuffer.allocate(width * height);
+    // Validity of the latest paint is independent of ownership of the buffer.
+    ready = scene.getPixels(writer.clear(), width, height) && !writer.hasRemaining();
+    if (ready && !busy) {
       busy = true;
       Platform.runLater(this::deliver);
     }
@@ -94,16 +91,23 @@ public final class AndroidSurface implements HostInterface {
   private void deliver() {
     IntBuffer frame;
     synchronized (this) {
-      frame = pending;
-      pending = null;
-      if (frame == null) { busy = false; return; }
+      if (!ready) { busy = false; return; }
+      ready = false;
+      frame = writer;
+      writer = spare;
+      spare = null;
     }
     receiver.accept(frame.array(), () -> consumed(frame));
   }
 
   private synchronized void consumed(IntBuffer frame) {
-    if (scene != null && frame.capacity() == width * height) spare = frame;
-    if (pending == null) busy = false;
+    // When a two-frame burst ends, keep both slots. Returning the last frame
+    // to a single spare slot would evict the first one on every burst.
+    if (scene != null && frame.capacity() == width * height) {
+      if (writer == null) writer = frame;
+      else spare = frame;
+    }
+    if (!ready) busy = false;
     else Platform.runLater(this::deliver);
   }
 

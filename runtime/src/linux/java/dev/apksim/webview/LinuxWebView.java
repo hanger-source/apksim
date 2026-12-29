@@ -3,6 +3,7 @@ package dev.apksim.webview;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.InputDevice;
@@ -21,9 +22,11 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import java.lang.ref.Cleaner;
 import java.nio.IntBuffer;
+import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.regex.Pattern;
+import javafx.scene.web.AndroidLoadError;
 import org.robolectric.fakes.RoboWebMessagePort;
 import org.robolectric.fakes.RoboWebSettings;
 
@@ -50,6 +53,9 @@ final class LinuxWebView {
   private boolean attached, paused, visible, dragging, editable, password, frameReady;
   private float downX, downY, lastX, lastY;
   private int generation, progress, contentWidth, contentHeight, index, entries;
+  private final EnumMap<AndroidLoadError.Kind, Integer> resourceErrors = new EnumMap<>(AndroidLoadError.Kind.class);
+  private int failedResources;
+  private boolean documentFinished;
   private String url, original, title;
   private volatile boolean destroyed;
 
@@ -201,7 +207,11 @@ final class LinuxWebView {
   }
 
   void started(String to) {
+    reportLateErrors();
     url = to;
+    failedResources = 0;
+    documentFinished = false;
+    resourceErrors.clear();
     progress = 0;
     client.onPageStarted(web, to, null);
   }
@@ -229,6 +239,10 @@ final class LinuxWebView {
 
   void finished(String to) {
     int current = generation;
+    System.err.println("[apksim] webview: Linux document finished, failed resources so far=" + failedResources
+        + (resourceErrors.isEmpty() ? "" : " " + resourceErrors));
+    documentFinished = true;
+    resourceErrors.clear();
     progress(100);
     if (!destroyed && current == generation) client.onPageFinished(web, to);
   }
@@ -236,6 +250,43 @@ final class LinuxWebView {
   void failed(String to, String reason) {
     System.err.println("[apksim] webview: Linux failed: " + reason);
     client.onReceivedError(web, WebViewClient.ERROR_UNKNOWN, reason, to);
+  }
+
+  void httpError(AndroidLoadError.Http load) {
+    var request = new WebResource.Request(Uri.parse(load.url()), load.main(), load.method(), false, false);
+    client.onReceivedHttpError(web, request,
+        WebResource.response(load.type(), load.encoding(), load.status(), load.headers()));
+  }
+
+  void failed(AndroidLoadError load) {
+    PageErrors error = switch (load.kind()) {
+      case LOOKUP -> PageErrors.LOOKUP;
+      case BAD_URL -> PageErrors.BAD_URL;
+      case TLS -> PageErrors.TLS;
+      case REFUSED -> PageErrors.REFUSED;
+      case UNREACHABLE -> PageErrors.UNREACHABLE;
+      case RESET -> PageErrors.RESET;
+      case TIMEOUT -> PageErrors.TIMEOUT;
+      case REDIRECTS -> PageErrors.REDIRECTS;
+      case NOT_FOUND -> PageErrors.NOT_FOUND;
+      case UNKNOWN -> PageErrors.FAILED;
+    };
+    // A single outage can affect dozens of images. Keep Android's callbacks
+    // one-for-one, but log each error kind only once per phase, without URLs.
+    if (!load.main()) failedResources++;
+    if (load.main() || resourceErrors.merge(load.kind(), 1, Integer::sum) == 1) {
+      System.err.println("[apksim] webview: Linux " + (load.main() ? "document" : "resource")
+          + " failed: " + error.text() + (!load.main() && documentFinished ? " after document finish" : ""));
+    }
+    var request = new WebResource.Request(Uri.parse(load.url()), load.main(), load.method(), false, false);
+    client.onReceivedError(web, request, new WebResource.Failure(error.code(), error.text()));
+  }
+
+  private void reportLateErrors() {
+    if (documentFinished && !resourceErrors.isEmpty()) {
+      System.err.println("[apksim] webview: Linux failed resources total=" + failedResources
+          + ", after document finish=" + resourceErrors);
+    }
   }
 
   void history(int current, int size) { index = current; entries = size; }
@@ -381,6 +432,7 @@ final class LinuxWebView {
   public void destroy() {
     if (destroyed) return;
     destroyed = true;
+    reportLateErrors();
     bridge.clear();
     if (cleanup != null) cleanup.clean();
     page = null;

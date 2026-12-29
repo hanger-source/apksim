@@ -25,7 +25,7 @@ if [[ -n "${APKSIM_OPENJFX:-}" ]]; then
   # Keep OpenJFX's internal embedding API accessible to the host module only.
   embed=(--add-exports=javafx.graphics/com.sun.javafx.{cursor,embed,stage}=javafx.web)
   "$JDK/bin/javac" --release 24 --module-path "$APKSIM_OPENJFX" --patch-module "javafx.web=$fx" \
-    "${embed[@]}" -d "$out" "$fx"/javafx/scene/web/*.java
+    "${embed[@]}" -d "$out" "$fx"/javafx/scene/web/*.java "$fx"/com/sun/webkit/network/*.java
   "$JDK/bin/java" -cp "$CP" "$ROOT/scripts/openjfx-navigation.java" "$APKSIM_OPENJFX"/javafx-web-*-linux.jar "$out"
   "$JDK/bin/jar" cf "$out.jar.new" -C "$out" .
   mv -f "$out.jar.new" "$out.jar"

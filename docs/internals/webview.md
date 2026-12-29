@@ -43,6 +43,18 @@ counted as unassigned when it has neither src nor srcset and sits outside a pict
 The rest are counted as zeroWidth. These counts alone cannot establish a failed download
 or prove that the image was painted. Scripts may assign images after the load event.
 
+`AndroidLoadError` routes document, frame and resource failures to Android's
+`WebViewClient.onReceivedError`. The loader supplies the method during the failure
+callback. Resource counts before and after document completion are reported by kind.
+The logs omit request addresses and headers.
+
+WebKit can finish loading an HTTP error page. Both OpenJFX loaders deliver error
+responses through `WebViewClient.onReceivedHttpError`, separately from transport
+failures. The document's synchronous content-type event identifies the main frame.
+An iframe, image or fetch keeps its own method and status even when two requests
+share a URL. Replacing a page cancels its pending resources. WebKit's cancellation
+code does not signal a network failure to Android.
+
 For static PNG and WebP, `AndroidImages` registers image loaders with JavaFX. `WebImages`
 uses Android's native `BitmapFactory` for bounds and pixels. It reports dimensions as bytes
 arrive and waits for complete image data before decoding pixels. WebKit can ask for the same

@@ -20,14 +20,14 @@ import android.webkit.ValueCallback;
 import android.webkit.WebBackForwardList;
 import android.webkit.WebChromeClient;
 import android.webkit.WebMessagePort;
-import android.webkit.WebResourceError;
-import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.webkit.WebViewProvider;
 import dev.apksim.KnownGaps;
+import dev.apksim.webview.WebResource.Failure;
+import dev.apksim.webview.WebResource.Request;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
@@ -889,37 +889,6 @@ final class SimWebView {
 
   // ---------------------------------------------------------------- what fails
 
-  private record Request(Uri url, boolean main, String method, boolean redirect, boolean gesture, Map<String, String> headers) implements WebResourceRequest {
-    Request(Uri url, boolean main, String method, boolean redirect, boolean gesture) {
-      this(url, main, method, redirect, gesture, new HashMap<>());
-    }
-
-    @Override public Uri getUrl() { return url; }
-    @Override public boolean isForMainFrame() { return main; }
-    @Override public boolean isRedirect() { return redirect; }
-    @Override public boolean hasGesture() { return gesture; }
-    @Override public String getMethod() { return method; }
-    @Override public Map<String, String> getRequestHeaders() { return headers; }
-  }
-
-  private static final class Failure extends WebResourceError {
-    private final int code;
-    private final String description;
-
-    Failure(int code, String description) {
-      this.code = code;
-      this.description = description;
-    }
-
-    // Robolectric's instrumented class has this, which javac does not see.
-    public Object $$robo$getData() {
-      return RoboData.of(this);
-    }
-
-    @Override public int getErrorCode() { return code; }
-    @Override public CharSequence getDescription() { return description; }
-  }
-
   /** An address pages do not have: the error a device gives offline, or for a scheme it does not know. */
   private void refuse(String to, boolean main, String method, boolean redirect, boolean gesture) {
     int code = WebViewClient.ERROR_HOST_LOOKUP;
@@ -1135,7 +1104,7 @@ final class SimWebView {
         Map<String, String> headers = new HashMap<>();
         for (int i = 4; i + 1 < s.length; i += 2) headers.put(s[i], s[i + 1]);
         client.onReceivedHttpError(webView, new Request(Uri.parse(s[0]), n[3] != 0, n[3] != 0 && form != 0 ? "POST" : s[1], false, false),
-            new WebResourceResponse(true, s[2], s[3], (int) n[2], reason((int) n[2]), headers, null));  // the public one throws for a status like 999
+            WebResource.response(s[2], s[3], (int) n[2], headers));
       }
       case Mac.EV_DOWNLOAD -> {
         if (web(scheme(s[0]))) Mac.saveCookies();
@@ -1175,23 +1144,6 @@ final class SimWebView {
       }
       default -> {}
     }
-  }
-
-  /** WebKit does not give the server's words. Android's for a server that has none (HTTP/2) are the last. */
-  private static String reason(int status) {
-    return switch (status) {
-      case 400 -> "Bad Request";
-      case 401 -> "Unauthorized";
-      case 403 -> "Forbidden";
-      case 404 -> "Not Found";
-      case 405 -> "Method Not Allowed";
-      case 429 -> "Too Many Requests";
-      case 500 -> "Internal Server Error";
-      case 502 -> "Bad Gateway";
-      case 503 -> "Service Unavailable";
-      case 504 -> "Gateway Timeout";
-      default -> "UNKNOWN REASON";
-    };
   }
 
   /** Whether a load WebKit speaks of is one the page has since left for another. */
