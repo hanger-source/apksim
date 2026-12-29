@@ -13,6 +13,7 @@ Keep the report and relevant failure logs before recycling the directory. Never 
 | Scenario | Host | APK | Expected execution |
 | --- | --- | --- | --- |
 | native.dual | all supported | dual | Host ABI, no bridge |
+| dex.cache | all supported | reader-fixture | Cold and warm compressed DEX mapping, pixels and baseline profile |
 | native.pacing | all supported, explicit selection only | perf/profile | Same-ABI pthread and JVM-thread allocation comparison |
 | framework | all supported | framework | Headless Android API and debugger lifecycle, no APK native libraries |
 | linux.private | Linux including WSL2 | framework | Headless native launch in the engine's private filesystem |
@@ -134,6 +135,18 @@ with the `adapter-framework` prefix.
   480 × 800 RGBA frame and more than zero bytes. Compare consecutive stats in
   commands.log. Inspect small.ppm and large.ppm for both centers, four corners
   inside each square, and the unchanged green and blue backgrounds.
+
+### Compressed DEX
+
+`python3 -B scripts/adapter-check.py --only dex.cache` uses the checkout's
+`testapks/reader-fixture/reader-fixture.apk` for two separate headless
+processes with one fresh private APKSIM_HOME. It never clears an existing cache.
+Both launches must map the saved DEX while the reader page is visible
+(macOS lsof, Linux /proc/PID/maps). The cached bytes must match the APK's
+deflated classes.dex, and the second launch must preserve its path, inode
+and modification time. Compare cold/ and warm/ mapping.txt, screen.png
+and profile.txt. The driver compares decoded image rows and complete
+`--record-profile` output including MainActivity.onCreate.
 
 ### Offline reader
 

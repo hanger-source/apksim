@@ -16,9 +16,10 @@ import subprocess
 import tempfile
 import threading
 import time
+import zipfile
 from pathlib import Path
 
-from png_pixels import read_png
+from png_pixels import read_png, read_rows
 
 LINUX = platform.system() == "Linux"
 X64 = platform.machine() == "x86_64"
@@ -499,11 +500,70 @@ def pacing(cmd, folder, check):
     check("resume", ratio["resume"] > max(2 * ratio["input"], ratio["guestStart"] / 2), summary)
 
 
-def launch(args, folder, apk, guest, page, window, check, private=False, archive=None, http=None, scroll=False):
-    env = {k: v for k, v in os.environ.items() if not k.startswith("APKSIM_") or
-           k in ("APKSIM_JAVA", "APKSIM_OPENJFX", "APKSIM_GLES_DIR")}
+def dex_mapping(cmd, state, folder, check):
+    nodes = wait_for(lambda: cmd("nodes"), lambda s: "Weekly goals" in s, 15)
+    check("reader", "Weekly goals" in nodes, "missing reader fixture content")
+    cmd("settle 5000")
+    cmd(f"shot {folder / 'screen.png'}")
+    match = re.search(r"\bpid=(\d+)", cmd("stats"))
+    if not match:
+        raise RuntimeError("stats lacks process ID for DEX mapping check")
+    pid = int(match[1])
+    files = wait_for(lambda: list((state / "cache").glob("*/dex/*.dex")), bool, 3)
+    if len(files) != 1:
+        check("mapped", False, f"expected one saved DEX, got {len(files)}")
+        return
+    dex = files[0]
+    if LINUX:
+        observed = [line for line in Path(f"/proc/{pid}/maps").read_text().splitlines()
+                    if line.endswith(" " + str(dex))]
+    else:
+        result = subprocess.run(["lsof", "-a", "-p", str(pid), "-Ff", "--", str(dex)],
+                                capture_output=True, text=True, timeout=5)
+        observed = result.stdout.splitlines()
+        if result.returncode and result.stderr:
+            raise RuntimeError("DEX mapping inspection failed: " + result.stderr.strip())
+    (folder / "mapping.txt").write_text("\n".join(observed) + "\n")
+    check("mapped", bool(observed) if LINUX else "ftxt" in observed, "see mapping.txt")
+
+
+def dex_cache(args, folder, apk, check):
+    with zipfile.ZipFile(apk) as source:
+        if source.getinfo("classes.dex").compress_type != zipfile.ZIP_DEFLATED:
+            raise ValueError("reader fixture needs compressed classes.dex")
+        expected = source.read("classes.dex")
     state = folder / "state"
     state.mkdir()
+    snapshots = []
+    for phase in ("cold", "warm"):
+        run = folder / phase
+        run.mkdir()
+        launch(args, run, apk, False, False, False,
+               lambda k, ok, why: check(phase + "." + k, ok, why), dex_home=state)
+        files = list((state / "cache").glob("*/dex/*.dex"))
+        valid = len(files) == 1 and files[0].read_bytes() == expected
+        check(phase + ".cache", valid, "expected original classes.dex in private cache")
+        if not valid:
+            return
+        stat = files[0].stat()
+        snapshots.append((files[0], stat.st_ino, stat.st_mtime_ns))
+    check("reuse", snapshots[0] == snapshots[1], "DEX replaced or rewritten")
+    cold, warm = folder / "cold", folder / "warm"
+    image = read_rows(cold / "screen.png")
+    check("pixels", image == read_rows(warm / "screen.png") and len(set(map(bytes, image[3]))) > 1,
+          "blank or different reader screenshots")
+    profile = (cold / "profile.txt").read_text()
+    check("profile", "Ldev/apksim/readerfixture/MainActivity;->onCreate(" in profile
+          and profile == (warm / "profile.txt").read_text(), "missing activity or different profiles")
+
+
+def launch(args, folder, apk, guest, page, window, check, private=False, archive=None, http=None, scroll=False,
+           dex_home=None):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("APKSIM_") or
+           k in ("APKSIM_JAVA", "APKSIM_OPENJFX", "APKSIM_GLES_DIR")}
+    state = dex_home or folder / "state"
+    if not dex_home:
+        state.mkdir()
     env.update(APKSIM_HOME=str(state), APKSIM_STANDBY="0", APKSIM_NO_TRAIN="1",
                APKSIM_NO_DEFAULTS="1", APKSIM_NO_PIN="1",
                APKSIM_NO_CORE="1", XDG_CACHE_HOME=str(state / "cache-home"))
@@ -518,6 +578,8 @@ def launch(args, folder, apk, guest, page, window, check, private=False, archive
             "--device", "480x800px@160dpi", "--status-bar", "off", "--nav-bar", "off",
             "--no-autofill", "--timeout", "60", "--jvm", "-Duser.home=" + str(state)]
     argv += ["--window", "background"] if window else ["--headless"]
+    if dex_home:
+        argv += ["--record-profile", str(folder / "profile.txt")]
     if private:
         argv.insert(0, str(args.engine.parent / "scripts/linux-bridge-root.sh"))
         argv += ["--activity", "dev.apksim.adapterfixture/.PrivateRootActivity"]
@@ -567,7 +629,9 @@ def launch(args, folder, apk, guest, page, window, check, private=False, archive
                     return reply
 
                 try:
-                    if apk.name == "profile.apk":
+                    if dex_home:
+                        dex_mapping(cmd, state, folder, check)
+                    elif apk.name == "profile.apk":
                         pacing(cmd, folder, check)
                     elif cross:
                         cross_reader(cmd, folder, check)
@@ -653,7 +717,7 @@ def main():
     if not ((LINUX and platform.machine() in ("x86_64", "aarch64")) or
             (platform.system(), platform.machine()) == ("Darwin", "arm64")):
         parser.error("unsupported host")
-    scenarios = ["native.dual", "framework"]
+    scenarios = ["native.dual", "framework", "dex.cache"]
     if LINUX:
         scenarios.append("linux.private")
     if X64:
@@ -697,12 +761,17 @@ def main():
         window = name.endswith(".window")
         archive = archives[0] if page and not window and archives else None
         apk = args.apks / ("arm.apk" if name.endswith(".arm") or (guest and page) else "dual.apk")
+        if name == "dex.cache":
+            apk = Path(__file__).resolve().parents[1] / "testapks/reader-fixture/reader-fixture.apk"
+            report["sha256"][apk.name] = digest(apk)
         if name in ("framework", "linux.private"):
             apk = args.apks / "framework.apk"
         if name == "native.pacing":
             apk = args.apks / "perf/profile.apk"
             report["sha256"][apk.name] = digest(apk)
         missing = [p.name for p in (apk, args.engine, work / "apksim.jar") if not p.is_file()]
+        if name == "dex.cache" and not LINUX and not shutil.which("lsof"):
+            missing.append("lsof")
         if guest:
             missing += bridge_dependencies(launcher, args.bridge, Path("/system"))
         if page and LINUX:
@@ -731,6 +800,10 @@ def main():
         if name == "native.pacing":
             ids = ["tap", "host", "idle", "input", "resume"]
         cases = dict.fromkeys([*ids, "exit", *(ARCHIVED if archive else ())], "NOT_RUN")
+        if name == "dex.cache":
+            cases = dict.fromkeys([phase + "." + k for phase in ("cold", "warm")
+                                   for k in ("reader", "mapped", "exit", "cache")] +
+                                  ["reuse", "pixels", "profile"], "NOT_RUN")
         if window and page:
             cases.update(dict.fromkeys(["beforeIdle", "idleTrim", "wake", "recovered", "small",
                                         "large", "small.partial", "large.partial"], "NOT_RUN"))
@@ -751,11 +824,14 @@ def main():
             row.update(status="BLOCKED", detail=missing)
         else:
             try:
-                with loopback(cross) if cross or name.endswith(".http") else nullcontext() as http:
-                    launch(args, folder, apk, guest, page, window, check, private=name == "linux.private",
-                           archive=archive, http=http, scroll=cross or name.endswith(".scroll"))
-                log = (folder / "engine.log").read_text(errors="replace")
+                if name == "dex.cache":
+                    dex_cache(args, folder, apk, check)
+                else:
+                    with loopback(cross) if cross or name.endswith(".http") else nullcontext() as http:
+                        launch(args, folder, apk, guest, page, window, check, private=name == "linux.private",
+                               archive=archive, http=http, scroll=cross or name.endswith(".scroll"))
                 if window and LINUX:
+                    log = (folder / "engine.log").read_text(errors="replace")
                     backend = re.search(r"desktop: SDL (\S+) renderer=(\S+)", log)
                     if backend:
                         row.update(display=backend[1], renderer=backend[2])
@@ -766,7 +842,7 @@ def main():
                 if any(v.startswith("BLOCKED:") for v in cases.values()) and not any(
                         v.startswith("FAIL:") for v in cases.values()):
                     row["status"] = "BLOCKED"
-            except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired, AssertionError) as e:
+            except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired, AssertionError, zipfile.BadZipFile) as e:
                 row.update(status="ERROR", detail=str(e))
         print(name, row["status"], row.get("detail", ""), flush=True)
         (root / "results.json").write_text(json.dumps(report, indent=2) + "\n")
