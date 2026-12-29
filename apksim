@@ -1168,8 +1168,17 @@ if [[ -n "${AVD_NAME:-}" ]]; then
     echo "--avd needs --adb emulator (it implies it), not --adb $ADB_OPT" >&2; exit 2
   fi
 fi
-# A debugger attached with --jvm (not only --debug) stops the main thread at a breakpoint: that is not an ANR.
-for e in "${EXTRA[@]+"${EXTRA[@]}"}"; do [[ "$e" == *jdwp* ]] && { EXTRA+=("-Dapksim.anrTimeout=0"); break; }; done
+# Only a JDWP launch needs access to HotSpot's live listener state. A breakpoint
+# also stops the main thread, which must not count as an ANR.
+set -f
+for e in "${EXTRA[@]+"${EXTRA[@]}"}" ${JAVA_TOOL_OPTIONS:-} ${JDK_JAVA_OPTIONS:-} ${_JAVA_OPTIONS:-}; do
+  case "${e#[\"\']}" in
+    -agentlib:jdwp=*|-agentpath:*/libjdwp.*|-Xrunjdwp:*)
+      EXTRA+=("-Dapksim.anrTimeout=0" "--add-exports=java.base/jdk.internal.vm=ALL-UNNAMED")
+      break ;;
+  esac
+done
+set +f
 [[ -n "${NET_HOSTS:-}" ]] && EXTRA+=("-Dapksim.networkHost=$NET_HOSTS")
 [[ -n "${FEATURES:-}" ]] && EXTRA+=("-Dapksim.features=$FEATURES")
 [[ -n "${SENSORS:-}" ]] && EXTRA+=("-Dapksim.sensors=$SENSORS")

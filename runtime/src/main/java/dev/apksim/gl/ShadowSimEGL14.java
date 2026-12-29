@@ -25,25 +25,26 @@ import org.robolectric.util.ReflectionHelpers.ClassParameter;
  */
 @Implements(EGL14.class)
 public class ShadowSimEGL14 extends ShadowEGL14 {
-  private static volatile boolean noObjects;
+  // The framework creates the three sentinel objects before entering JNI. Keep
+  // those exact references, including when a caller reads EGL_NO_* before it
+  // first uses EGL. A null pointer from EGL must return the same object.
+  private static EGLDisplay noDisplay;
+  private static EGLContext noContext;
+  private static EGLSurface noSurface;
 
-  private static boolean on() {
-    if (!Gl.on()) return false;
-    if (!noObjects) {
-      synchronized (ShadowSimEGL14.class) {
-        if (!noObjects) {
-          // Android's static initializer (native there) makes these; Robolectric leaves them null.
-          EGL14.EGL_NO_DISPLAY = handle(EGLDisplay.class, 0);
-          EGL14.EGL_NO_CONTEXT = handle(EGLContext.class, 0);
-          EGL14.EGL_NO_SURFACE = handle(EGLSurface.class, 0);
-          noObjects = true;
-        }
-      }
-    }
-    return true;
+  @Implementation
+  protected static void _nativeClassInit() {
+    noDisplay = EGL14.EGL_NO_DISPLAY;
+    noContext = EGL14.EGL_NO_CONTEXT;
+    noSurface = EGL14.EGL_NO_SURFACE;
   }
 
   private static <T extends EGLObjectHandle> T handle(Class<T> type, long h) {
+    if (h == 0) {
+      if (type == EGLDisplay.class) return type.cast(noDisplay);
+      if (type == EGLContext.class) return type.cast(noContext);
+      if (type == EGLSurface.class) return type.cast(noSurface);
+    }
     return ReflectionHelpers.callConstructor(type, ClassParameter.from(long.class, h));
   }
 
@@ -77,13 +78,13 @@ public class ShadowSimEGL14 extends ShadowEGL14 {
 
   @Implementation
   protected static int eglGetError() {
-    if (!on()) return ShadowEGL14.eglGetError();
+    if (!Gl.on()) return ShadowEGL14.eglGetError();
     return (int) Gl.call("eglGetError", "I");
   }
 
   @Implementation
   protected static EGLDisplay eglGetDisplay(int displayId) {
-    if (!on()) return ShadowEGL14.eglGetDisplay(displayId);
+    if (!Gl.on()) return ShadowEGL14.eglGetDisplay(displayId);
     if (dev.apksim.HostOs.MAC) {
       long d = metalDisplay();
       if (d != 0) return handle(EGLDisplay.class, d);
@@ -110,7 +111,7 @@ public class ShadowSimEGL14 extends ShadowEGL14 {
 
   @Implementation
   protected static boolean eglInitialize(EGLDisplay dpy, int[] major, int majorOffset, int[] minor, int minorOffset) {
-    if (!on()) return ShadowEGL14.eglInitialize(dpy, major, majorOffset, minor, minorOffset);
+    if (!Gl.on()) return ShadowEGL14.eglInitialize(dpy, major, majorOffset, minor, minorOffset);
     int[] version = new int[2];
     boolean r = Gl.initialize(ptr(dpy).address(), version);
     if (major != null) major[majorOffset] = version[0];
@@ -120,7 +121,7 @@ public class ShadowSimEGL14 extends ShadowEGL14 {
 
   @Implementation
   protected static boolean eglTerminate(EGLDisplay dpy) {
-    if (!on()) return true;
+    if (!Gl.on()) return true;
     long display = ptr(dpy).address();
     java.util.List<EglWindow> windows = EglWindow.on(display);
     int ended = Gl.terminate(display);
@@ -130,14 +131,14 @@ public class ShadowSimEGL14 extends ShadowEGL14 {
 
   @Implementation
   protected static String eglQueryString(EGLDisplay dpy, int name) {
-    if (!on()) return "";
+    if (!Gl.on()) return "";
     return Gl.string(Gl.call("eglQueryString", "PPI", ptr(dpy), name));
   }
 
   @Implementation
   protected static boolean eglChooseConfig(EGLDisplay dpy, int[] attribList, int attribOffset, EGLConfig[] configs,
       int configsOffset, int configSize, int[] numConfig, int numConfigOffset) {
-    if (!on()) {
+    if (!Gl.on()) {
       // Robolectric's counts one config, and writes it whatever room there is: none may be asked for with an empty array.
       boolean r = ShadowEGL14.eglChooseConfig(dpy, attribList, attribOffset, null, 0, configSize, numConfig, numConfigOffset);
       if (configs == null) return r;
@@ -265,7 +266,7 @@ public class ShadowSimEGL14 extends ShadowEGL14 {
 
   @Implementation
   protected static boolean eglGetConfigAttrib(EGLDisplay dpy, EGLConfig config, int attribute, int[] value, int offset) {
-    if (!on()) {
+    if (!Gl.on()) {
       synchronized (STAND_IN_CONFIGS) {
         long at = config == null ? 0 : config.getNativeHandle();
         if (at < 1 || at > STAND_IN_CONFIGS.size()) return false;
@@ -289,7 +290,7 @@ public class ShadowSimEGL14 extends ShadowEGL14 {
 
   @Implementation
   protected static EGLContext eglCreateContext(EGLDisplay dpy, EGLConfig config, EGLContext share, int[] attribList, int offset) {
-    if (!on()) {
+    if (!Gl.on()) {
       // No list, or one that names no version, asks for OpenGL ES 1, as a GLSurfaceView does by default; Robolectric's
       // reads the list whatever it is, and has versions 2 and 3 only. The handle is the version (Gl.current).
       boolean named = false;
@@ -306,13 +307,13 @@ public class ShadowSimEGL14 extends ShadowEGL14 {
 
   @Implementation
   protected static boolean eglDestroyContext(EGLDisplay dpy, EGLContext ctx) {
-    if (!on()) return true;
+    if (!Gl.on()) return true;
     return ok(Gl.call("eglDestroyContext", "IPP", ptr(dpy), ptr(ctx)));
   }
 
   @Implementation
   protected static boolean eglQueryContext(EGLDisplay dpy, EGLContext ctx, int attribute, int[] value, int offset) {
-    if (!on()) return ShadowEGL14.eglQueryContext(dpy, ctx, attribute, value, offset);
+    if (!Gl.on()) return ShadowEGL14.eglQueryContext(dpy, ctx, attribute, value, offset);
     try (Arena a = Arena.ofConfined()) {
       MemorySegment v = a.allocate(ValueLayout.JAVA_INT);
       boolean r = ok(Gl.call("eglQueryContext", "IPPIP", ptr(dpy), ptr(ctx), attribute, v));
@@ -323,7 +324,7 @@ public class ShadowSimEGL14 extends ShadowEGL14 {
 
   @Implementation
   protected static EGLSurface eglCreatePbufferSurface(EGLDisplay dpy, EGLConfig config, int[] attribList, int offset) {
-    if (!on()) return ShadowEGL14.eglCreatePbufferSurface(dpy, config, attribList, offset);
+    if (!Gl.on()) return ShadowEGL14.eglCreatePbufferSurface(dpy, config, attribList, offset);
     try (Arena a = Arena.ofConfined()) {
       Gl.Copy attribs = Gl.array(a, attribList, offset);
       return handle(EGLSurface.class, addr(Gl.call("eglCreatePbufferSurface", "PPPP", ptr(dpy), ptr(config), attribs.seg())));
@@ -338,11 +339,11 @@ public class ShadowSimEGL14 extends ShadowEGL14 {
    */
   @Implementation
   protected static EGLSurface eglCreateWindowSurface(EGLDisplay dpy, EGLConfig config, Object win, int[] attribList, int offset) {
-    EGLSurface s = on() ? windowPbuffer(dpy, config, win) : handle(EGLSurface.class, STAND_IN_WINDOWS.incrementAndGet());
+    EGLSurface s = Gl.on() ? windowPbuffer(dpy, config, win) : handle(EGLSurface.class, STAND_IN_WINDOWS.incrementAndGet());
     if (s.getNativeHandle() != 0 && shown(win)) {
       EglWindow.shown(s.getNativeHandle());
     }
-    if (!on() && win instanceof android.view.Surface to && InputSurface.of(to) != null && !toldNoGl) {
+    if (!Gl.on() && win instanceof android.view.Surface to && InputSurface.of(to) != null && !toldNoGl) {
       toldNoGl = true;
       System.err.println("[apksim] an encoder's Surface is drawn into with OpenGL, which draws nothing here: its video stays empty (--gles on)");
     }
@@ -394,13 +395,13 @@ public class ShadowSimEGL14 extends ShadowEGL14 {
   @Implementation
   protected static boolean eglDestroySurface(EGLDisplay dpy, EGLSurface surface) {
     if (surface != null) EglWindow.close(surface.getNativeHandle());
-    if (!on()) return true;
+    if (!Gl.on()) return true;
     return ok(Gl.call("eglDestroySurface", "IPP", ptr(dpy), ptr(surface)));
   }
 
   @Implementation
   protected static boolean eglQuerySurface(EGLDisplay dpy, EGLSurface surface, int attribute, int[] value, int offset) {
-    if (!on()) return false;
+    if (!Gl.on()) return false;
     try (Arena a = Arena.ofConfined()) {
       MemorySegment v = a.allocate(ValueLayout.JAVA_INT);
       boolean r = ok(Gl.call("eglQuerySurface", "IPPIP", ptr(dpy), ptr(surface), attribute, v));
@@ -411,7 +412,7 @@ public class ShadowSimEGL14 extends ShadowEGL14 {
 
   @Implementation
   protected static boolean eglMakeCurrent(EGLDisplay dpy, EGLSurface draw, EGLSurface read, EGLContext ctx) {
-    boolean bound = on() ? ok(Gl.call("eglMakeCurrent", "IPPPP", ptr(dpy), ptr(draw), ptr(read), ptr(ctx)))
+    boolean bound = Gl.on() ? ok(Gl.call("eglMakeCurrent", "IPPPP", ptr(dpy), ptr(draw), ptr(read), ptr(ctx)))
         : ShadowEGL14.eglMakeCurrent(dpy, draw, read, ctx);
     if (bound) Gl.current(ctx == null ? 0 : ctx.getNativeHandle());
     return bound;
@@ -419,26 +420,26 @@ public class ShadowSimEGL14 extends ShadowEGL14 {
 
   @Implementation
   protected static EGLContext eglGetCurrentContext() {
-    if (!on()) return ShadowEGL14.eglGetCurrentContext();
+    if (!Gl.on()) return ShadowEGL14.eglGetCurrentContext();
     return handle(EGLContext.class, addr(Gl.call("eglGetCurrentContext", "P")));
   }
 
   @Implementation
   protected static EGLSurface eglGetCurrentSurface(int readdraw) {
-    if (!on()) return null;
+    if (!Gl.on()) return noSurface;
     return handle(EGLSurface.class, EglWindow.handle(addr(Gl.call("eglGetCurrentSurface", "PI", readdraw))));
   }
 
   @Implementation
   protected static EGLDisplay eglGetCurrentDisplay() {
-    if (!on()) return null;
+    if (!Gl.on()) return noDisplay;
     return handle(EGLDisplay.class, addr(Gl.call("eglGetCurrentDisplay", "P")));
   }
 
   @Implementation
   protected static boolean eglSwapBuffers(EGLDisplay dpy, EGLSurface surface) {
     long buffer = surface == null ? 0 : EglWindow.beforeSwap(surface.getNativeHandle());
-    if (!on()) return ShadowEGL14.eglSwapBuffers(dpy, surface);
+    if (!Gl.on()) return ShadowEGL14.eglSwapBuffers(dpy, surface);
     boolean swapped = ok(Gl.call("eglSwapBuffers", "IPP", ptr(dpy), Gl.address(buffer)));
     if (swapped && surface != null) EglWindow.swapped(surface.getNativeHandle());
     return swapped;
@@ -446,44 +447,44 @@ public class ShadowSimEGL14 extends ShadowEGL14 {
 
   @Implementation
   protected static boolean eglSwapInterval(EGLDisplay dpy, int interval) {
-    if (!on()) return true;
+    if (!Gl.on()) return true;
     return ok(Gl.call("eglSwapInterval", "IPI", ptr(dpy), interval));
   }
 
   @Implementation
   protected static boolean eglBindAPI(int api) {
-    if (!on()) return true;
+    if (!Gl.on()) return true;
     return ok(Gl.call("eglBindAPI", "II", api));
   }
 
   @Implementation
   protected static int eglQueryAPI() {
-    if (!on()) return 0x30A0; // EGL_OPENGL_ES_API
+    if (!Gl.on()) return 0x30A0; // EGL_OPENGL_ES_API
     return (int) Gl.call("eglQueryAPI", "I");
   }
 
   @Implementation
   protected static boolean eglReleaseThread() {
-    boolean released = !on() || ok(Gl.call("eglReleaseThread", "I"));
+    boolean released = !Gl.on() || ok(Gl.call("eglReleaseThread", "I"));
     if (released) Gl.current(0);
     return released;
   }
 
   @Implementation
   protected static boolean eglWaitGL() {
-    if (!on()) return true;
+    if (!Gl.on()) return true;
     return ok(Gl.call("eglWaitGL", "I"));
   }
 
   @Implementation
   protected static boolean eglWaitClient() {
-    if (!on()) return true;
+    if (!Gl.on()) return true;
     return ok(Gl.call("eglWaitClient", "I"));
   }
 
   @Implementation
   protected static boolean eglSurfaceAttrib(EGLDisplay dpy, EGLSurface surface, int attribute, int value) {
-    if (!on()) return true;
+    if (!Gl.on()) return true;
     return ok(Gl.call("eglSurfaceAttrib", "IPPII", ptr(dpy), ptr(surface), attribute, value));
   }
 }

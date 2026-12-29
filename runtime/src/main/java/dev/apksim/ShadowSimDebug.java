@@ -2,7 +2,9 @@ package dev.apksim;
 
 import android.os.Debug;
 import android.os.Process;
+import java.lang.management.ManagementFactory;
 import java.util.Arrays;
+import java.util.Properties;
 import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
 import org.robolectric.shadows.ShadowDebug;
@@ -10,6 +12,42 @@ import org.robolectric.shadows.ShadowDebug;
 /** Process memory shared by Debug and ActivityManager. Heap sizes are bytes, process accounting is KiB. */
 @Implements(Debug.class)
 public class ShadowSimDebug extends ShadowDebug {
+  /** Debug.isDebuggerConnected delegates here, as do direct framework calls. */
+  @Implements(value = dalvik.system.VMDebug.class, isInAndroidSdk = false)
+  public static class Vm {
+    private static final boolean SERVER;
+    private static final Properties AGENT;
+
+    static {
+      String option = ManagementFactory.getRuntimeMXBean().getInputArguments().stream()
+          .filter(s -> s.startsWith("-agentlib:jdwp=") || s.startsWith("-Xrunjdwp:")
+              || s.startsWith("-agentpath:") && s.contains("/libjdwp."))
+          .findFirst().orElse(null);
+      SERVER = option != null && option.matches(".*[=:,]server=y(,.*)?");
+      AGENT = option == null ? null : agentProperties();
+    }
+
+    private static Properties agentProperties() {
+      try {
+        return (Properties) Class.forName("jdk.internal.vm.VMSupport").getMethod("getAgentProperties").invoke(null);
+      } catch (ReflectiveOperationException e) {
+        throw new IllegalStateException("Cannot read JDWP state from this JVM", e);
+      }
+    }
+
+    @Implementation protected static boolean isDebuggingEnabled() { return AGENT != null; }
+
+    @Implementation
+    protected static boolean isDebuggerConnected() {
+      if (AGENT == null) return false;
+      // HotSpot publishes an address while listening, clears it during a
+      // connection, and republishes on detach. An outbound agent has no
+      // listener at all until it disconnects and clears the property.
+      String address = AGENT.getProperty("sun.jdwp.listenerAddress");
+      return SERVER ? "".equals(address) : address == null;
+    }
+  }
+
   @Implementation
   protected static long getNativeHeapSize() {
     long[] heap = HeapTrim.mallocBytes();
