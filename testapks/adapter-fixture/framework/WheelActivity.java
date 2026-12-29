@@ -17,7 +17,7 @@ public final class WheelActivity extends Activity {
     ScrollView scroll = new ScrollView(this);
     LinearLayout rows = new LinearLayout(this);
     rows.setOrientation(LinearLayout.VERTICAL);
-    for (int i = 0; i < 24; i++) {
+    for (int i = 0; i < 160; i++) {
       TextView row = new TextView(this);
       row.setText(name + " " + (i + 1));
       row.setTextSize(18);
@@ -28,7 +28,12 @@ public final class WheelActivity extends Activity {
       rows.addView(row, -1, 96);
     }
     scroll.addView(rows);
-    scroll.setOnScrollChangeListener((v, x, y, oldX, oldY) -> report());
+    boolean trace = Boolean.getBoolean("adapter.traceScroll");
+    scroll.setOnScrollChangeListener((v, x, y, oldX, oldY) -> {
+      report();
+      if (trace) System.err.println("adapter-scroll " + android.os.SystemClock.uptimeMillis()
+          + " " + name + " y=" + y + " dy=" + (y - oldY));
+    });
     return scroll;
   }
 

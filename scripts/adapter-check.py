@@ -412,6 +412,63 @@ def watchdog(cmd, app, folder, mode, check):
     check_pixels(cmd, folder / "resumed.png", [(240, 400, (32, 176, 96))], check, "paint")
 
 
+PAGER_ROWS = ("pager", "snap", "list", "v2", "locked")
+
+
+def pager_steps(wheel):
+    for row, name in enumerate(PAGER_ROWS):
+        if wheel and name == "pager":
+            continue  # Classic ViewPager consumes touch, not ACTION_SCROLL.
+        if name == "locked":
+            yield row, "locked", 430, 50, 5
+            continue
+        yield row, name + ".small", 360, 260, 2
+        if name == "list":
+            yield row, "list.back", 260, 360, -2
+        else:
+            yield row, name + ".next", 430, 50, 5
+            yield row, name + ".back", 50, 430, -5
+
+
+def pager_motion(cmd, folder, check, wheel):
+    def read():
+        match = re.search(" ".join(name + r" (\d+)/(\d+)" for name in PAGER_ROWS), cmd("nodes"))
+        return tuple(map(int, match.groups())) if match else None
+
+    initial = wait_for(read, bool, 15)
+    check("ready", initial == (0,) * (2 * len(PAGER_ROWS)), f"initial offsets and peaks {initial}")
+    if not initial:
+        return
+    previous = initial
+    for row, case, start, end, amount in pager_steps(wheel):
+        y = 152 + row * 144
+        cmd(f"wheel 240 {y} 0 {amount}" if wheel else f"drag {start} {y} {end} {y} 350")
+        time.sleep(.8 if wheel else 1.2)
+        cmd("settle 5000")
+        current = read()
+        if not current:
+            raise RuntimeError("missing pager offsets")
+        offset, peak = current[row*2:row*2+2]
+        path = folder / (case + ".png")
+        cmd(f"shot {path}")
+        pixel = read_png(path)[2]
+        edges = [pixel(x, y)[:3] for x in (2, 477)]
+        blue, green = (24, 72, 120), (32, 176, 96)
+        if case == "list.small":
+            aligned = 0 < offset < 240 and offset == peak and edges == [blue, green]
+        elif case.endswith(".next"):
+            aligned = offset == 480 and edges == [green, green]
+        else:
+            aligned = offset == 0 and edges == [blue, blue]
+            if case.endswith(".small"):
+                aligned = aligned and 0 < peak < 240
+            if case == "locked":
+                aligned = aligned and peak == 0
+        isolated = all(a == b for i, (a, b) in enumerate(zip(previous, current)) if i // 2 != row)
+        check(case, aligned and isolated, f"offsets/peaks {previous} -> {current}, edges {edges}")
+        previous = current
+
+
 WINDOW_WHEEL = ("windows", "outside", "inside", "outsideBack", "insideBack")
 
 
@@ -439,6 +496,8 @@ def window_wheel(cmd, folder, check):
     for stage, x, target, amount in [("outside", 100, 0, -3), ("inside", 320, 1, -3),
                                      ("outsideBack", 100, 0, 3), ("insideBack", 320, 1, 3)]:
         cmd(f"wheel {x} 340 {amount}")
+        first = wait_for(offsets, lambda pos: pos and pos != previous, 1)
+        time.sleep(.35)
         cmd("settle 5000")
         current = offsets()
         cmd(f"shot {folder / (stage + '.png')}")
@@ -446,8 +505,8 @@ def window_wheel(cmd, folder, check):
             raise RuntimeError("missing scroll offsets after " + stage)
         moved = (current[target] > previous[target] if amount < 0
                  else previous[target] > 0 and current[target] == 0)
-        check(stage, moved and current[1-target] == previous[1-target] and lists() == bounds,
-              f"wheel at {x},340: {previous} -> {current}")
+        check(stage, moved and current == first and current[1-target] == previous[1-target] and lists() == bounds,
+              f"wheel at {x},340: {previous} -> {first} -> {current}")
         previous = current
 
 
@@ -1151,6 +1210,8 @@ def launch(args, folder, apk, guest, page, window, check, private=False, archive
                         queues(cmd, check)
                     elif floating:
                         window_wheel(cmd, folder, check)
+                    elif apk.name == "pager.apk":
+                        pager_motion(cmd, folder, check, folder.name == "framework.snap")
                     elif apk.name == "framework.apk":
                         framework(cmd, folder, check)
                     else:
@@ -1228,7 +1289,7 @@ def main():
             (platform.system(), platform.machine()) == ("Darwin", "arm64")):
         parser.error("unsupported host")
     scenarios = ["native.dual", "framework", "framework.queues", "framework.wheel", "dex.cache", "stream.still"]
-    scenarios += ["watchdog.pause", "watchdog.block", "watchdog.pausedBlock"]
+    scenarios += ["framework.pager", "framework.snap", "watchdog.pause", "watchdog.block", "watchdog.pausedBlock"]
     if LINUX:
         scenarios.append("linux.private")
     if X64:
@@ -1281,6 +1342,9 @@ def main():
         if name == "native.pacing":
             apk = args.apks / "perf/profile.apk"
             report["sha256"][apk.name] = digest(apk)
+        if name in ("framework.pager", "framework.snap"):
+            apk = args.apks / "pager.apk"
+            report["sha256"][apk.name] = digest(apk)
         missing = [p.name for p in (apk, args.engine, work / "apksim.jar") if not p.is_file()]
         if name == "dex.cache" and not LINUX and not shutil.which("lsof"):
             missing.append("lsof")
@@ -1300,6 +1364,8 @@ def main():
             ids = QUEUES
         if name == "framework.wheel":
             ids = WINDOW_WHEEL
+        if apk.name == "pager.apk":
+            ids = ["ready", *(step[1] for step in pager_steps(name == "framework.snap"))]
         if watch:
             ids = ["ready", "anr"] if watch == "block" else ["ready", "paused", "resumed", "paint"]
             if watch == "pausedBlock":

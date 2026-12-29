@@ -19,6 +19,8 @@ Keep the report and relevant failure logs before recycling the directory. Never 
 | framework | all supported | framework | Headless Android API and debugger lifecycle, no APK native libraries |
 | framework.queues | all supported | framework | Idle HandlerThreads, message ordering, cancellation and shutdown |
 | framework.wheel | all supported | framework | Wheel routing between an activity and an offset non-modal popup |
+| framework.pager | all supported | pager | Drag and release on real AndroidX pagers and a free list |
+| framework.snap | all supported | pager | Horizontal wheel on snapping, unlocked, locked and free rows |
 | watchdog.pause | all supported | framework | Stop and resume only the test JVM during a bounded UI callback |
 | watchdog.block | all supported | framework | A genuinely blocked main loop must exit with ANR status 11 |
 | watchdog.pausedBlock | all supported | framework | Resume a still-blocked JVM and verify both the grace interval and eventual ANR |
@@ -181,7 +183,36 @@ Commands alternate between (100,340) outside and (320,340) inside the popup.
 Each forward wheel must move only its target. Returning the article to
 zero must leave the index scrolled, then the index returns to zero too.
 Check baseY and panelY in commands.log and the four PNGs. These are
-Android windows even in headless mode.
+Android windows even in headless mode. The first displacement must remain
+unchanged after 350 ms and settling. For physical input, launch the same
+activity with `--jvm -Dadapter.traceScroll=true`. Both lists have 160 rows
+of 96 pixels. Each adapter-scroll line gives uptime in ms, Article or Index,
+absolute y and signed dy. Compare with the last physical input timestamp
+to distinguish finger motion from continued scrolling after release.
+
+### Pager release
+
+Run `python3 -B scripts/adapter-check.py --only framework.pager framework.snap`.
+The unsigned pager.apk uses AndroidX libraries from Google Maven under
+Apache 2.0 (see repository LICENSE and pager/dependencies.sha256). Rebuilding
+with pager/build.sh leaves the verified AARs and their extracted classes.jar
+in the chosen output directory. The activity never calls scrollTo or sets
+the current page. At 480 × 800, 160 dpi with bars off, target x=240.
+
+| Center y | Widget | Expected on release |
+| --- | --- | --- |
+| 152 | ViewPager | Touch only, return from a short drag, then align at 480 and 0 |
+| 296 | RecyclerView with PagerSnapHelper | Return, advance, return |
+| 440 | Horizontal RecyclerView | Keep partial displacement, reverse to zero |
+| 584 | ViewPager2 | Return, advance, return |
+| 728 | ViewPager2 with user input disabled | No displacement, even transiently |
+
+The header reports current/peak pixels per row. A small gesture must move
+an enabled row before returning. Compare x=2 and x=477 in each PNG with
+the page colors. Each action leaves the other four rows unchanged.
+The drag case holds before release. The wheel case uses H=2,5,-5 on each
+enabled pager accepting ACTION_SCROLL, H=2,-2 on the free list and H=5 on
+the locked row. These commands do not verify physical gesture delivery.
 
 ### HandlerThread queues
 
@@ -332,7 +363,8 @@ The prebuilt libraries are from composeapp/app/src/main/jniLibs. No NDK rebuild 
 scratch=$(mktemp -d)
 bash testapks/adapter-fixture/build.sh "$scratch/apks"
 bash testapks/adapter-fixture/build.sh "$scratch/framework" --framework
-cp "$scratch/framework/framework.apk" "$scratch/apks/"
+bash testapks/adapter-fixture/pager/build.sh "$scratch/pager"
+cp "$scratch/framework/framework.apk" "$scratch/pager/pager.apk" "$scratch/apks/"
 python3 -B scripts/adapter-check.py "$scratch/apks"
 ```
 
