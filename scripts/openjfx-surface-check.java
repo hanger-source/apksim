@@ -8,6 +8,7 @@ import javafx.concurrent.Worker;
 import javafx.scene.web.AndroidLoadError;
 import javafx.scene.web.AndroidNavigation;
 import javafx.scene.web.AndroidSurface;
+import javafx.scene.web.AndroidTls;
 import javafx.scene.web.WebView;
 
 /** Real WebKit repaints, including a burst that ends while Android is copying the first frame. */
@@ -21,6 +22,7 @@ class OpenJfxSurfaceCheck {
   private static int bursts;
 
   public static void main(String[] args) throws Exception {
+    AndroidTls.install(javax.net.ssl.SSLContext.getDefault());
     // Keep the intentionally unresolvable fixture names off the network.
     System.setProperty("jdk.net.hosts.file", "/etc/hosts");
     float density = args.length == 0 ? 2f : Float.parseFloat(args[0]);

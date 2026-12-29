@@ -28,7 +28,8 @@ if [[ -n "${APKSIM_OPENJFX:-}" ]]; then
   glass="$ROOT/runtime/src/linux/glass"
   graphics="$ROOT/work/javafx-glass"
   "$JDK/bin/javac" --release 24 --module-path "$APKSIM_OPENJFX" --patch-module "javafx.graphics=$glass" \
-    -d "$graphics" "$glass"/com/sun/glass/ui/{apksim,headless}/*.java "$glass"/com/sun/prism/sw/*.java
+    -d "$graphics" "$glass"/com/sun/glass/ui/{apksim,headless}/*.java \
+    "$glass"/com/sun/prism/*.java "$glass"/com/sun/prism/sw/*.java
   fx="$ROOT/runtime/src/linux/javafx"
   out="$ROOT/work/javafx-web"
   # Keep OpenJFX's internal embedding API accessible to the host module only.

@@ -2,6 +2,7 @@ package dev.apksim.webview;
 
 import android.util.DisplayMetrics;
 import android.webkit.ValueCallback;
+import dev.apksim.net.Net;
 import java.io.File;
 import java.lang.ref.WeakReference;
 import java.util.ArrayDeque;
@@ -20,6 +21,7 @@ import javafx.scene.web.AndroidLoadError;
 import javafx.scene.web.AndroidMasks;
 import javafx.scene.web.AndroidNavigation;
 import javafx.scene.web.AndroidSurface;
+import javafx.scene.web.AndroidTls;
 import javafx.scene.web.WebEngine;
 import javafx.scene.web.WebView;
 import org.json.JSONObject;
@@ -69,6 +71,7 @@ final class FxPage implements Runnable {
     starting = true;
     Thread.ofPlatform().daemon(true).name("apksim-webview-start").start(() -> {
       try {
+        AndroidTls.install(Net.newPlatformTls());
         Platform.startup(() -> {
           Platform.setImplicitExit(false);
           synchronized (FxPage.class) {
