@@ -9,7 +9,6 @@
 #include <fcntl.h>
 #include <locale.h>
 #include <mach/mach.h>
-#include <mach/mach_time.h>
 #include <mach/mach_vm.h>
 #include <malloc/malloc.h>
 #include <math.h>
@@ -1017,89 +1016,14 @@ static int is_detached(pthread_t t) {
 static void thread_exiting(void *unused) { set_detached(pthread_self(), 0); }
 static void make_exit_key(void) { pthread_key_create(&exit_key, thread_exiting); }
 
-// A guest pthread can compute continuously without ever polling, reading a clock or awaiting a frame.
-// When Host opts into idle pacing, sample at calls returning memory to the host. This is outside the
-// allocator, on the worker itself, never a suspension of another thread or a wait on the UI thread.
-// As in ElfLoader. Only idle can classify a worker. Navigation and streaming can carry an
-// existing classification across the change of frame rate, until the worker pauses.
-enum { WORKERS_FREE = 0, WORKERS_IDLE = 1, WORKERS_ACTIVE = 2, WORKER_MODE_MASK = 3 };
-static _Atomic unsigned worker_epoch;
-static mach_timebase_info_data_t idle_timebase;
-static __thread int guest_worker;
-static __thread int busy_worker;
-
-void bionic_pace_workers(int mode) {
-  unsigned epoch = atomic_load(&worker_epoch);
-  if ((epoch & WORKER_MODE_MASK) == (unsigned)mode) return;
-  if (mode && !idle_timebase.numer && mach_timebase_info(&idle_timebase) != KERN_SUCCESS) return;
-  // Invalidate even a worker that made no calls during an interaction.
-  if (mode == WORKERS_FREE) epoch += WORKER_MODE_MASK + 1;
-  atomic_store(&worker_epoch, (epoch & ~WORKER_MODE_MASK) | mode);
-  if (getenv("APKSIM_TRACE_WORKERS")) {
-    fprintf(stderr, "[apksim] worker pace %.3f mode=%d\n", clock_gettime_nsec_np(CLOCK_REALTIME) / 1e9, mode);
-  }
-}
-
-static void pace_worker(unsigned epoch) {
-  static __thread unsigned period;
-  static __thread uint64_t start, cpu_start, last, waited;
-  uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-  // A fast allocator may return millions of blocks a second. Batch the clock reads and short waits.
-  if (period == epoch && now - last < (busy_worker ? 50000 : 1000000)) return;
-  uint64_t cpu = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
-  uint64_t elapsed = now - start, used = cpu - cpu_start;
-  int active = (epoch & WORKER_MODE_MASK) == WORKERS_ACTIVE;
-  // A runnable thread can be descheduled for more than one frame during a transition.
-  // Count that time against its next wait. As at idle, a 50 ms break drops the limit.
-  int gap = now - last > 50000000;
-  // Retest after a second outside our own waits. At 5% a wall second gives only 50 ms of
-  // work, so one 13 ms scheduling delay could otherwise send a busy loop back to full speed.
-  if (period != epoch || gap || elapsed - waited >= 1000000000) {
-    int was_busy = busy_worker;
-    if (period == epoch) busy_worker = !gap && used * 5 >= (elapsed - waited) * 4;
-    else busy_worker = busy_worker && !gap && !((period ^ epoch) & ~WORKER_MODE_MASK);
-    if (was_busy != busy_worker && getenv("APKSIM_TRACE_WORKERS")) {
-      fprintf(stderr, "[apksim] worker pace %.3f busy=%d mode=%u gap=%.3fms work=%.1fms cpu=%.1fms\n",
-          clock_gettime_nsec_np(CLOCK_REALTIME) / 1e9, busy_worker, epoch & WORKER_MODE_MASK, (now - last) / 1e6,
-          (elapsed - waited) / 1e6, used / 1e6);
-    }
-    period = epoch;
-    start = now;
-    cpu_start = cpu;
-    waited = used = elapsed = 0;
-  }
-  last = now;
-  if (!busy_worker) return;
-  // Leave more CPU to the worker during interaction and keep each yield short.
-  uint64_t target = used * (active ? 4 : 20);
-  if (target <= elapsed) return;
-  uint64_t ns = target - elapsed, limit = active ? 250000 : 2000000;
-  if (ns > limit) ns = limit;
-  mach_wait_until(mach_absolute_time() + ns * idle_timebase.denom / idle_timebase.numer);
-  last = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-  waited += last - now;
-}
-
-static void s_free(void *p) {
-  free(p);
-  static __thread unsigned samples;
-  unsigned epoch = atomic_load_explicit(&worker_epoch, memory_order_acquire);
-  unsigned mode = epoch & WORKER_MODE_MASK;
-  if (!mode || !guest_worker || (mode == WORKERS_ACTIVE && !busy_worker) || (++samples & (busy_worker ? 3 : 63))) return;
-  int saved = errno;
-  pace_worker(epoch);
-  errno = saved;
-}
-
 typedef struct { void *(*fn)(void *); void *arg, *signals; } ThreadStart;
 void jt_alt_install(void);  // jnibridge.c: an alternate signal stack, so a stack overflow is reported (issue 876)
 static void *thread_start(void *p) {
   ThreadStart s = *(ThreadStart *)p;
   free(p);
   jt_alt_install();
-  signals_begin(s.signals);
+  bionic_begin_worker(s.signals);
   pthread_setspecific(exit_key, (void *)1);  // so thread_exiting runs
-  guest_worker = 1;
   return s.fn(s.arg);
 }
 // Under the lock: once detached, the thread may exit (its record dropped under the lock) and its pthread_t go to a new
@@ -2060,7 +1984,6 @@ static const Entry table[] = {
     E("__strncat_chk", s_strncat_chk), E("__strncpy_chk", s_strncpy_chk), E("__strlcpy_chk", s_strlcpy_chk), E("__strlcat_chk", s_strlcat_chk),
     E("__read_chk", s_read_chk), E("__write_chk", s_write_chk), E("__FD_SET_chk", s_fd_set_chk), E("__FD_CLR_chk", s_fd_clr_chk), E("__FD_ISSET_chk", s_fd_isset_chk),
     E("newlocale", s_newlocale), E("setlocale", s_setlocale),
-    E("free", s_free),
     E("__memchr_chk", s_memchr_chk),
     E("__strncpy_chk2", s_strncpy_chk2), E("__fgets_chk", s_fgets_chk), E("__fread_chk", s_fread_chk), E("__pread_chk", s_pread_chk),
     E("__pwrite_chk", s_pwrite_chk), E("__readlink_chk", s_readlink_chk),

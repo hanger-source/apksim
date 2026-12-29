@@ -546,7 +546,7 @@ typedef struct { void *(*fn)(void *); void *arg, *signals; } ThreadStart;
 static void *thread_start(void *p) {
   ThreadStart s = *(ThreadStart *)p;
   free(p);
-  signals_begin(s.signals);
+  bionic_begin_worker(s.signals);
   return s.fn(s.arg);
 }
 static int s_pthread_create(pthread_t *t, void *a, void *(*fn)(void *), void *arg) {
