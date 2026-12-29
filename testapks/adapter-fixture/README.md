@@ -21,6 +21,7 @@ Keep the report and relevant failure logs before recycling the directory. Never 
 | framework.wheel | all supported | framework | Wheel routing between an activity and an offset non-modal popup |
 | framework.pager | all supported | pager | Drag and release on real AndroidX pagers and a free list |
 | framework.snap | all supported | pager | Horizontal wheel on snapping, unlocked, locked and free rows |
+| framework.nested | all supported | pager | Same-axis ViewPager2 reversal, inner paging and boundary handoff |
 | watchdog.pause | all supported | framework | Stop and resume only the test JVM during a bounded UI callback |
 | watchdog.block | all supported | framework | A genuinely blocked main loop must exit with ANR status 11 |
 | watchdog.pausedBlock | all supported | framework | Resume a still-blocked JVM and verify both the grace interval and eventual ANR |
@@ -213,6 +214,16 @@ the page colors. Each action leaves the other four rows unchanged.
 The drag case holds before release. The wheel case uses H=2,5,-5 on each
 enabled pager accepting ACTION_SCROLL, H=2,-2 on the free list and H=5 on
 the locked row. These commands do not verify physical gesture delivery.
+
+Run `python3 -B scripts/adapter-check.py --only framework.nested` for
+two horizontal ViewPager2 widgets. The same APK accepts
+`--jvm -Dadapter.nested=true` on a manual launch. The first outer page
+contains the blue and green inner pages. The second outer page is purple.
+The header shows current offset / cumulative travel for each pager.
+Back-to-back H=5 and H=-4 at (240,400) and (241,400) preserve two samples.
+Only the inner page should move past halfway and return to blue. Separate
+H=5,5,-5,-5 gestures then yield green, purple, green and blue. The inactive
+pager's travel must remain unchanged, including during snap-back.
 
 ### HandlerThread queues
 

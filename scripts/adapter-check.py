@@ -469,6 +469,51 @@ def pager_motion(cmd, folder, check, wheel):
         previous = current
 
 
+NESTED_PAGER = (
+    ("reverse", (5, -4), (0, 0)),
+    ("inner", (5,), (0, 480)),
+    ("boundary", (5,), (480, 480)),
+    ("outerBack", (-5,), (0, 480)),
+    ("innerBack", (-5,), (0, 0)),
+)
+
+
+def nested_pager(cmd, folder, check):
+    def state():
+        m = re.search(r"outer (\d+)/(\d+) inner (\d+)/(\d+)", cmd("nodes"))
+        return tuple(map(int, m.groups())) if m else None
+
+    previous = wait_for(state, bool, 15)
+    check("ready", previous == (0, 0, 0, 0), f"initial offsets/travel {previous}")
+    if not previous:
+        return
+    for case, amounts, expected in NESTED_PAGER:
+        # Adjacent pointer positions preserve the reversal as two distinct samples.
+        for i, amount in enumerate(amounts):
+            cmd(f"wheel {240+i} 400 0 {amount}")
+        time.sleep(.8)
+        cmd("settle 5000")
+        current = state()
+        if not current:
+            raise RuntimeError("missing nested offsets")
+        outer, inner = current[1] - previous[1], current[3] - previous[3]
+        if case == "reverse":
+            # Must cross half a page before reversing, without completing a round trip.
+            isolated = outer == 0 and 480 < inner < 960
+        elif case in ("inner", "innerBack"):
+            isolated = outer == 0 and inner >= 480
+        else:
+            isolated = outer >= 480 and inner == 0
+        path = folder / (case + ".png")
+        cmd(f"shot {path}")
+        pixel = read_png(path)[2]
+        edges = [pixel(x, 400)[:3] for x in (2, 477)]
+        color = (128, 48, 112) if expected[0] else (32, 176, 96) if expected[1] else (24, 72, 120)
+        check(case, isolated and current[::2] == expected and edges == [color, color],
+              f"expected {expected}, offsets/travel {previous} -> {current}, edges {edges}")
+        previous = current
+
+
 WINDOW_WHEEL = ("windows", "outside", "inside", "outsideBack", "insideBack")
 
 
@@ -1141,6 +1186,8 @@ def launch(args, folder, apk, guest, page, window, check, private=False, archive
         argv += ["--activity", "dev.apksim.adapterfixture/.QueueActivity"]
     elif floating:
         argv += ["--activity", "dev.apksim.adapterfixture/.WheelActivity"]
+    elif folder.name == "framework.nested":
+        argv += ["--jvm", "-Dadapter.nested=true"]
     elif apk.name == "framework.apk":
         argv += ["--debug", "127.0.0.1:0", "--gles", "on"]
     elif apk.name == "profile.apk":
@@ -1210,6 +1257,8 @@ def launch(args, folder, apk, guest, page, window, check, private=False, archive
                         queues(cmd, check)
                     elif floating:
                         window_wheel(cmd, folder, check)
+                    elif folder.name == "framework.nested":
+                        nested_pager(cmd, folder, check)
                     elif apk.name == "pager.apk":
                         pager_motion(cmd, folder, check, folder.name == "framework.snap")
                     elif apk.name == "framework.apk":
@@ -1289,7 +1338,8 @@ def main():
             (platform.system(), platform.machine()) == ("Darwin", "arm64")):
         parser.error("unsupported host")
     scenarios = ["native.dual", "framework", "framework.queues", "framework.wheel", "dex.cache", "stream.still"]
-    scenarios += ["framework.pager", "framework.snap", "watchdog.pause", "watchdog.block", "watchdog.pausedBlock"]
+    scenarios += ["framework.pager", "framework.snap", "framework.nested"]
+    scenarios += ["watchdog.pause", "watchdog.block", "watchdog.pausedBlock"]
     if LINUX:
         scenarios.append("linux.private")
     if X64:
@@ -1342,7 +1392,7 @@ def main():
         if name == "native.pacing":
             apk = args.apks / "perf/profile.apk"
             report["sha256"][apk.name] = digest(apk)
-        if name in ("framework.pager", "framework.snap"):
+        if name in ("framework.pager", "framework.snap", "framework.nested"):
             apk = args.apks / "pager.apk"
             report["sha256"][apk.name] = digest(apk)
         missing = [p.name for p in (apk, args.engine, work / "apksim.jar") if not p.is_file()]
@@ -1364,7 +1414,9 @@ def main():
             ids = QUEUES
         if name == "framework.wheel":
             ids = WINDOW_WHEEL
-        if apk.name == "pager.apk":
+        if name == "framework.nested":
+            ids = ["ready", *(step[0] for step in NESTED_PAGER)]
+        elif apk.name == "pager.apk":
             ids = ["ready", *(step[1] for step in pager_steps(name == "framework.snap"))]
         if watch:
             ids = ["ready", "anr"] if watch == "block" else ["ready", "paused", "resumed", "paint"]

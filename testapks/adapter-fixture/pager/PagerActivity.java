@@ -56,8 +56,12 @@ public final class PagerActivity extends Activity {
   }
 
   private RecyclerView.Adapter<RecyclerView.ViewHolder> pages(String label) {
+    return pages(label, colors.length);
+  }
+
+  private RecyclerView.Adapter<RecyclerView.ViewHolder> pages(String label, int count) {
     return new RecyclerView.Adapter<RecyclerView.ViewHolder>() {
-      @Override public int getItemCount() { return colors.length; }
+      @Override public int getItemCount() { return count; }
       @Override public RecyclerView.ViewHolder onCreateViewHolder(ViewGroup parent, int type) {
         TextView text = card(label, type);
         text.setLayoutParams(new RecyclerView.LayoutParams(-1, -1));
@@ -93,6 +97,44 @@ public final class PagerActivity extends Activity {
     return view;
   }
 
+  private void observe(ViewPager2 view, int row, int[] travel) {
+    view.registerOnPageChangeCallback(new ViewPager2.OnPageChangeCallback() {
+      @Override public void onPageScrolled(int page, float fraction, int pixels) {
+        int x = page * view.getWidth() + pixels;
+        // Travel also detects an unintended move which snapped back before inspection.
+        travel[row] += Math.abs(x - offsets[row]);
+        offsets[row] = x;
+        status.setText("outer " + offsets[0] + "/" + travel[0] + " inner " + offsets[1] + "/" + travel[1]);
+      }
+    });
+  }
+
+  private ViewPager2 nested() {
+    ViewPager2 outer = new ViewPager2(this);
+    int[] travel = new int[2];
+    observe(outer, 0, travel);
+    outer.setAdapter(new RecyclerView.Adapter<RecyclerView.ViewHolder>() {
+      @Override public int getItemCount() { return 2; }
+      @Override public int getItemViewType(int position) { return position; }
+      @Override public RecyclerView.ViewHolder onCreateViewHolder(ViewGroup parent, int type) {
+        View page;
+        if (type == 0) {
+          ViewPager2 inner = new ViewPager2(PagerActivity.this);
+          observe(inner, 1, travel);
+          inner.setAdapter(pages("Inner", 2));
+          page = inner;
+        } else {
+          page = card("Outer", 1);
+          page.setBackgroundColor(colors[2]);
+        }
+        page.setLayoutParams(new RecyclerView.LayoutParams(-1, -1));
+        return new RecyclerView.ViewHolder(page) {};
+      }
+      @Override public void onBindViewHolder(RecyclerView.ViewHolder holder, int position) {}
+    });
+    return outer;
+  }
+
   @Override public void onCreate(Bundle state) {
     super.onCreate(state);
     LinearLayout root = new LinearLayout(this);
@@ -100,8 +142,13 @@ public final class PagerActivity extends Activity {
     status = new TextView(this);
     status.setGravity(Gravity.CENTER);
     status.setTextSize(13);
-    report(0, 0);
     root.addView(status, -1, 80);
+    if (Boolean.getBoolean("adapter.nested")) {
+      root.addView(nested(), -1, -1);
+      setContentView(root);
+      return;
+    }
+    report(0, 0);
     root.addView(pager(), -1, 144);
     root.addView(strip(true), -1, 144);
     root.addView(strip(false), -1, 144);
