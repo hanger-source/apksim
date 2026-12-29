@@ -451,8 +451,68 @@ def reader_page(child, parent):
         </script>""".replace("PARENT", parent)).encode()
 
 
+INSPECT = ("visible", "occlusion", "fields", "stable", "tap", "document")
+INSPECT_HTML = b"""<!doctype html><meta name=viewport content="width=device-width,initial-scale=1">
+<style>
+body{margin:0;background:#eef2f6;font:18px sans-serif}
+button,input,section,aside{display:block;width:320px;height:60px;box-sizing:border-box}
+section{position:relative}aside{position:absolute;inset:0;background:#184878;color:white}
+</style>
+<button aria-selected="true" onclick="this.textContent='Opened'">Open notes</button>
+<p>Visible notes</p>
+<input type=search placeholder="Find notes" value="FixtureQuery42">
+<input type=password placeholder="ExcludedPin" value="FixturePin42">
+<section><button>CoveredItem</button><aside>Visible cover</aside></section>
+<button hidden style="display:none">HiddenItem</button>
+<iframe srcdoc="<button>ChildItem</button>"></iframe>"""
+
+
+def inspect_web(cmd, check):
+    def host():
+        return json.loads(cmd("ui at 120 240")).get("node") or {}
+
+    def items(page):
+        return {item.get("text"): item for item in page.get("items", [])}
+
+    view = wait_for(host, lambda n: n.get("webView"), 15)
+    if not view.get("webView"):
+        raise RuntimeError("missing WebView at article position")
+    query = "ui web " + view["id"]
+    first = wait_for(lambda: json.loads(cmd(query)), lambda p: "Open notes" in items(p))
+    button = items(first).get("Open notes", {})
+    check("visible", bool(button.get("clickable") and button.get("selected")
+                          and "Visible notes" in items(first)), "missing selected button or visible text")
+    if not button or not first.get("page"):
+        return
+    # A structure read and repeated frame barriers must keep document-local IDs.
+    pages = [first] + [json.loads(cmd(query + suffix)) for suffix in (" frame", " frame", "")]
+    check("stable", button.get("id") is not None and all(
+        p.get("page") == first["page"] and items(p).get("Open notes", {}).get("id") == button["id"]
+        for p in pages), "repeated inspection changed the page or button identity")
+    check("occlusion", all("Visible cover" in items(p) and not any(
+        text in json.dumps(p) for text in ("CoveredItem", "HiddenItem", "ChildItem")) for p in pages),
+        "hidden, covered or child content exposed, or cover missing")
+    check("fields", all(items(p).get("Find notes", {}).get("field")
+                        and sum(bool(i.get("field")) for i in p["items"]) == 1
+                        and not any(s in json.dumps(p) for s in ("ExcludedPin", "FixturePin42", "FixtureQuery42"))
+                        for p in pages), "expected only search placeholder and no field values")
+    x, y, r, b = view["bounds"]
+    l, t, right, bottom = button["box"]
+    cmd(f"tap {x + int((l+right)*(r-x)/(2*first['width']))} {y + int((t+bottom)*(b-y)/(2*first['height']))}")
+    tapped = wait_for(lambda: json.loads(cmd(query)), lambda p: "Opened" in items(p), 3)
+    check("tap", tapped.get("page") == first["page"] and "Opened" in items(tapped),
+          "tap after repeated frame reads did not change the button")
+    cmd("tap 100 50")
+    replaced = wait_for(lambda: json.loads(cmd(query + " frame")), lambda p: "New notes" in items(p), 5)
+    # A local ID may be reused. Its page and ID pair must be new.
+    check("document", bool(replaced.get("page") and replaced["page"] != first["page"]
+                           and "New notes" in items(replaced)
+                           and not {"Open notes", "Opened", "Visible notes"}.intersection(items(replaced))),
+          "old document identity or contents survived replacement")
+
+
 @contextmanager
-def loopback(cross=False):
+def loopback(cross=False, inspect=False):
     pending = threading.Event()
     release = threading.Event()
 
@@ -468,7 +528,10 @@ def loopback(cross=False):
                 return
             status = HTTP_ERRORS.get(self.path[1:], (None, None, 200))[2]
             body = b"error"
-            if cross and self.path == "/reader" and self.server is server:
+            if inspect and self.path in ("/main", "/next"):
+                status = 200
+                body = INSPECT_HTML if self.path == "/main" else b"<!doctype html><button>New notes</button>"
+            elif cross and self.path == "/reader" and self.server is server:
                 body = reader_page(child, origin)
             elif cross and self.path == "/article" and self.server is peer:
                 body = reader_page(None, origin)
@@ -776,7 +839,7 @@ def dex_cache(args, folder, apk, check):
 
 
 def launch(args, folder, apk, guest, page, window, check, private=False, archive=None, http=None, scroll=False,
-           dex_home=None, queue=False):
+           dex_home=None, queue=False, inspect=False):
     env = {k: v for k, v in os.environ.items() if not k.startswith("APKSIM_") or
            k in ("APKSIM_JAVA", "APKSIM_OPENJFX", "APKSIM_GLES_DIR")}
     state = dex_home or folder / "state"
@@ -861,6 +924,8 @@ def launch(args, folder, apk, guest, page, window, check, private=False, archive
                         cross_reader(cmd, folder, check)
                     elif scroll:
                         reading(cmd, folder, check)
+                    elif inspect:
+                        inspect_web(cmd, check)
                     elif http:
                         http_callbacks(cmd, log, http[1], check)
                     elif private:
@@ -950,9 +1015,9 @@ def main():
         scenarios += ["bridge.arm", "bridge.dual", "bridge.web", "bridge.web.window", "bridge.web.http"]
     else:
         scenarios += ["native.arm"]
-    scenarios += ["web.headless", "web.window", "web.http", "web.scroll", "web.cross"]
+    scenarios += ["web.headless", "web.window", "web.http", "web.scroll", "web.cross", "web.inspect"]
     if X64:
-        scenarios += ["bridge.web.scroll", "bridge.web.cross"]
+        scenarios += ["bridge.web.scroll", "bridge.web.cross", "bridge.web.inspect"]
     scenarios.append("native.pacing")
     if args.only and not set(args.only) <= set(scenarios):
         parser.error("available here: " + " ".join(scenarios))
@@ -1026,6 +1091,9 @@ def main():
             ids = [mode + "." + stage for mode in READERS for stage in SCROLL]
             ids += ["wheel.native", "wheel.right", "wheel.web", "wheel.left"]
         cross = name.endswith(".cross")
+        inspect = name.endswith(".inspect")
+        if inspect:
+            ids = INSPECT
         if cross:
             ids = ["ready", "expand", *(key for stage in ("up", "down", "wheelDown", "wheelUp")
                                         for key in (stage, stage + ".marker"))]
@@ -1059,10 +1127,10 @@ def main():
                 if name == "dex.cache":
                     dex_cache(args, folder, apk, check)
                 else:
-                    with loopback(cross) if cross or name.endswith(".http") else nullcontext() as http:
+                    with loopback(cross, inspect) if cross or inspect or name.endswith(".http") else nullcontext() as http:
                         launch(args, folder, apk, guest, page, window, check, private=name == "linux.private",
                                archive=archive, http=http, scroll=cross or name.endswith(".scroll"),
-                               queue=name == "framework.queues")
+                               queue=name == "framework.queues", inspect=inspect)
                 if window and LINUX:
                     log = (folder / "engine.log").read_text(errors="replace")
                     backend = re.search(r"desktop: SDL (\S+) renderer=(\S+)", log)

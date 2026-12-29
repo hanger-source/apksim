@@ -28,6 +28,8 @@ Keep the report and relevant failure logs before recycling the directory. Never 
 | bridge.web.cross | Linux x86_64 | arm | Cross-origin document on a translated launch |
 | bridge.web.scroll | Linux x86_64 | arm | Same article on a translated launch |
 | web.http | all supported | dual | Headless WebView callbacks on loopback |
+| web.inspect | all supported | dual | Main-document visibility, field filtering, stable reads and replacement |
+| bridge.web.inspect | Linux x86_64 | arm | Same inspection checks on a translated launch |
 | bridge.web.http | Linux x86_64 | arm | Same callbacks on a translated launch |
 | bridge.web | Linux x86_64 | arm | Translated launch, host WebKit, Android capture |
 | bridge.web.window | Linux x86_64 | arm | Translated launch, host WebKit and SDL captures |
@@ -188,6 +190,19 @@ deflated classes.dex, and the second launch must preserve its path, inode
 and modification time. Compare cold/ and warm/ mapping.txt, screen.png
 and profile.txt. The driver compares decoded image rows and complete
 `--record-profile` output including MainActivity.onCreate.
+
+### WebView inspection
+
+Run `python3 -B scripts/adapter-check.py --only web.inspect` with the same
+PageActivity APK used for web.http. The local page has one selected button,
+visible text, an opaque cover over another button, a hidden item, an iframe
+and prefilled search and password inputs with synthetic values. The reader
+must return the search placeholder without either value or the password
+field. Inspect commands.log for a structure read, two consecutive
+`ui web vID frame` calls and another structure read. All must keep the same
+page and button identities. The reported box must work for a tap. Navigation
+in the same Android view must replace the page identity and visible contents.
+Always treat (page, item id) as a pair. Local item numbers may repeat.
 
 ### Offline reader
 
