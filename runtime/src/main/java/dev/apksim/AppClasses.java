@@ -62,7 +62,7 @@ final class AppClasses {
   private static volatile Thread dexWriterThread;
   private static final Object DEX_WRITER_LOCK = new Object();
 
-  private record DexWrite(Path file, ByteBuffer buf) {}
+  private record DexWrite(Path file, DexFile dex) {}
 
   /** A DEX file in the APK, or in one of its splits ({@link #apks}[apk]): name is "classes2.dex" in the base. */
   private record DexEntry(int apk, String name, int method, long crc, int compSize, int uncompSize, long localHeader) {}
@@ -72,8 +72,6 @@ final class AppClasses {
   /** Lookups by name so far: "a/b/C" -> {dex, classDef}, or {@link #NONE}. See {@link #find}. */
   private final Map<String, int[]> found = new ConcurrentHashMap<>();
   private static final int[] NONE = new int[0];
-  /** Per DEX file, each type's class definition there or -1. Populated before {@link #ready}. */
-  private final List<int[]> defsByType = new ArrayList<>();
   private final List<DexFile> dexes = new ArrayList<>();
   private final Map<String, Boolean> otherInterfaces = new ConcurrentHashMap<>();
   /** Classes translated ahead by background workers and not yet asked for by the app. */
@@ -134,7 +132,6 @@ final class AppClasses {
   private final Set<String> seenSpec = ConcurrentHashMap.newKeySet();
   private final AtomicInteger specQueued = new AtomicInteger();
   private final Object specSignal = new Object();
-  private final ThreadLocal<DexFile[]> threadViews = new ThreadLocal<>();
 
   private AppClasses(Path apk, String root, AppClasses target, String hintName, boolean async) throws IOException {
     this(apk, root, target, hintName, async, target != null || System.getProperty("apksim.instrument") != null);
@@ -178,7 +175,6 @@ final class AppClasses {
     for (ByteBuffer data : dexData) {
       DexFile dex = new DexFile(data);
       dexes.add(dex);
-      defsByType.add(dex.classDefsByType());
       dexNames.add("classes" + (dexes.size() == 1 ? "" : dexes.size()) + ".dex");
       dexCrcs.add(dex.checksum());
     }
@@ -285,7 +281,7 @@ final class AppClasses {
   static String installedSuperclass(String internalName) {
     for (AppClasses a : INSTALLED) {
       int[] at = a.find(internalName);
-      if (at != null) return a.dexView(at[0]).superclassOf(at[1]);
+      if (at != null) return a.dexes.get(at[0]).superclassOf(at[1]);
     }
     return null;
   }
@@ -342,7 +338,6 @@ final class AppClasses {
         a.splitZips = null;
       }
     }
-    for (int i = 0; i < a.defsByType.size(); i++) a.defsByType.set(i, null);
     for (DexFile dex : a.dexes) dex.clearCaches();
     ClassCache c = a.cache;
     if (c != null) c.trimIdle();
@@ -362,9 +357,9 @@ final class AppClasses {
     }
   }
 
-  private static void enqueueDexWrite(Path file, ByteBuffer buf) {
+  private static void enqueueDexWrite(Path file, DexFile dex) {
     DEX_PENDING.incrementAndGet();
-    DEX_WRITES.add(new DexWrite(file, buf));
+    DEX_WRITES.add(new DexWrite(file, dex));
     synchronized (DEX_WRITER_LOCK) {
       if (dexWriterThread == null || !dexWriterThread.isAlive()) {
         Thread t = new Thread(() -> {
@@ -382,10 +377,9 @@ final class AppClasses {
             try {
               Files.createDirectories(w.file.getParent());
               Path tmp = w.file.resolveSibling(w.file.getFileName() + Storage.tmpTag());
-              try (FileChannel out = FileChannel.open(tmp, StandardOpenOption.CREATE, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING)) {
-                ByteBuffer src = w.buf.duplicate();
-                src.position(0);
-                while (src.hasRemaining()) out.write(src);
+              try (FileChannel out = FileChannel.open(tmp, StandardOpenOption.CREATE_NEW,
+                  StandardOpenOption.READ, StandardOpenOption.WRITE)) {
+                w.dex.writeCache(out);
               }
               Files.move(tmp, w.file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
             } catch (IOException ignored) {
@@ -451,7 +445,6 @@ final class AppClasses {
         dexCrcs.add((int) e.crc);
       }
       DexFile[] loadedDex = new DexFile[n];
-      int[][] loadedDefs = new int[n][];
       String[] keys = new String[n];
       String cacheDir = System.getProperty("apksim.cache");
       int threads = Math.min(n, Math.max(1, Runtime.getRuntime().availableProcessors()));
@@ -459,7 +452,7 @@ final class AppClasses {
       try {
         for (int a = 0; a < chs.length; a++) chs[a] = FileChannel.open(apks.get(a), StandardOpenOption.READ);
         if (threads <= 1) {
-          for (int i = 0; i < n; i++) loadOneDex(chs[entries.get(i).apk], entries.get(i), cacheDir, i, loadedDex, loadedDefs, keys);
+          for (int i = 0; i < n; i++) loadOneDex(chs[entries.get(i).apk], entries.get(i), cacheDir, i, loadedDex, keys);
         } else {
           ExecutorService pool = Executors.newFixedThreadPool(threads, r -> {
             Thread t = new Thread(r, "apksim-dex-inflate");
@@ -473,7 +466,7 @@ final class AppClasses {
               final DexEntry de = entries.get(i);
               fs.add(CompletableFuture.runAsync(() -> {
                 try {
-                  loadOneDex(chs[de.apk], de, cacheDir, idx, loadedDex, loadedDefs, keys);
+                  loadOneDex(chs[de.apk], de, cacheDir, idx, loadedDex, keys);
                 } catch (IOException e) {
                   throw new java.io.UncheckedIOException(e);
                 }
@@ -490,10 +483,7 @@ final class AppClasses {
       } finally {
         for (FileChannel c : chs) if (c != null) c.close();
       }
-      for (int i = 0; i < n; i++) {
-        dexes.add(loadedDex[i]);
-        defsByType.add(loadedDefs[i]);
-      }
+      java.util.Collections.addAll(dexes, loadedDex);
       if (MethodCounts.ON && "/app/".equals(root)) MethodCounts.layOut(dexes);
       stripKotlinMetadata = shouldStripKotlinMetadata();
       cache = hintName == null ? null : ClassCache.open(keys, hintName, stripKotlinMetadata);
@@ -514,20 +504,14 @@ final class AppClasses {
   }
 
   private void loadOneDex(FileChannel ch, DexEntry z, String cacheDir, int idx,
-      DexFile[] loadedDex, int[][] loadedDefs, String[] keys) throws IOException {
+      DexFile[] loadedDex, String[] keys) throws IOException {
     ByteBuffer local = ByteBuffer.allocate(30).order(ByteOrder.LITTLE_ENDIAN);
     readFully(ch, local, z.localHeader);
     if (local.getInt(0) != 0x04034b50) throw new IOException("bad local header for " + z.name);
     long dataOffset = z.localHeader + 30 + (local.getShort(26) & 0xffff) + (local.getShort(28) & 0xffff);
-    ByteBuffer data;
-    if (z.method == 0) {
-      data = ch.map(FileChannel.MapMode.READ_ONLY, dataOffset, z.uncompSize);
-    } else {
-      data = inflatedDirect(ch, dataOffset, z, cacheDir);
-    }
-    DexFile dex = new DexFile(data);
-    loadedDex[idx] = dex;
-    loadedDefs[idx] = dex.classDefsByType();
+    loadedDex[idx] = z.method == 0
+        ? new DexFile(ch.map(FileChannel.MapMode.READ_ONLY, dataOffset, z.uncompSize))
+        : inflatedDirect(ch, dataOffset, z, cacheDir);
     keys[idx] = String.format("%08x-%d", z.crc, z.uncompSize);
   }
 
@@ -540,11 +524,11 @@ final class AppClasses {
     dst.flip();
   }
 
-  private static ByteBuffer inflatedDirect(FileChannel ch, long dataOffset, DexEntry z, String cacheDir) throws IOException {
+  private static DexFile inflatedDirect(FileChannel ch, long dataOffset, DexEntry z, String cacheDir) throws IOException {
     Path file = cacheDir == null ? null : Path.of(cacheDir, "dex", String.format("%08x-%d.dex", z.crc, z.uncompSize));
     if (file != null && file.toFile().length() == z.uncompSize) {
       try (FileChannel dch = FileChannel.open(file, StandardOpenOption.READ)) {
-        return dch.map(FileChannel.MapMode.READ_ONLY, 0, z.uncompSize);
+        return new DexFile(dch.map(FileChannel.MapMode.READ_ONLY, 0, z.uncompSize));
       }
     }
     // Direct-to-direct native zlib inflate: zero Java heap allocation for 68+ MB of DEX (avoids GC pauses & Old Gen promotion).
@@ -567,9 +551,13 @@ final class AppClasses {
     } finally {
       inf.end();
     }
-    out.flip();
-    if (file != null) enqueueDexWrite(file, out);
-    return out;
+    return cacheInflated(file, out.flip());
+  }
+
+  private static DexFile cacheInflated(Path file, ByteBuffer data) {
+    DexFile dex = new DexFile(data);
+    if (file != null) enqueueDexWrite(file, dex);
+    return dex;
   }
 
   /** Fallback for zip64 APKs where the fast central-directory scan returns null. */
@@ -601,49 +589,30 @@ final class AppClasses {
       ZipEntry z = entries.get(i);
       ZipFile zip = zipOf.get(i);
       Path file = cacheDir == null ? null : Path.of(cacheDir, "dex", String.format("%08x-%d.dex", z.getCrc(), z.getSize()));
-      ByteBuffer data;
+      DexFile dex;
       if (file != null && file.toFile().length() == z.getSize()) {
         try (FileChannel dch = FileChannel.open(file, StandardOpenOption.READ)) {
-          data = dch.map(FileChannel.MapMode.READ_ONLY, 0, z.getSize());
+          dex = new DexFile(dch.map(FileChannel.MapMode.READ_ONLY, 0, z.getSize()));
         }
       } else {
         byte[] bytes;
         try (InputStream in = zip.getInputStream(z)) {
           bytes = in.readAllBytes();
         }
-        if (file != null) enqueueDexWrite(file, ByteBuffer.wrap(bytes));
-        data = ByteBuffer.wrap(bytes);
+        dex = cacheInflated(file, ByteBuffer.wrap(bytes));
       }
-      DexFile dex = new DexFile(data);
       keys[i] = String.format("%08x-%d", z.getCrc(), z.getSize());
       dexNames.add(dexName(apkOf.get(i), z.getName()));
       dexCrcs.add((int) z.getCrc());
       dexes.add(dex);
-      defsByType.add(dex.classDefsByType());
     }
     if (MethodCounts.ON && "/app/".equals(root)) MethodCounts.layOut(dexes);
     stripKotlinMetadata = shouldStripKotlinMetadata();
     cache = hintName == null ? null : ClassCache.open(keys, hintName, stripKotlinMetadata);
   }
 
-  private int[] defsByType(int i) {
-    int[] d = defsByType.get(i);
-    if (d != null) return d;
-    synchronized (defsByType) {
-      d = defsByType.get(i);
-      if (d == null) {
-        d = dexes.get(i).classDefsByType();
-        defsByType.set(i, d);
-      }
-      return d;
-    }
-  }
-
   private boolean hasClassInDexes(String name) {
-    for (int i = 0; i < dexes.size(); i++) {
-      int t = dexes.get(i).findClassType(name);
-      if (t >= 0 && defsByType(i)[t] >= 0) return true;
-    }
+    for (DexFile dex : dexes) if (dex.classDefIndex(name) >= 0) return true;
     return false;
   }
 
@@ -770,17 +739,6 @@ final class AppClasses {
     }
   }
 
-  private DexFile dexView(int idx) {
-    DexFile[] views = threadViews.get();
-    if (views == null) {
-      views = new DexFile[dexes.size()];
-      threadViews.set(views);
-    }
-    DexFile v = views[idx];
-    if (v == null) views[idx] = v = dexes.get(idx).view();
-    return v;
-  }
-
   /**
    * Where the APK defines class "a/b/C" ({dex, classDef}), or null. The first DEX file that has it wins, as on
    * Android (classes.dex, then classes2.dex...).
@@ -791,13 +749,10 @@ final class AppClasses {
     if (at == null) {
       at = NONE;
       for (int i = 0; i < dexes.size(); i++) {
-        int t = dexes.get(i).findClassType(name);
-        if (t >= 0) {
-          int[] defs = defsByType(i);
-          if (defs[t] >= 0) {
-            at = new int[] {i, defs[t]};
-            break;
-          }
+        int def = dexes.get(i).classDefIndex(name);
+        if (def >= 0) {
+          at = new int[] {i, def};
+          break;
         }
       }
       found.putIfAbsent(name, at);
@@ -805,9 +760,9 @@ final class AppClasses {
     return at == NONE ? null : at;
   }
 
-  /** The class's content hash (see {@link dev.apksim.dex.ClassHash}), worked out when the cache asks, on a view of its DEX file. */
+  /** The class's content hash (see {@link dev.apksim.dex.ClassHash}), worked out when the cache asks. */
   private java.util.function.Supplier<byte[]> hashOf(int[] at, String name) {
-    return () -> dev.apksim.dex.ClassHash.of(dexes.get(at[0]).view(), at[1]);
+    return () -> dev.apksim.dex.ClassHash.of(dexes.get(at[0]), at[1]);
   }
 
   private boolean isInterface(String owner) {
@@ -848,7 +803,7 @@ final class AppClasses {
       AppClasses sibling = sibling(cls);
       return sibling != null ? sibling.shape(cls, name, desc) : installedShape(cls, name, desc);
     }
-    DexFile d = dexView(at[0]);
+    DexFile d = dexes.get(at[0]);
     return new dev.apksim.dex.Hierarchy.Shape(d.superclassOf(at[1]), d.interfacesOf(at[1]), d.methodAccess(at[1], name, desc));
   }
 
@@ -932,7 +887,7 @@ final class AppClasses {
       byte[] hit = cached(at, internalName);
       if (hit != null) return hit;
     }
-    Ahead a = translateOne(dexView(at[0]), at, internalName, false, true);
+    Ahead a = translateOne(dexes.get(at[0]), at, internalName, false, true);
     return a == null ? null : a.bytes;
   }
 
@@ -962,17 +917,17 @@ final class AppClasses {
       int threads = Integer.getInteger("apksim.prepareThreads", Math.max(1, Runtime.getRuntime().availableProcessors() * 2 / 3));
       for (int d = 0; d < dexes.size(); d++) {
         if (cache.whole(d)) continue;  // (again under the lock: another process may have filled it)
-        int dex = d, defs = dexes.get(d).classDefsSize;
+        DexFile source = dexes.get(d);
+        int dex = d, defs = source.classDefsSize;
         AtomicInteger next = new AtomicInteger(), done = new AtomicInteger(), ended = new AtomicInteger();
         Runnable work = () -> {
-          DexFile view = dexes.get(dex).view();
           for (int from; (from = next.getAndAdd(32)) < defs; ) {
             for (int i = from; i < Math.min(from + 32, defs); i++) {
-              String t = view.className(i), name = t.substring(1, t.length() - 1);
+              String t = source.className(i), name = t.substring(1, t.length() - 1);
               int[] at = find(name);
               if (at == null || at[0] != dex || at[1] != i) continue;  // an earlier DEX file's class wins
               if (cache.has(dex, name, this::answer, null)) continue;
-              if (translateOne(view, at, name, false, true) != null) done.incrementAndGet();
+              if (translateOne(source, at, name, false, true) != null) done.incrementAndGet();
             }
           }
           ended.incrementAndGet();
@@ -1039,7 +994,7 @@ final class AppClasses {
       }
       long t0 = System.nanoTime();
       boolean collectRefs = specActive && !firstFrame;
-      Ahead a = translateOne(dexView(at[0]), at, internalName, collectRefs, true);
+      Ahead a = translateOne(dexes.get(at[0]), at, internalName, collectRefs, true);
       mine.complete(a);
       if (a == null) return null;
       if (collectRefs && a.refs != null) {
@@ -1156,18 +1111,17 @@ final class AppClasses {
     long t0 = System.nanoTime();
     for (int t = 0; t < threads; t++) {
       Thread worker = new Thread(() -> {
-        DexFile[] views = new DexFile[dexes.size()];
         // Historical hints include later screens. Finish in-flight work, then yield to demand.
         for (int i; !firstFrame && (i = next.getAndIncrement()) < todo.size(); ) {
           String name = todo.get(i);
           if (asked.contains(name)) continue;
           int[] at = find(name);
-          if (views[at[0]] == null) views[at[0]] = dexes.get(at[0]).view();
-          if (cache.has(at[0], name, this::answer, () -> dev.apksim.dex.ClassHash.of(views[at[0]], at[1]))) continue;
+          DexFile dex = dexes.get(at[0]);
+          if (cache.has(at[0], name, this::answer, () -> dev.apksim.dex.ClassHash.of(dex, at[1]))) continue;
           CompletableFuture<Ahead> mine = new CompletableFuture<>();
           if (inFlight.putIfAbsent(name, mine) != null) continue;
           try {
-            Ahead a = translateOne(views[at[0]], at, name, false, true);
+            Ahead a = translateOne(dex, at, name, false, true);
             mine.complete(a);
             if (a != null && !asked.contains(name)) {
               ahead.put(name, a);
@@ -1289,7 +1243,7 @@ final class AppClasses {
         int i = dexNames.indexOf(p.name());
         if (i < 0) continue;
         if (dexCrcs.get(i) != p.checksum()) continue;  // made for another build of this DEX file (ART keeps its zip CRC)
-        DexFile d = dexes.get(i).view();
+        DexFile d = dexes.get(i);
         int types = d.typeIdsSize(), methods = d.methodIdsSize;
         java.util.BitSet early = new java.util.BitSet();
         for (int m : p.startupMethods()) if (m < methods) early.set(d.methodOwner(m));
@@ -1357,7 +1311,6 @@ final class AppClasses {
   }
 
   private void speculateWorker() {
-    DexFile[] views = new DexFile[dexes.size()];
     while (!firstFrame) {
       String name = urgentQueue.pollFirst();
       if (name == null) name = specQueue.poll();
@@ -1393,8 +1346,7 @@ final class AppClasses {
       CompletableFuture<Ahead> mine = new CompletableFuture<>();
       if (inFlight.putIfAbsent(name, mine) != null) continue;
       try {
-        if (views[at[0]] == null) views[at[0]] = dexes.get(at[0]).view();
-        Ahead a = translateOne(views[at[0]], at, name, true, false);
+        Ahead a = translateOne(dexes.get(at[0]), at, name, true, false);
         mine.complete(a);
         if (a != null && !firstFrame && !asked.contains(name)) {
           ahead.put(name, a);
@@ -1474,7 +1426,7 @@ final class AppClasses {
       String cur = q.poll();
       int[] at = find(cur);
       if (at == null) continue;
-      DexFile d = dexView(at[0]);
+      DexFile d = dexes.get(at[0]);
       String sup = d.superclassOf(at[1]);
       if (sup != null) {
         if (replaced.contains(sup)) return true;

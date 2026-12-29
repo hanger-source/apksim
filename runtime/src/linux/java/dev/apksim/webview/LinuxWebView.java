@@ -31,7 +31,7 @@ import org.robolectric.fakes.RoboWebMessagePort;
 import org.robolectric.fakes.RoboWebSettings;
 
 /**
- * Android half of the optional headless Linux WebView. The normal WebViewProvider proxy
+ * Android half of the optional embedded Linux WebView. The normal WebViewProvider proxy
  * dispatches here on the app thread. Only FxPage touches WebKit on the JavaFX thread.
  */
 final class LinuxWebView {
@@ -108,7 +108,7 @@ final class LinuxWebView {
     if (page == null) {
       var screen = web.getResources().getDisplayMetrics();
       int w = web.getWidth(), h = web.getHeight();
-      page = new FxPage(this, w > 0 ? w : screen.widthPixels, h > 0 ? h : screen.heightPixels, density,
+      page = new FxPage(this, w > 0 ? w : screen.widthPixels, h > 0 ? h : screen.heightPixels, screen,
           web.getContext().getDir("webview", 0));
       cleanup = CLEANER.register(this, page);
       visibility();
@@ -317,7 +317,7 @@ final class LinuxWebView {
           if (spare != null) spare.recycle();
           spare = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
         }
-        // The WebKit software surface is premultiplied ARGB. Keep Skia's native
+        // The WebKit surface is premultiplied ARGB. Keep Skia's native
         // channel order, just as the host renderer does for other native images.
         WebImages.convertChannels(pixels);
         spare.copyPixelsFromBuffer(IntBuffer.wrap(pixels));
@@ -346,7 +346,7 @@ final class LinuxWebView {
   }
 
   public void onSizeChanged(int w, int h, int oldWidth, int oldHeight) {
-    if (page != null && w > 0 && h > 0) page.resize(w, h);
+    if (page != null && w > 0 && h > 0) page.resize(w, h, web.getResources().getDisplayMetrics());
     visibility();
   }
 

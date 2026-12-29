@@ -19,14 +19,27 @@ find "$ROOT/runtime/src/main/java" -name "*.java" | sed "s/.*/\"&\"/" > "$ROOT/w
 "$JDK/bin/javac" -nowarn -Xlint:none --release 22 -cp "$CP:$ROOT/work/stubs" -d "$ROOT/work/classes" @"$ROOT/work/sources.txt"
 if [[ -n "${APKSIM_OPENJFX:-}" ]]; then
   # The standard Mac build has no JavaFX dependency. A Linux distribution can opt
-  # into the JDK 24 headless WebKit provider without changing Android's class path.
+  # into the JDK 24 embedded WebKit provider without changing Android's class path.
+  glass="$ROOT/runtime/src/linux/glass"
+  graphics="$ROOT/work/javafx-glass"
+  "$JDK/bin/javac" --release 24 --module-path "$APKSIM_OPENJFX" --patch-module "javafx.graphics=$glass" \
+    -d "$graphics" "$glass"/com/sun/glass/ui/{apksim,headless}/*.java
+  "$JDK/bin/jar" cf "$graphics.jar.new" -C "$graphics" .
+  mv -f "$graphics.jar.new" "$graphics.jar"
   fx="$ROOT/runtime/src/linux/javafx"
   out="$ROOT/work/javafx-web"
   # Keep OpenJFX's internal embedding API accessible to the host module only.
-  embed=(--add-exports=javafx.graphics/com.sun.javafx.{cursor,embed,stage}=javafx.web)
+  embed=(--patch-module "javafx.graphics=$graphics.jar"
+         --add-exports=javafx.graphics/com.sun.glass.ui.headless=javafx.web
+         --add-exports=javafx.graphics/com.sun.javafx.{cursor,embed,stage}=javafx.web)
   "$JDK/bin/javac" --release 24 --module-path "$APKSIM_OPENJFX" --patch-module "javafx.web=$fx" \
     "${embed[@]}" -d "$out" "$fx"/javafx/scene/web/*.java "$fx"/com/sun/webkit/network/*.java
-  "$JDK/bin/java" -cp "$CP" "$ROOT/scripts/openjfx-navigation.java" "$APKSIM_OPENJFX"/javafx-web-*-linux.jar "$out"
+  web=("$APKSIM_OPENJFX"/javafx-web-*-linux*.jar)
+  if [[ ${#web[@]} != 1 || ! -f "${web[0]}" ]]; then
+    echo "APKSIM_OPENJFX must contain one Linux javafx-web module for the target CPU." >&2
+    exit 1
+  fi
+  "$JDK/bin/java" -cp "$CP" "$ROOT/scripts/openjfx-android.java" "${web[0]}" "$out"
   "$JDK/bin/jar" cf "$out.jar.new" -C "$out" .
   mv -f "$out.jar.new" "$out.jar"
   "$JDK/bin/javac" -nowarn -Xlint:none --release 24 --module-path "$APKSIM_OPENJFX" --add-modules javafx.web \

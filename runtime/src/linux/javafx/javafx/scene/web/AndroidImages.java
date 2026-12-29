@@ -26,7 +26,8 @@ public final class AndroidImages {
     if (document == null) return "no document";
     var images = document.getElementsByTagName("img");
     int total = images.getLength(), pending = 0, ready = 0, unassigned = 0, zeroWidth = 0;
-    for (int i = 0; i < Math.min(total, 128); i++) {
+    int sampled = Math.min(total, 128);
+    for (int i = 0; i < sampled; i++) {
       if (!(images.item(i) instanceof HTMLImageElementImpl image)) continue;
       if (!image.getComplete()) pending++;
       else if (image.getNaturalWidth() > 0) ready++;
@@ -36,7 +37,7 @@ public final class AndroidImages {
           && !"picture".equalsIgnoreCase(image.getParentNode().getNodeName())) unassigned++;
       else zeroWidth++;
     }
-    return "images=" + total + " ready=" + ready + " pending=" + pending
+    return "images=" + total + " sampled=" + sampled + " ready=" + ready + " pending=" + pending
         + " unassigned=" + unassigned + " zeroWidth=" + zeroWidth;
   }
 

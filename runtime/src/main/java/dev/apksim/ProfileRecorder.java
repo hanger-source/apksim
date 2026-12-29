@@ -194,8 +194,7 @@ final class ProfileRecorder {
       AppClasses app = AppClasses.active();
       if (app == null) return;
       Set<String> seen = new HashSet<>();
-      for (DexFile shared : app.dexFiles()) {
-        DexFile d = shared.view();
+      for (DexFile d : app.dexFiles()) {
         if (d.countBase < 0 || d.countBase + d.methodIdsSize > now.length) continue;
         for (int c = 0; c < d.classDefsSize; c++) {
           String type = d.className(c);

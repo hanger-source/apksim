@@ -1,14 +1,18 @@
 package dev.apksim.dex;
 
+import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.channels.FileChannel;
 
 /**
  * Read-only view of one .dex file. All offsets are as in the DEX format specification. The bytes are usually
  * mapped straight from the APK (DEX files are stored uncompressed), so they live in the page cache, not the heap.
  */
 public final class DexFile {
-  private final ByteBuffer d;
+  // Every access is absolute. A reader can finish on the inflated bytes even
+  // when the cache writer publishes a read-only mapping of the same bytes.
+  private volatile ByteBuffer bytes;
   /** Where the header is: 0, but for the second and later files of a container (format 041). */
   private final int header;
   private final int stringIds;
@@ -23,31 +27,22 @@ public final class DexFile {
   public int countBase = -1;
   public final int classDefs;
   public final int classDefsSize;
-  // Decoded strings and references by DEX index, filled as they are asked for and shared by every view of the same
-  // bytes (a view's thread may decode an entry another already has: the objects are immutable, so a race only
-  // costs a second decode). Flat arrays: one load per lookup, no boxed keys. Volatile in Shared so idle trim can
-  // drop them and later class translations repopulate lazily.
+  // Readers share immutable decoded entries. Racing a lookup costs at most
+  // a second decode. Idle trim can drop the arrays for lazy repopulation.
   private final int stringIdsSize;
-  private final Shared shared;
-
-  private static final class Shared {
-    volatile String[] strings;
-    volatile MethodRef[] methods;
-    volatile FieldRef[] fields;
-    volatile String[] internalTypes;
-    volatile int[] defsByType;
-  }
+  private volatile String[] strings;
+  private volatile MethodRef[] methods;
+  private volatile FieldRef[] fields;
+  private volatile String[] internalTypes;
+  private volatile int[] defsByType;
 
   /**
    * The DEX file whose header is at {@code data}'s position: its start, unless the bytes are a container of several.
    * Every offset counts from the first byte either way.
    */
   public DexFile(ByteBuffer data) {
-    this(data, null);
-  }
-
-  private DexFile(ByteBuffer data, Shared shared) {
-    d = data.order(ByteOrder.LITTLE_ENDIAN);
+    ByteBuffer d = data.asReadOnlyBuffer().order(ByteOrder.LITTLE_ENDIAN);
+    bytes = d;
     header = d.position();
     if (d.get(header) != 'd' || d.get(header + 1) != 'e' || d.get(header + 2) != 'x') throw new IllegalArgumentException("not a dex file");
     stringIdsSize = field32(0x38);
@@ -59,23 +54,24 @@ public final class DexFile {
     methodIds = field32(0x5c);
     classDefsSize = field32(0x60);
     classDefs = field32(0x64);
-    this.shared = shared != null ? shared : new Shared();
     methodHandles = findMethodHandles();
   }
 
-  /** Another reader of the same bytes, for use on another thread; it shares this one's decoded strings and references. */
-  public DexFile view() {
-    DexFile v = new DexFile(d.duplicate(), shared);
-    v.countBase = countBase;
-    return v;
+  /** Use exactly the file we wrote, even if another launch replaces the cache path. */
+  public void writeCache(FileChannel file) throws IOException {
+    ByteBuffer src = bytes.duplicate();
+    src.position(0);
+    while (src.hasRemaining()) file.write(src);
+    bytes = file.map(FileChannel.MapMode.READ_ONLY, 0, src.limit()).order(ByteOrder.LITTLE_ENDIAN);
   }
 
   /** Drops decoded string/type/member caches to free heap when idle; repopulated lazily if needed later. */
   public void clearCaches() {
-    shared.strings = null;
-    shared.methods = null;
-    shared.fields = null;
-    shared.internalTypes = null;
+    strings = null;
+    methods = null;
+    fields = null;
+    internalTypes = null;
+    defsByType = null;
   }
 
   private int findMethodHandles() {
@@ -90,7 +86,7 @@ public final class DexFile {
 
   /** A field of the header, by its offset there. */
   private int field32(int at) {
-    return d.getInt(header + at);
+    return bytes.getInt(header + at);
   }
 
   /** The checksum the header gives. */
@@ -109,22 +105,23 @@ public final class DexFile {
   }
 
   public int u8(int p) {
-    return d.get(p) & 0xff;
+    return bytes.get(p) & 0xff;
   }
 
   public int u16(int p) {
-    return d.getShort(p) & 0xffff;
+    return bytes.getShort(p) & 0xffff;
   }
 
   public int i32(int p) {
-    return d.getInt(p);
+    return bytes.getInt(p);
   }
 
   public String string(int idx) {
-    String[] all = shared.strings;
-    if (all == null) shared.strings = all = new String[stringIdsSize];
+    String[] all = strings;
+    if (all == null) strings = all = new String[stringIdsSize];
     String s = all[idx];
     if (s != null) return s;
+    ByteBuffer d = bytes;
     int p = i32(stringIds + idx * 4);
     int chars = 0;
     int shift = 0;
@@ -140,6 +137,7 @@ public final class DexFile {
   }
 
   private String decodeMutf8(int p, int chars) {
+    ByteBuffer d = bytes;
     boolean ascii = true;
     for (int i = 0; i < chars; i++) {
       if (d.get(p + i) <= 0) {
@@ -180,13 +178,16 @@ public final class DexFile {
    * For each type, its class definition here, or -1. Building it reads one int per class, where indexing every class
    * by name read and decoded each name (~80 ms for 20k classes).
    */
-  public int[] classDefsByType() {
+  private synchronized int[] classDefsByType() {
+    int[] cached = defsByType;
+    if (cached != null) return cached;
     int[] out = new int[field32(0x40)];
     java.util.Arrays.fill(out, -1);
     for (int i = 0; i < classDefsSize; i++) {
       int t = i32(classDefOffset(i));
       if (out[t] < 0) out[t] = i;
     }
+    defsByType = out;
     return out;
   }
 
@@ -194,8 +195,8 @@ public final class DexFile {
   public int classDefIndex(String internalName) {
     int t = findClassType(internalName);
     if (t < 0) return -1;
-    int[] all = shared.defsByType;
-    if (all == null) shared.defsByType = all = classDefsByType();
+    int[] all = defsByType;
+    if (all == null) all = classDefsByType();
     return all[t];
   }
 
@@ -265,6 +266,7 @@ public final class DexFile {
 
   /** Compares string {@code idx} with "L" + name + ";" by UTF-16 values, as DEX sorts strings. */
   private int compareClassDescriptor(int idx, String name) {
+    ByteBuffer d = bytes;
     int p = i32(stringIds + idx * 4);
     while (d.get(p++) < 0) {
       // Skip the ULEB128 length.
@@ -304,6 +306,7 @@ public final class DexFile {
 
   /** Compares the start of string {@code idx} with {@code prefix} by UTF-16 values: 0 if the string starts with it. */
   private int compareStart(int idx, String prefix) {
+    ByteBuffer d = bytes;
     int p = i32(stringIds + idx * 4);
     while (d.get(p++) < 0) {
       // Skip the ULEB128 length.
@@ -367,8 +370,8 @@ public final class DexFile {
   }
 
   public FieldRef field(int idx) {
-    FieldRef[] all = shared.fields;
-    if (all == null) shared.fields = all = new FieldRef[field32(0x50)];
+    FieldRef[] all = fields;
+    if (all == null) fields = all = new FieldRef[field32(0x50)];
     FieldRef f = all[idx];
     if (f != null) return f;
     int p = fieldIds + idx * 8;
@@ -403,8 +406,8 @@ public final class DexFile {
   }
 
   public MethodRef method(int idx) {
-    MethodRef[] all = shared.methods;
-    if (all == null) shared.methods = all = new MethodRef[field32(0x58)];
+    MethodRef[] all = methods;
+    if (all == null) methods = all = new MethodRef[field32(0x58)];
     MethodRef m = all[idx];
     if (m != null) return m;
     int p = methodIds + idx * 8;
@@ -414,8 +417,8 @@ public final class DexFile {
 
   /** Type [idx] as an internal name: com/example/Foo for Lcom/example/Foo;, an array's descriptor as it is. */
   public String internalType(int idx) {
-    String[] all = shared.internalTypes;
-    if (all == null) shared.internalTypes = all = new String[field32(0x40)];
+    String[] all = internalTypes;
+    if (all == null) internalTypes = all = new String[field32(0x40)];
     String t = all[idx];
     return t != null ? t : (all[idx] = internal(type(idx)));
   }
@@ -466,6 +469,7 @@ public final class DexFile {
 
   /** Sequential reader for ULEB128-based structures. */
   public final class Cursor {
+    private final ByteBuffer d = bytes;
     public int p;
 
     public Cursor(int at) {

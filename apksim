@@ -614,11 +614,21 @@ if [[ -n "${APKSIM_OPENJFX:-}" ]]; then
     echo "APKSIM_OPENJFX needs an absolute JavaFX module directory on a Linux host outside beam." >&2
     exit 2
   fi
-  EXTRA+=("--module-path=$APKSIM_OPENJFX" --add-modules=javafx.web
-          "--patch-module=javafx.web=$ROOT/work/javafx-web.jar"
+  # --patch-module disables JVM class sharing. Installed SDKs assemble the
+  # two extended modules before training, leaving the upstream jars intact.
+  if [[ -d "$ROOT/work/javafx-modules" ]]; then
+    EXTRA+=("--module-path=$ROOT/work/javafx-modules:$APKSIM_OPENJFX")
+  else
+    EXTRA+=("--module-path=$APKSIM_OPENJFX"
+            "--patch-module=javafx.graphics=$ROOT/work/javafx-glass.jar"
+            "--patch-module=javafx.web=$ROOT/work/javafx-web.jar")
+  fi
+  EXTRA+=(--add-modules=javafx.web
+          --add-exports=javafx.graphics/com.sun.glass.ui.headless=javafx.web
           --add-exports=javafx.graphics/com.sun.javafx.{cursor,embed,stage}=javafx.web
           --enable-native-access=javafx.graphics,javafx.web,javafx.media
-          -Dglass.platform=headless -Dprism.order=sw -Dapksim.linuxWebKit=true)
+          -Dglass.platform=Apksim -Dapksim.linuxWebKit=true)
+  EXTRA+=(-Dprism.order=sw)
   export APKSIM_STANDBY=0
 fi
 if [[ -n "${APKSIM_ARM64_BRIDGE:-}" ]]; then
