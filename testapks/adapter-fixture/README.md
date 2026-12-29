@@ -29,6 +29,13 @@ APKSIM_OPENJFX to its JavaFX module directory and pass `--bridge /path/to/arm64`
 and bridge.web.window. The renderer check reads the actual SDL backend in engine.log. Run Windows x64 coverage inside WSL2 with WSLg and record that
 environment separately. A generic Linux pass says nothing about WSLg.
 
+When work/framework.aot or work/framework.jsa is present, web.headless
+and bridge.web start from the engine directory with a fresh APKSIM_HOME.
+They require android.view.View and android.app.Activity to load from
+`shared objects file` in state/classes.log alongside the usual UI checks.
+The report hashes the archive and the Linux work/javafx-modules JARs.
+Plain engines keep their original launch directory and no archive requirement.
+
 Use `python3 -B scripts/adapter-check.py --only linux.private` with bubblewrap,
 sh, cat and GNU stat. The driver invokes the target's linux-bridge-root.sh
 directly so native Linux also exercises the same private filesystem without

@@ -21,6 +21,7 @@ X64 = platform.machine() == "x86_64"
 FRAMEWORK = ("egl", "storage", "cursor", "surfaces", "tracks", "recorder", "encoder")
 PRIVATE = ("javaSdk", "properties", "shellSdk", "write", "emulated", "emulatedStat",
            "sdcard", "sdcardStat", "primary", "primaryStat")
+ARCHIVED = ("android.view.View", "android.app.Activity")
 NATIVE = {"negative": "ok", "deps": "true/10/20/30/1/ok", "register": "200/201/200/ok",
           "relro": "ok/ok", "media": "ok"}
 
@@ -153,12 +154,13 @@ def private_root(cmd, check):
         check(name, name + "=OK" in nodes, "see adapter-root " + name + " in engine.log")
 
 
-def launch(args, folder, apk, guest, page, window, check, private=False):
+def launch(args, folder, apk, guest, page, window, check, private=False, archive=None):
     env = {k: v for k, v in os.environ.items() if not k.startswith("APKSIM_") or
            k in ("APKSIM_JAVA", "APKSIM_OPENJFX", "APKSIM_GLES_DIR")}
     state = folder / "state"
     state.mkdir()
     env.update(APKSIM_HOME=str(state), APKSIM_STANDBY="0", APKSIM_NO_TRAIN="1",
+               APKSIM_NO_DEFAULTS="1", APKSIM_NO_PIN="1",
                APKSIM_NO_CORE="1", XDG_CACHE_HOME=str(state / "cache-home"))
     if guest:
         env["APKSIM_ARM64_BRIDGE"] = str(args.bridge)
@@ -178,11 +180,14 @@ def launch(args, folder, apk, guest, page, window, check, private=False):
         argv += ["--debug", "127.0.0.1:0", "--gles", "on"]
     if page:
         argv += ["--activity", "dev.apksim.adapterfixture/.PageActivity"]
+    if archive:
+        argv += ["--jvm", f"-Xlog:class+load=info:file={state}/classes.log"]
     argv.append(str(apk))
     log = folder / "engine.log"
     with log.open("w") as out, (folder / "commands.log").open("w") as trace:
         print(argv, file=trace, flush=True)
-        app = subprocess.Popen(argv, env=env, cwd=folder, stdout=out, stderr=subprocess.STDOUT)
+        app = subprocess.Popen(argv, env=env, cwd=args.engine.parent if archive else folder,
+                               stdout=out, stderr=subprocess.STDOUT)
         try:
             port = wait_for(lambda: re.search(r"\[apksim\] control port (\d+)", log.read_text(errors="replace")),
                             lambda m: m or app.poll() is not None, 30)
@@ -220,6 +225,13 @@ def launch(args, folder, apk, guest, page, window, check, private=False):
                         except (OSError, RuntimeError):
                             pass
             check("exit", app.wait(timeout=8) == 0, f"exit={app.returncode}")
+            if archive:
+                loaded = (state / "classes.log").read_text(errors="replace")
+                for cls in ARCHIVED:
+                    sources = [line.split(" source: ", 1)[1] for line in loaded.splitlines()
+                               if f"] {cls} source: " in line]
+                    check(cls, bool(sources) and all(s.startswith("shared objects file") for s in sources),
+                          f"{archive.name} sources={sources}")
         finally:
             if app.poll() is None:
                 app.terminate()
@@ -261,6 +273,11 @@ def main():
     binaries = [args.engine, work / "apksim.jar", work / "javafx-glass.jar", work / "javafx-web.jar",
                 args.apks / "arm.apk", args.apks / "dual.apk", args.apks / "framework.apk"]
     binaries += sorted((work / "runtime").glob("lib*.*"))
+    archives = [p for p in (work / "framework.aot", work / "framework.jsa") if p.is_file()]
+    binaries += archives
+    modules = work / "javafx-modules"
+    if LINUX:
+        binaries += sorted(modules.glob("*.jar"))
     root_scripts = [args.engine.parent / "scripts" / script
                     for script in ("linux-bridge-root.sh", "linux-getprop.sh")]
     if LINUX:
@@ -278,6 +295,7 @@ def main():
         guest = name.startswith("bridge.")
         page = "web" in name
         window = name.endswith(".window")
+        archive = archives[0] if page and not window and archives else None
         apk = args.apks / ("arm.apk" if name.endswith(".arm") or (guest and page) else "dual.apk")
         if name in ("framework", "linux.private"):
             apk = args.apks / "framework.apk"
@@ -286,10 +304,15 @@ def main():
                       or not (args.bridge / "system/bin/arm64/linker64").is_file()
                       or not shutil.which("bwrap")):
             missing.append("ARM64 bridge or bwrap")
-        if page and LINUX and (not any(Path(os.getenv("APKSIM_OPENJFX", "/nonexistent")).glob("javafx*web*.jar"))
-                               or not (work / "javafx-glass.jar").is_file()
-                               or not (work / "javafx-web.jar").is_file()):
-            missing.append("OpenJFX")
+        if page and LINUX:
+            if not any(Path(os.getenv("APKSIM_OPENJFX", "/nonexistent")).glob("javafx*web*.jar")):
+                missing.append("OpenJFX")
+            if modules.is_dir():
+                for part in ("graphics", "web"):
+                    if not any(modules.glob(f"javafx-{part}-*-linux*.jar")):
+                        missing.append(f"javafx-modules/{part}")
+            else:
+                missing += [p for p in ("javafx-glass.jar", "javafx-web.jar") if not (work / p).is_file()]
         if window and LINUX and not (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")):
             missing.append("display")
         ids = ["abi", "uname", "marker", *NATIVE] if not page else [
@@ -304,10 +327,12 @@ def main():
                 missing.append("bwrap")
             if not root_scripts[0].is_file():
                 missing.append(root_scripts[0].name)
-        cases = dict.fromkeys([*ids, "exit"], "NOT_RUN")
+        cases = dict.fromkeys([*ids, "exit", *(ARCHIVED if archive else ())], "NOT_RUN")
         if window and LINUX:
             cases["renderer"] = "NOT_RUN"
         row = results[name] = dict(apk=apk.name, translated=guest, window=window, checks=cases)
+        if archive:
+            row["archive"] = archive.name
 
         def check(case, passed, reason):
             if passed is None and name == "framework":
@@ -320,7 +345,7 @@ def main():
             row.update(status="BLOCKED", detail=missing)
         else:
             try:
-                launch(args, folder, apk, guest, page, window, check, private=name == "linux.private")
+                launch(args, folder, apk, guest, page, window, check, private=name == "linux.private", archive=archive)
                 log = (folder / "engine.log").read_text(errors="replace")
                 if window and LINUX:
                     backend = re.search(r"desktop: SDL (\S+) renderer=(\S+)", log)
