@@ -22,7 +22,7 @@ from png_pixels import read_png
 
 LINUX = platform.system() == "Linux"
 X64 = platform.machine() == "x86_64"
-FRAMEWORK = ("egl", "storage", "cursor", "surfaces", "tracks", "recorder", "encoder")
+FRAMEWORK = ("egl", "storage", "cursor", "surfaces", "bufferSize", "themeParent", "tracks", "recorder", "encoder")
 PRIVATE = ("javaSdk", "properties", "shellSdk", "write", "emulated", "emulatedStat",
            "sdcard", "sdcardStat", "primary", "primaryStat")
 ARCHIVED = ("android.view.View", "android.app.Activity")

@@ -1,8 +1,10 @@
 package dev.apksim.adapterfixture;
 
 import android.app.Activity;
+import android.content.res.Resources;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
+import android.graphics.Canvas;
 import android.graphics.SurfaceTexture;
 import android.media.MediaPlayer;
 import android.media.MediaRecorder;
@@ -60,6 +62,8 @@ public final class FrameworkActivity extends Activity {
       }
     });
     probe("surfaces", this::surfaces);
+    probe("bufferSize", this::bufferSize);
+    probe("themeParent", this::themeParent);
     probe("tracks", this::tracks);
     probe("recorder", () -> new MediaRecorder(this).release());
     probe("encoder", this::encoder);
@@ -100,6 +104,48 @@ public final class FrameworkActivity extends Activity {
       require(inc.getMethod("unsafeGetFileSignature", String.class).invoke(null, file.getPath()) == null,
           "unexpected IncFS metadata");
       require(in.read() == 1, "caller fd changed");
+    }
+  }
+
+  private void bufferSize() throws Exception {
+    SurfaceTexture texture = new SurfaceTexture(false);
+    try {
+      texture.setDefaultBufferSize(73, 41);
+      Surface surface = new Surface(texture);
+      try {
+        postFrame(surface, 73, 41);
+        texture.setDefaultBufferSize(37, 89);
+        postFrame(surface, 37, 89);
+      } finally { surface.release(); }
+    } finally { texture.release(); }
+  }
+
+  private static void postFrame(Surface surface, int w, int h) throws Exception {
+    Canvas frame = surface.lockCanvas(null);
+    try {
+      require(frame.getWidth() == w && frame.getHeight() == h,
+          "expected " + w + "x" + h + ", got " + frame.getWidth() + "x" + frame.getHeight());
+      frame.drawColor(0xff265ea8);
+    } finally { surface.unlockCanvasAndPost(frame); }
+  }
+
+  private void themeParent() throws Exception {
+    Resources res = getResources();
+    int leaf = res.getIdentifier("ProbeLeaf", "style", getPackageName());
+    int middle = res.getIdentifier("ProbeMiddle", "style", getPackageName());
+    int root = res.getIdentifier("ProbeRoot", "style", getPackageName());
+    require(leaf != 0 && middle != 0 && root != 0, "missing packaged styles");
+    Resources.Theme theme = res.newTheme();
+    theme.applyStyle(leaf, true);
+    android.util.TypedValue accent = new android.util.TypedValue();
+    require(theme.resolveAttribute(android.R.attr.colorAccent, accent, true)
+        && accent.data == 0xff265ea8, "inherited accent");
+    // Theme's framework query traverses the AssetManager used by this APK.
+    java.lang.reflect.Method parent = Resources.Theme.class.getDeclaredMethod("getParentThemeIdentifier", int.class);
+    parent.setAccessible(true);
+    for (int[] edge : new int[][]{{leaf, middle}, {middle, root}, {root, 0}}) {
+      int actual = (int) parent.invoke(theme, edge[0]);
+      require(actual == edge[1], res.getResourceName(edge[0]) + " parent expected " + edge[1] + ", got " + actual);
     }
   }
 

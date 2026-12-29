@@ -18,7 +18,9 @@ if [[ "$src" == framework ]]; then
     mkdir "$out/assets"
     cp ../composeapp/app/src/main/res/raw/clip.mp4 "$out/assets/"
     cp ../composeapp/app/src/main/assets/media/aac-lc.m4a "$out/assets/"
-    "$bt/aapt2" link -o "$out/framework.apk" -I "$android" --manifest framework/AndroidManifest.xml -A "$out/assets"
+    "$bt/aapt2" compile --dir framework/res -o "$out/styles.zip"
+    "$bt/aapt2" link -o "$out/framework.apk" -I "$android" --manifest framework/AndroidManifest.xml \
+        -A "$out/assets" "$out/styles.zip"
     (cd "$out" && zip -q -X framework.apk classes.dex)
     exit
 fi

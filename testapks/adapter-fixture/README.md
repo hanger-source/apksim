@@ -88,6 +88,13 @@ with the `adapter-framework` prefix.
 * **storage, cursor** check an ordinary private file and descriptor for
   absent IncFS metadata, then query and explicitly close SQLite cursors
   while the database remains usable.
+* **bufferSize** sets a detached SurfaceTexture to 73×41 before creating
+  a Surface, then resizes it to 37×89 without replacing the Surface. Each
+  locked Canvas must have the requested dimensions and accept a posted frame.
+* **themeParent** uses three compiled styles with explicit parents. The leaf
+  inherits the root's accent color. The framework Theme query must return
+  the middle for the leaf, the root for the middle and zero for the root.
+  Inspect the packaged links with `aapt2 dump resources framework.apk`.
 
 * **abi, uname, marker, negative** compare Android Build and uname with the expected process ABI, load an
   ABI-specific library and require UnsatisfiedLinkError for an absent name and the other ABI's marker.

@@ -1,0 +1,11 @@
+<resources>
+  <style name="ProbeRoot">
+    <item name="android:colorAccent">#ff265ea8</item>
+  </style>
+  <style name="ProbeMiddle" parent="@style/ProbeRoot">
+    <item name="android:textColorPrimary">#ff101010</item>
+  </style>
+  <style name="ProbeLeaf" parent="@style/ProbeMiddle">
+    <item name="android:textColorSecondary">#ff555555</item>
+  </style>
+</resources>
