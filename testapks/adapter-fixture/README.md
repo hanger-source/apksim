@@ -21,6 +21,8 @@ Keep the report and relevant failure logs before recycling the directory. Never 
 | bridge.dual | Linux x86_64 | dual | Explicit translation selects ARM64 despite x86_64 being present |
 | web.headless | all supported | dual | Native, Android capture |
 | web.scroll | all supported | dual | Offline expandable article and nested gestures |
+| web.cross | all supported | dual | Two loopback ports, click and drag in a cross-origin document |
+| bridge.web.cross | Linux x86_64 | arm | Cross-origin document on a translated launch |
 | bridge.web.scroll | Linux x86_64 | arm | Same article on a translated launch |
 | web.http | all supported | dual | Headless WebView callbacks on loopback |
 | bridge.web.http | Linux x86_64 | arm | Same callbacks on a translated launch |
@@ -150,6 +152,21 @@ outer Y, other Y (frame document or container), selected row and each row's X.
 Only reader Y should move vertically. Compare commands.log with the edges,
 pickedEdge and position PNGs. Edge colors expose desktop scrollbar tracks
 even when DOM state and clicks look correct.
+
+### Cross-origin reader
+
+Run `python3 -B scripts/adapter-check.py --only web.cross`. The driver serves
+`/reader` and `/article` on separate ephemeral ports on 127.0.0.1. It passes
+the outer origin to ScrollActivity through `-Dadapter.http`. The child reports
+its expanded flag and scrollY via postMessage to the exact parent origin.
+The parent checks both sender and origin and appends its own scrollY to the
+footer. Neither page handles gestures. The outer document has an extra
+viewport of space to expose a drag sent to the wrong window.
+
+In commands.log, `reading cross 1/0/0` confirms expansion. An upward swipe
+must increase the middle number by more than 200 CSS px and turn the child's
+fixed top-right square green (cross-up.png). A downward swipe must reduce it
+by more than 200 (cross-down.png). The last number must stay zero throughout.
 
 Exit 0 means all selected scenarios passed. Exit 2 includes missing prerequisites (BLOCKED) or bad arguments.
 Exit 1 includes a behavioral mismatch (FAIL) or a launch, transport or observation error (ERROR).

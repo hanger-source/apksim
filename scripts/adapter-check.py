@@ -322,8 +322,38 @@ def private_root(cmd, check):
         check(name, name + "=OK" in nodes, "see adapter-root " + name + " in engine.log")
 
 
+def reader_page(child, parent):
+    return b"""<!doctype html><style>body{margin:0}</style>""" + (
+        """<style>iframe{display:block;border:0;width:100%;height:100vh}</style>
+        <script>
+        let state;
+        function report(){
+          if(state) document.title='reading cross '+state+'/'+Math.round(scrollY);
+        }
+        onmessage=e=>{
+          if(e.origin!=='CHILD' || e.source!==document.querySelector('iframe').contentWindow)return;
+          state=e.data; report();
+        };
+        onscroll=report;
+        </script>
+        <iframe src="CHILD/article"></iframe><div style="height:100vh"></div>""".replace("CHILD", child)
+        if child else
+        """<style>button{border:0;background:#e04030;width:100%;height:80px}
+        article{height:2400px;background:#8040b0}aside{position:fixed;right:0;top:0;width:40px;height:40px}</style>
+        <button id="openArticle">Expand article</button><article hidden>Reading notes</article><aside></aside>
+        <script>
+        const article=document.querySelector('article');
+        function report(){
+          document.querySelector('aside').style.background=scrollY>200?'#20b060':'#184878';
+          parent.postMessage(+!article.hidden+'/'+Math.round(scrollY),'PARENT');
+        }
+        openArticle.onclick=()=>{article.hidden=false; report()};
+        onscroll=report; report();
+        </script>""".replace("PARENT", parent)).encode()
+
+
 @contextmanager
-def loopback():
+def loopback(cross=False):
     pending = threading.Event()
     release = threading.Event()
 
@@ -338,7 +368,11 @@ def loopback():
                 return
             status = HTTP_ERRORS.get(self.path[1:], (None, None, 200))[2]
             body = b"error"
-            if self.path == "/main":
+            if cross and self.path == "/reader" and self.server is server:
+                body = reader_page(child, origin)
+            elif cross and self.path == "/article" and self.server is peer:
+                body = reader_page(None, origin)
+            elif self.path == "/main":
                 body = (b'<!doctype html><iframe src="/frame"></iframe><img src="/image">'
                         b'<img src="/pending"><script>fetch("/fetch",{method:"POST"})</script>')
             elif self.path == "/next":
@@ -361,15 +395,53 @@ def loopback():
 
         do_POST = do_GET
 
-    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
-        worker = threading.Thread(target=server.serve_forever, daemon=True)
-        worker.start()
+    def bind():
+        return ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+
+    with bind() as server, (bind() if cross else nullcontext()) as peer:
+        origin = f"http://127.0.0.1:{server.server_port}"
+        if cross:
+            child = f"http://127.0.0.1:{peer.server_port}"
+        workers = [threading.Thread(target=s.serve_forever, daemon=True) for s in (server, peer) if s]
+        for worker in workers:
+            worker.start()
         try:
-            yield f"http://127.0.0.1:{server.server_port}", pending
+            yield origin, pending
         finally:
             release.set()
             server.shutdown()
-            worker.join()
+            if peer:
+                peer.shutdown()
+            for worker in workers:
+                worker.join()
+
+
+def cross_reader(cmd, folder, check):
+    def state():
+        match = re.search(r"reading cross (\d+)/(\d+)/(\d+)", cmd("nodes"))
+        return tuple(map(int, match.groups())) if match else None
+
+    def expect(stage, test):
+        value = wait_for(state, lambda s: s and test(*s), 15 if stage == "ready" else 3)
+        check(stage, bool(value and test(*value)), f"expanded/childY/outerY={value}")
+        return value
+
+    if expect("ready", lambda a, y, outer: (a, y, outer) == (0, 0, 0)) != (0, 0, 0):
+        return
+    cmd("tap 180 120")
+    if expect("expand", lambda a, y, outer: (a, y, outer) == (1, 0, 0)) != (1, 0, 0):
+        return
+    cmd("swipe 240 660 240 200 450")
+    cmd("settle 5000")
+    up = expect("up", lambda a, y, outer: a and y > 200 and outer == 0)
+    path = folder / "cross-up.png"
+    cmd(f"shot {path}")
+    color = read_png(path)[2](460, 100)[:3]
+    check("marker", all(abs(a-b) <= 12 for a, b in zip(color, (32, 176, 96))), str(color))
+    cmd("swipe 240 200 240 660 450")
+    cmd("settle 5000")
+    expect("down", lambda a, y, outer: a and up and y < up[1] - 200 and outer == 0)
+    cmd(f"shot {folder / 'cross-down.png'}")
 
 
 def http_callbacks(cmd, log, pending, check):
@@ -455,6 +527,7 @@ def launch(args, folder, apk, guest, page, window, check, private=False, archive
         env["APKSIM_TRACE_WORKERS"] = "1"
         argv += ["--activity", "dev.apksim.adapterfixture/.ProfileActivity",
                  "--jvm", "-Dadapter.pacing=true", "--jvm", "-Dapksim.idlePacing=true"]
+    cross = scroll and http is not None
     if page:
         activity = "ScrollActivity" if scroll else "PageActivity"
         argv += ["--activity", "dev.apksim.adapterfixture/." + activity]
@@ -496,6 +569,8 @@ def launch(args, folder, apk, guest, page, window, check, private=False, archive
                 try:
                     if apk.name == "profile.apk":
                         pacing(cmd, folder, check)
+                    elif cross:
+                        cross_reader(cmd, folder, check)
                     elif scroll:
                         reading(cmd, folder, check)
                     elif http:
@@ -585,9 +660,9 @@ def main():
         scenarios += ["bridge.arm", "bridge.dual", "bridge.web", "bridge.web.window", "bridge.web.http"]
     else:
         scenarios += ["native.arm"]
-    scenarios += ["web.headless", "web.window", "web.http", "web.scroll"]
+    scenarios += ["web.headless", "web.window", "web.http", "web.scroll", "web.cross"]
     if X64:
-        scenarios.append("bridge.web.scroll")
+        scenarios += ["bridge.web.scroll", "bridge.web.cross"]
     scenarios.append("native.pacing")
     if args.only and not set(args.only) <= set(scenarios):
         parser.error("available here: " + " ".join(scenarios))
@@ -650,6 +725,9 @@ def main():
             ids = [*HTTP_ERRORS, "replace", "cancel", "refused"]
         if name.endswith(".scroll"):
             ids = [mode + "." + stage for mode in READERS for stage in SCROLL]
+        cross = name.endswith(".cross")
+        if cross:
+            ids = ["ready", "expand", "up", "marker", "down"]
         if name == "native.pacing":
             ids = ["tap", "host", "idle", "input", "resume"]
         cases = dict.fromkeys([*ids, "exit", *(ARCHIVED if archive else ())], "NOT_RUN")
@@ -673,9 +751,9 @@ def main():
             row.update(status="BLOCKED", detail=missing)
         else:
             try:
-                with loopback() if name.endswith(".http") else nullcontext() as http:
+                with loopback(cross) if cross or name.endswith(".http") else nullcontext() as http:
                     launch(args, folder, apk, guest, page, window, check, private=name == "linux.private",
-                           archive=archive, http=http, scroll=name.endswith(".scroll"))
+                           archive=archive, http=http, scroll=cross or name.endswith(".scroll"))
                 log = (folder / "engine.log").read_text(errors="replace")
                 if window and LINUX:
                     backend = re.search(r"desktop: SDL (\S+) renderer=(\S+)", log)

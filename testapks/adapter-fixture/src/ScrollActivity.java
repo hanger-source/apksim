@@ -36,7 +36,14 @@ public class ScrollActivity extends Activity {
     root.addView(page, new LinearLayout.LayoutParams(-1, 0, 1));
     root.addView(footer, -1, 80);
     setContentView(root);
-    show("frame");
+    String origin = System.getProperty("adapter.http");
+    if (origin != null && origin.matches("http://127[.]0[.]0[.]1:[0-9]+")) {
+      header.setText("阅读须知 · 跨源文档");
+      header.setOnClickListener(null);
+      page.loadUrl(origin + "/reader");
+    } else {
+      show("frame");
+    }
   }
 
   private void show(String next) {
