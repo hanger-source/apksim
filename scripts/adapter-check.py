@@ -19,6 +19,7 @@ import tempfile
 import threading
 import time
 import zipfile
+import zlib
 from pathlib import Path
 
 from png_pixels import read_png, read_rows
@@ -353,6 +354,51 @@ def exercise(cmd, folder, page, window, arm, check):
     frames(cmd, folder, "restored", window, check)
     if window:
         damage(cmd, folder, check)
+
+
+def heap_animation(cmd, folder, check):
+    def log():
+        return (folder / "engine.log").read_text(errors="replace")
+
+    def ball(name):
+        path = folder / (name + ".png")
+        cmd(f"shot {path}")
+        pixel = read_png(path)[2]
+        xs = [x for x in range(480) if min(pixel(x, 400)[:3]) > 240]
+        return (xs[0] + xs[-1]) // 2 if xs else None
+
+    if "adapter-heap collected" not in wait_for(log, lambda s: "adapter-heap collected" in s, 15):
+        raise RuntimeError("missing heap collection marker")
+    # Control traffic can affect both frame timing and the engine's idle policy.
+    text = wait_for(log, lambda s: "adapter-heap crc32=" in s, 16)
+    samples = re.findall(r"adapter-heap (peak|collected|sample) committed=(\d+) used=(\d+) frames=(\d+) "
+                         r"maxGapUs=(\d+) taps=(\d+) elapsedMs=(\d+)", text)
+    if [s[0] for s in samples] != ["peak", "collected"] + ["sample"] * 10:
+        raise RuntimeError(f"incomplete heap samples: {samples}")
+    peak, collected, *after = [tuple(map(int, s[1:])) for s in samples]
+    gc = text.split("adapter-heap peak", 1)[1].split("adapter-heap collected", 1)[0]
+    check("full", gc.count("Pause Full (System.gc())") == 1, f"explicit collection: {gc[-300:]}")
+    check("release", peak[1] >= (144 << 20) and peak[1] - collected[1] >= (88 << 20),
+          f"used bytes {peak[1]} -> {collected[1]}")
+    expected = 0
+    for i in range(1, 193):
+        expected = zlib.crc32(bytes([i]) * (256 * 1024), expected)
+    crc = re.search(r"adapter-heap crc32=(\d+)", text)
+    check("live", crc and int(crc[1]) == expected, f"expected {expected}, got {crc and crc[1]}")
+    frames = [s[2] for s in [collected, *after]]
+    final = after[-1]
+    print(f"heap committed/used bytes: peak={peak[:2]} collected={collected[:2]} final={final[:2]} "
+          f"frames={final[2]-collected[2]} elapsedMs={final[5]} maxGapUs={max(s[3] for s in after)}")
+    check("animation", final[5] >= 10000 and final[4] == 0 and all(b > a for a, b in zip(frames, frames[1:])),
+          f"frames {frames}, taps={final[4]}, elapsedMs={final[5]}")
+    first = ball("start")
+    time.sleep(.25)
+    second = wait_for(lambda: ball("motion"), lambda x: x is not None and x != first, 2)
+    check("motion", first is not None and second is not None and first != second, f"ball x={first},{second}")
+    cmd("tap 240 120")
+    check_pixels(cmd, folder / "clicked.png", [(24, 160, (32, 176, 96))], check, "clicked")
+    cmd("tap 240 120")
+    check_pixels(cmd, folder / "responded.png", [(24, 160, (24, 72, 120))], check, "responded")
 
 
 def watchdog(cmd, app, folder, mode, check):
@@ -1184,6 +1230,11 @@ def launch(args, folder, apk, guest, page, window, check, private=False, archive
         argv += ["--activity", "dev.apksim.adapterfixture/.PrivateRootActivity"]
     elif queue:
         argv += ["--activity", "dev.apksim.adapterfixture/.QueueActivity"]
+    elif folder.name == "framework.heap":
+        if "APKSIM_HEAP_TRIM" in os.environ:
+            env["APKSIM_HEAP_TRIM"] = os.environ["APKSIM_HEAP_TRIM"]
+        argv += ["--activity", "dev.apksim.adapterfixture/.HeapActivity", "--jvm", "-Xlog:gc",
+                 "--jvm", "-Dapksim.heapTrim.log=true"]
     elif floating:
         argv += ["--activity", "dev.apksim.adapterfixture/.WheelActivity"]
     elif folder.name == "framework.nested":
@@ -1255,6 +1306,8 @@ def launch(args, folder, apk, guest, page, window, check, private=False, archive
                         private_root(cmd, check)
                     elif queue:
                         queues(cmd, check)
+                    elif folder.name == "framework.heap":
+                        heap_animation(cmd, folder, check)
                     elif floating:
                         window_wheel(cmd, folder, check)
                     elif folder.name == "framework.nested":
@@ -1338,7 +1391,7 @@ def main():
             (platform.system(), platform.machine()) == ("Darwin", "arm64")):
         parser.error("unsupported host")
     scenarios = ["native.dual", "framework", "framework.queues", "framework.wheel", "dex.cache", "stream.still"]
-    scenarios += ["framework.pager", "framework.snap", "framework.nested"]
+    scenarios += ["framework.pager", "framework.snap", "framework.nested", "framework.heap"]
     scenarios += ["watchdog.pause", "watchdog.block", "watchdog.pausedBlock"]
     if LINUX:
         scenarios.append("linux.private")
@@ -1387,7 +1440,7 @@ def main():
             apk = Path(__file__).resolve().parents[1] / "testapks/reader-fixture/reader-fixture.apk"
             report["sha256"][apk.name] = digest(apk)
         watch = name.split(".")[1] if name.startswith("watchdog.") else None
-        if watch or name in ("framework", "framework.queues", "framework.wheel", "linux.private"):
+        if watch or name in ("framework", "framework.queues", "framework.wheel", "framework.heap", "linux.private"):
             apk = args.apks / "framework.apk"
         if name == "native.pacing":
             apk = args.apks / "perf/profile.apk"
@@ -1412,6 +1465,9 @@ def main():
             ids = [*FRAMEWORK, "listening", "attached", "detached"]
         if name == "framework.queues":
             ids = QUEUES
+        if name == "framework.heap":
+            ids = ["full", "release", "live", "animation", "motion", "clicked", "responded"]
+            report["heap_trim"] = os.getenv("APKSIM_HEAP_TRIM", "default")
         if name == "framework.wheel":
             ids = WINDOW_WHEEL
         if name == "framework.nested":

@@ -18,6 +18,7 @@ Keep the report and relevant failure logs before recycling the directory. Never 
 | native.pacing | all supported, explicit selection only | perf/profile | Same-ABI pthread and JVM-thread allocation comparison |
 | framework | all supported | framework | Headless Android API and debugger lifecycle, no APK native libraries |
 | framework.queues | all supported | framework | Idle HandlerThreads, message ordering, cancellation and shutdown |
+| framework.heap | all supported | framework | Continuous drawing, startup allocation, full GC, live bytes and input |
 | framework.wheel | all supported | framework | Wheel routing between an activity and an offset non-modal popup |
 | framework.pager | all supported | pager | Drag and release on real AndroidX pagers and a free list |
 | framework.snap | all supported | pager | Horizontal wheel on snapping, unlocked, locked and free rows |
@@ -224,6 +225,28 @@ Back-to-back H=5 and H=-4 at (240,400) and (241,400) preserve two samples.
 Only the inner page should move past halfway and return to blue. Separate
 H=5,5,-5,-5 gestures then yield green, purple, green and blue. The inactive
 pager's travel must remain unchanged, including during snap-back.
+
+### Animated heap
+
+Run `python3 -B scripts/adapter-check.py --only framework.heap`. For an
+off comparison, prefix the command with `APKSIM_HEAP_TRIM=0`. For a separate
+host memory sampler, the launch arguments are `--activity dev.apksim.adapterfixture/.HeapActivity
+--jvm -Xlog:gc --jvm -Dapksim.heapTrim.log=true` on framework.apk.
+The page starts the workload automatically and keeps drawing until quit.
+
+HeapActivity fills 48 MiB of live byte arrays and 96 MiB of temporary arrays.
+One second into animation it releases the latter and requests one full GC.
+The driver checks the explicit full collection in the JVM log, a drop of
+at least 88 MiB allowing for concurrent allocations, and a host-computed
+CRC32 of all 48 MiB after ten seconds. During this interval the driver
+only reads engine.log. Once sampling ends it checks that the ball changes
+position and that two taps turn the page green then blue again.
+
+In engine.log, adapter-heap lines report committed and used Java bytes,
+draw count, longest draw interval in microseconds, taps and time since GC.
+The peak interval covers startup. Each sample covers a separate second,
+including the collection pause in the first. The driver does not impose
+a machine-specific frame rate or infer process residency from Java bytes.
 
 ### HandlerThread queues
 
