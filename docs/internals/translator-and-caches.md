@@ -29,9 +29,13 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   `AOTMode=create` stops with `class list format error`, so no cache is built; the tests still pass without it. An APK's
   launch cache has the same limit when such a class is loaded at startup. Leaving those classes out of the class list
   `ApkAot` hands to `create` should fix it (tried by hand, on a launch cache only).
-  DEX files are mapped from the APK (`DexFile` reads a `ByteBuffer`), not copied onto the heap; compressed ones
-  (APKs for older Android versions) are inflated once into the APK's cache entry's `dex/` (`ApkCache`) and mapped from there
-  (inflating the test app's 36 MB took ~60 ms a launch). Classes are found by binary search of the DEX's sorted
+  Stored DEX entries are mapped directly from the APK. For compressed entries, the first launch starts
+  reading the inflated bytes while a background writer saves them in `dex/` under `ApkCache`. The writer
+  maps its own completed file read-only before the atomic rename. Readers use absolute offsets in one
+  shared `DexFile`, so an in-flight read can finish on the original bytes and later reads use the mapping.
+  If the cache cannot be written, the inflated bytes remain available. A cache hit maps the file immediately.
+  The loader and translator share the same lazy type-to-definition table, released on idle trim.
+  Classes are found by binary search of the DEX's sorted
   type_ids (`DexFile.findClassType`), not a map of every class name (~80 ms for 21k classes). `loadAhead` defines
   the classes the app loaded last time (no static initializers, so no app code) on 2 threads while the main thread
   starts the framework: ~100 ms off a launch. Not in a test run (`-Dapksim.loadAhead=true` there for the old
@@ -234,7 +238,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   launch; `-Dapksim.peephole=false` for A/B (its own class cache). The translator runs on every class a launch
   after a change to it asks for, so its data is flat (2026-11-03, from a JFR profile of `scripts/translate-all.java`):
   Peephole and liveness work per basic block over `long` words, labels exist only at block starts (every
-  instruction only with debug info), DEX references sit in arrays by index shared across threads' views. That
+  instruction only with debug info), DEX references sit in arrays by index shared across threads. That
   halved translation time and allocation; a translator change must leave `translate-all.java`'s output identical
   unless it means to change the bytecode.
 - **A line counter (`--coverage`) stays out of a try range whose handler reads an object from a register that holds none
