@@ -4,6 +4,13 @@ import android.app.Activity;
 import android.os.Build;
 import android.os.Bundle;
 import android.system.Os;
+import android.text.Layout;
+import android.text.Spannable;
+import android.text.method.LinkMovementMethod;
+import android.text.style.ClickableSpan;
+import android.view.MotionEvent;
+import android.view.View;
+import android.widget.LinearLayout;
 import android.widget.TextView;
 import dev.apksim.composeapp.DepJavaFixture;
 import dev.apksim.composeapp.PageFixtures;
@@ -65,6 +72,73 @@ public class NativeActivity extends Activity {
     probe("media", () -> System.loadLibrary("missingfixture"));
     TextView result = new TextView(this);
     result.setText(report.append("DONE").toString());
-    setContentView(result);
+    LinearLayout page = new LinearLayout(this);
+    page.setOrientation(LinearLayout.VERTICAL);
+    page.setBackgroundColor(0xffeef2f6);
+    int pad = dp(16);
+    page.setPadding(pad, pad, pad, pad);
+    TextView selection = label("已选：无");
+    TextView details = label("已打开：无");
+    page.addView(selection);
+    addCard(page, selection, details, "晨读", "每天阅读十分钟", "本周共五次", "从短篇开始");
+    addCard(page, selection, details, "夜跑", "每次慢跑三公里", "每周两晚", "沿河往返");
+    page.addView(details);
+    result.setTextColor(0xff586478);
+    result.setTextSize(12);
+    page.addView(result);
+    setContentView(page);
+  }
+
+  private int dp(int value) {
+    return Math.round(value * getResources().getDisplayMetrics().density);
+  }
+
+  private TextView label(String text) {
+    TextView view = new TextView(this);
+    view.setText(text);
+    view.setTextSize(17);
+    view.setTextColor(0xff14263a);
+    view.setPadding(0, dp(8), 0, dp(8));
+    return view;
+  }
+
+  private void addCard(LinearLayout page, TextView selection, TextView details,
+                       String title, String first, String second, String description) {
+    String prefix = title + "　" + first + "\n" + second + "　";
+    String text = prefix + "查看详情";
+    // Keep the inline action in the same native text node. A link gesture
+    // goes exclusively to Android's span handler, the rest to performClick.
+    TextView card = new TextView(this) {
+      private boolean link;
+      @Override public boolean onTouchEvent(MotionEvent event) {
+        if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+          Layout layout = getLayout();
+          float x = event.getX() - getTotalPaddingLeft() + getScrollX();
+          float y = event.getY() - getTotalPaddingTop() + getScrollY();
+          int line = layout.getLineForOffset(prefix.length());
+          link = y >= layout.getLineTop(line) && y < layout.getLineBottom(line)
+              && x >= layout.getPrimaryHorizontal(prefix.length()) && x < layout.getLineRight(line);
+        }
+        if (!link) return super.onTouchEvent(event);
+        return LinkMovementMethod.getInstance().onTouchEvent(this, (Spannable) getText(), event);
+      }
+    };
+    card.setText(text, TextView.BufferType.SPANNABLE);
+    ((Spannable) card.getText()).setSpan(new ClickableSpan() {
+      @Override public void onClick(View widget) {
+        details.setText("已打开：" + title + " · " + description);
+      }
+    }, prefix.length(), text.length(), Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+    card.setTextSize(18);
+    card.setTextColor(0xff182940);
+    card.setLinkTextColor(0xff145ace);
+    card.setLineSpacing(dp(6), 1);
+    int pad = dp(14);
+    card.setPadding(pad, pad, pad, pad);
+    card.setBackgroundColor(0xffffffff);
+    card.setOnClickListener(v -> selection.setText("已选：" + title));
+    LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+    params.bottomMargin = dp(12);
+    page.addView(card, params);
   }
 }

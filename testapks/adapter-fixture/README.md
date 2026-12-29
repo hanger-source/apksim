@@ -100,6 +100,13 @@ with the `adapter-framework` prefix.
   the middle for the leaf, the root for the middle and zero for the root.
   Inspect the packaged links with `aapt2 dump resources framework.apk`.
 
+* **links** on the default page of dual.apk and arm.apk uses two native
+  text cards, 晨读 and 夜跑. Each has two lines and ends in 查看详情 inside
+  the same clickable TextView. A row tap updates 已选 only. A link tap
+  updates 已打开 only. For SDK tests select the card by title and use
+  `app.tap(item, part="查看详情")` on that card. The independent driver
+  uses visible blue text in cards.png within each node and alternates
+  row and link taps across cards, checking both labels after each tap.
 * **abi, uname, marker, negative** compare Android Build and uname with the expected process ABI, load an
   ABI-specific library and require UnsatisfiedLinkError for an absent name and the other ABI's marker.
 * **deps, register** reuse loader-fixture/depjavafixture.c. A single parent load must call the child's

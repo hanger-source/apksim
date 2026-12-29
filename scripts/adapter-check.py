@@ -77,6 +77,38 @@ def frames(cmd, folder, stage, window, check):
         check(stage + "." + layer, matches(colors), f"expected {expected*2}, got {colors}")
 
 
+def inline_links(cmd, folder, nodes, check):
+    # Each action lives inside one text node. Use visible blue ink for the
+    # subrange so this fixture check does not depend on a particular OCR engine.
+    cards = re.findall(r'\[(\d+),(\d+),(\d+),(\d+)\] clickable text="(晨读|夜跑)[^"]*查看详情"', nodes)
+    if [card[4] for card in cards] != ["晨读", "夜跑"]:
+        check("links", False, "expected two distinct clickable text nodes with the same suffix")
+        return
+    path = folder / "cards.png"
+    cmd(f"shot {path}")
+    w, h, pixel = read_png(path)
+    targets = []
+    for card in cards:
+        l, t, r, b = map(int, card[:4])
+        ink = [(x, y) for y in range(t, min(h, b)) for x in range(l, min(w, r))
+               if pixel(x, y)[2] - pixel(x, y)[0] > 120]
+        if not ink:
+            check("links", False, f"no visible link in {card[4]}")
+            return
+        xs, ys = zip(*ink)
+        targets.append(((l+r)//2, (t+b)//2, (min(xs)+max(xs))//2, (min(ys)+max(ys))//2))
+    for index, offset, selected, opened in [(0, 0, "晨读", "无"), (1, 2, "晨读", "夜跑 · 沿河往返"),
+                                            (1, 0, "夜跑", "夜跑 · 沿河往返"), (0, 2, "夜跑", "晨读 · 从短篇开始")]:
+        x, y = targets[index][offset:offset+2]
+        cmd(f"tap {x} {y}")
+        cmd("settle 5000")
+        current = cmd("nodes")
+        if "已选：" + selected not in current or "已打开：" + opened not in current:
+            check("links", False, f"tap {x} {y}: expected {selected} selected, {opened} open")
+            return
+    check("links", True, "")
+
+
 def exercise(cmd, folder, page, window, arm, check):
     if not page:
         nodes = wait_for(lambda: cmd("nodes"), lambda n: "DONE" in n)
@@ -88,6 +120,7 @@ def exercise(cmd, folder, page, window, arm, check):
         check("marker", marker in nodes, "expected " + marker)
         for name, value in NATIVE.items():
             check(name, name + "=" + value in nodes, "expected " + name + "=" + value)
+        inline_links(cmd, folder, nodes, check)
         return
     nodes = wait_for(lambda: cmd("nodes"), lambda n: "glyph=" in n)
     check("font", "中文 Café glyph=true" in nodes, "expected NFC and CJK glyph")
@@ -465,7 +498,7 @@ def main():
             missing += web_dependencies(launcher, work)
         if window and LINUX and not (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")):
             missing.append("display")
-        ids = ["abi", "uname", "marker", *NATIVE] if not page else [
+        ids = ["abi", "uname", "marker", *NATIVE, "links"] if not page else [
             "font", "input", "resume",
             *(stage + "." + layer for stage in ("initial", "clicked", "restored")
               for layer in (["shot", "wshot"] if window else ["shot"]))]
