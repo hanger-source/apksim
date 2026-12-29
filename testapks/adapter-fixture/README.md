@@ -195,7 +195,8 @@ and profile.txt. The driver compares decoded image rows and complete
 
 Run `python3 -B scripts/adapter-check.py --only web.inspect` with the same
 PageActivity APK used for web.http. The local page has one selected button,
-visible text, an opaque cover over another button, a hidden item, an iframe
+visible text, an opaque cover over another button, a child covering its own
+parent's text, a 60 px overflow clip, a hidden item, an iframe
 and prefilled search and password inputs with synthetic values. The reader
 must return the search placeholder without either value or the password
 field. Inspect commands.log for a structure read, two consecutive
@@ -203,6 +204,9 @@ field. Inspect commands.log for a structure read, two consecutive
 page and button identities. The reported box must work for a tap. Navigation
 in the same Android view must replace the page identity and visible contents.
 Always treat (page, item id) as a pair. Local item numbers may repeat.
+Compare inspect.png with the item text. Visible child must be present while
+ParentBehindChild and ClippedSuffix must be absent. A provider may omit an
+ambiguous clipped line or return just its visible portion.
 
 ### Offline reader
 

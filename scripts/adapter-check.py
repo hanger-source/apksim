@@ -451,7 +451,7 @@ def reader_page(child, parent):
         </script>""".replace("PARENT", parent)).encode()
 
 
-INSPECT = ("visible", "occlusion", "fields", "stable", "tap", "document")
+INSPECT = ("visible", "occlusion", "clipping", "fields", "stable", "tap", "document")
 INSPECT_HTML = b"""<!doctype html><meta name=viewport content="width=device-width,initial-scale=1">
 <style>
 body{margin:0;background:#eef2f6;font:18px sans-serif}
@@ -463,11 +463,13 @@ section{position:relative}aside{position:absolute;inset:0;background:#184878;col
 <input type=search placeholder="Find notes" value="FixtureQuery42">
 <input type=password placeholder="ExcludedPin" value="FixturePin42">
 <section><button>CoveredItem</button><aside>Visible cover</aside></section>
+<section>ParentBehindChild<aside>Visible child</aside></section>
+<div style="width:60px;overflow:hidden;white-space:nowrap">Preview only ClippedSuffix</div>
 <button hidden style="display:none">HiddenItem</button>
 <iframe srcdoc="<button>ChildItem</button>"></iframe>"""
 
 
-def inspect_web(cmd, check):
+def inspect_web(cmd, folder, check):
     def host():
         return json.loads(cmd("ui at 120 240")).get("node") or {}
 
@@ -489,9 +491,13 @@ def inspect_web(cmd, check):
     check("stable", button.get("id") is not None and all(
         p.get("page") == first["page"] and items(p).get("Open notes", {}).get("id") == button["id"]
         for p in pages), "repeated inspection changed the page or button identity")
-    check("occlusion", all("Visible cover" in items(p) and not any(
-        text in json.dumps(p) for text in ("CoveredItem", "HiddenItem", "ChildItem")) for p in pages),
+    cmd(f"shot {folder / 'inspect.png'}")
+    check("occlusion", all({"Visible cover", "Visible child"}.issubset(items(p)) and not any(
+        text in json.dumps(p) for text in ("CoveredItem", "HiddenItem", "ChildItem", "ParentBehindChild"))
+        for p in pages),
         "hidden, covered or child content exposed, or cover missing")
+    check("clipping", all("ClippedSuffix" not in json.dumps(p) for p in pages),
+          "text outside the 60px overflow clip exposed, compare inspect.png and commands.log")
     check("fields", all(items(p).get("Find notes", {}).get("field")
                         and sum(bool(i.get("field")) for i in p["items"]) == 1
                         and not any(s in json.dumps(p) for s in ("ExcludedPin", "FixturePin42", "FixtureQuery42"))
@@ -925,7 +931,7 @@ def launch(args, folder, apk, guest, page, window, check, private=False, archive
                     elif scroll:
                         reading(cmd, folder, check)
                     elif inspect:
-                        inspect_web(cmd, check)
+                        inspect_web(cmd, folder, check)
                     elif http:
                         http_callbacks(cmd, log, http[1], check)
                     elif private:
