@@ -42,5 +42,5 @@ case "${1:-all}" in
 esac
 if [[ "${1:-all}" != core ]]; then
   pkg-config --atleast-version=3.2 sdl3 || { echo 'SDL 3.2+ development files required' >&2; exit 2; }
-  build libsimwindow -Wl,-z,defs native/linux/simwindow.c $(pkg-config --cflags --libs sdl3) -lm
+  build libsimwindow -Wl,-z,defs native/linux/{simwindow,wayland_scroll}.c $(pkg-config --cflags --libs sdl3 wayland-client) -lm
 fi

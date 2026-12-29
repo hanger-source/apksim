@@ -6,9 +6,11 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include "wayland_scroll.h"
 
 #define JNI(name) Java_dev_apksim_SdlWindow_##name
-enum { DOWN, UP, MOVE, WHEEL, BACK, CLOSE, CHAR_INPUT, KEY, CANCEL = 14 };
+enum { DOWN, UP, MOVE, WHEEL, BACK, CLOSE, CHAR_INPUT, KEY, CANCEL = 14,
+       SCROLL_PIXELS = 19, PAN, PAN_UNPHASED, PAN_STOP };
 enum { FRONT, NOFOCUS, BACKGROUND, MINIMIZED, HIDDEN };
 enum { OCCLUDED = 1, VISIBLE, FOCUSED };
 static SDL_Window *window;
@@ -16,7 +18,7 @@ static SDL_Renderer *renderer;
 static SDL_Texture *picture, *top, *bottom;
 static int width, height;
 static float density;
-static bool dirty, pressed, composing;
+static bool dirty, pressed, composing, surface_scroll;
 static jmethodID on_input, on_exposed;
 static SDL_Texture *header;
 static int bar, hot, held;
@@ -174,6 +176,11 @@ JNIEXPORT jstring JNICALL JNI(init)(JNIEnv *env, jobject self, jint w, jint h, j
     error(env, "desktop title bar");
     return NULL;
   }
+  surface_scroll = !viewer && !SDL_strcmp(backend, "wayland");
+  if (surface_scroll && !wayland_scroll_open(window)) {
+    error(env, "open Wayland pointer");
+    return NULL;
+  }
   SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
   if (!viewer) SDL_StartTextInput(window);
   (*env)->CallVoidMethod(env, self, on_exposed, exposure());
@@ -208,6 +215,8 @@ JNIEXPORT void JNICALL JNI(icon)(JNIEnv *env, jclass cls, jint w, jint h, jintAr
 }
 
 JNIEXPORT void JNICALL JNI(destroy)(JNIEnv *env, jclass cls) {
+  if (surface_scroll) wayland_scroll_close();
+  surface_scroll = false;
   if (renderer) SDL_DestroyRenderer(renderer);
   if (window) SDL_DestroyWindow(window);
   window = NULL;
@@ -419,6 +428,24 @@ static void to_device(float *x, float *y) {
   *y = (*y - frame.y) * height / frame.h;
 }
 
+// Transform both ends through the pointer viewport, including its letterbox
+// and title bar. A surface distance scales with the window, a wheel step does not.
+static void scroll(JNIEnv *env, jobject self, struct scroll_frame f, Uint64 at) {
+  float x, y, end_x, end_y;
+  if (!SDL_RenderCoordinatesFromWindow(renderer, f.x, f.y, &x, &y)) return;
+  to_device(&x, &y);
+  if (!inside(x, y)) return;
+  if (f.unit == WHEEL_STEPS) {
+    send_input(env, self, WHEEL, x, y, -f.dy, f.dx, at);
+    return;
+  }
+  if (!SDL_RenderCoordinatesFromWindow(renderer, f.x + f.dx, f.y + f.dy, &end_x, &end_y)) return;
+  to_device(&end_x, &end_y);
+  int type = f.unit == FINGER_DISTANCE ? PAN : f.unit == UNPHASED_DISTANCE ? PAN_UNPHASED
+           : f.unit == FINGER_STOP ? PAN_STOP : SCROLL_PIXELS;
+  send_input(env, self, type, x, y, y - end_y, end_x - x, at);
+}
+
 // Handle window controls before any event is mapped into Android coordinates.
 // Back follows the same input queue and writer rules as Escape.
 static bool header_event(JNIEnv *env, jobject self, const SDL_Event *e) {
@@ -461,6 +488,11 @@ static bool header_event(JNIEnv *env, jobject self, const SDL_Event *e) {
 
 static void dispatch(JNIEnv *env, jobject self, SDL_Event *e) {
   const Uint64 at = e->common.timestamp;
+  struct scroll_frame f;
+  if (surface_scroll && wayland_scroll_take(e, &f)) {
+    scroll(env, self, f, at);
+    return;
+  }
   if (e->type == SDL_EVENT_SYSTEM_THEME_CHANGED) bar_dirty = true;
   if (e->type >= SDL_EVENT_WINDOW_FIRST && e->type <= SDL_EVENT_WINDOW_LAST) {
     if (e->type == SDL_EVENT_WINDOW_FOCUS_LOST || e->type == SDL_EVENT_WINDOW_HIDDEN) {
@@ -507,6 +539,7 @@ static void dispatch(JNIEnv *env, jobject self, SDL_Event *e) {
       }
       break;
     case SDL_EVENT_MOUSE_WHEEL:
+      if (surface_scroll) break; // Already received from the surface in the original units.
       if (!SDL_ConvertEventToRenderCoordinates(renderer, e)) break;
       to_device(&e->wheel.mouse_x, &e->wheel.mouse_y);
       if (inside(e->wheel.mouse_x, e->wheel.mouse_y)) {

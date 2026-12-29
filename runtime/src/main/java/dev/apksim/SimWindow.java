@@ -35,8 +35,12 @@ final class SimWindow {
   static final int SECOND_DOWN = 16;
   static final int SECOND_UP = 17;
   static final int SECOND_MOVE = 18;
-  private static final int SCROLL_PIXELS = 19;  // Mac trackpad, converted to wheel units before merging or recording
-  static float wheelPixels() { return 48 * Device.current().density(); }
+  // Desktop backends report the source's units. Only pans need the Android
+  // velocity tracker. SCROLL_PIXELS includes any momentum from the platform.
+  static final int SCROLL_PIXELS = 19;
+  static final int PAN = 20;             // surface movement with an explicit stop
+  static final int PAN_UNPHASED = 21;    // surface movement with no stop signal
+  static final int PAN_STOP = 22;
 
   /**
    * A CHAR event's y when the character comes from the clipboard (Cmd+V, `paste`), not the keyboard: the flight
@@ -44,12 +48,13 @@ final class SimWindow {
    */
   static final float PASTED = 1;
 
-  /** Device pixel positions. For a wheel, value is positive up and horizontal is positive right, both in notches. */
+  /** Device pixel positions. Positive up and right, in device pixels for a surface or steps for a WHEEL. */
   record Event(int type, float x, float y, float value, float horizontal) {
     Event(int type, float x, float y, float value) { this(type, x, y, value, 0); }
 
     boolean sameWheelPoint(Event other) {
-      return type == WHEEL && other != null && other.type == WHEEL && other.x == x && other.y == y;
+      return (type == WHEEL || type == SCROLL_PIXELS) && other != null && other.type == type
+          && other.x == x && other.y == y;
     }
   }
   private static volatile WindowBackend window;
@@ -135,9 +140,7 @@ final class SimWindow {
     public Input poll() {
       if (nativePoll(slot) == 0) return null;
       long at = System.nanoTime() - (long) (slot[4] * 1e6);
-      boolean pixels = (int) slot[0] == SCROLL_PIXELS;
-      float scale = pixels ? wheelPixels() : 1;
-      Event event = new Event(pixels ? WHEEL : (int) slot[0], slot[1], slot[2], slot[3] / scale, slot[5] / scale);
+      Event event = new Event((int) slot[0], slot[1], slot[2], slot[3], slot[5]);
       return new Input(event, at);
     }
     public int exposure() { return nativeWindowExposure(); }

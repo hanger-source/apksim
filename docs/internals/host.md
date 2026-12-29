@@ -40,10 +40,16 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   (`mergeQueued`, issue 450): consecutive queued `touch move`s go out as the newest, consecutive `wheel`s at one point
   as their sum, nothing else is merged or reordered (`stats` inputMerged counts them; `scripts/input-merge-check.py`).
   The window's own events are batched by the same rule, and its two-finger moves (Option-drag, trackpad pinch) as well.
-  An AppKit scroll carries both axes and one arrival time. The window converts precise scrolling deltas from
-  points to device pixels, then the Java backend converts both axes to wheel units. A mouse wheel already
-  supplies notches. Positive horizontal moves right and positive vertical moves up. Build the Mac window
-  library and JAR together because the native event now carries the horizontal value after its age.
+  Both axes travel together, positive right and up. A mouse wheel and the `wheel` command supply steps.
+  AppKit sends precise motion in device pixels, including its own momentum. A Wayland window reads the
+  surface distance even when the compositor also reports zero discrete steps. It maps both ends of the
+  displacement through the same viewport as a click. SDL owns the display and event loop.
+  `WindowPan` feeds each finger sample to Android's `VelocityTracker` before batching and uses
+  `OverScroller` after release. When a compositor supplies neither source nor stop, the tracker's
+  sample gap ends the burst. A new input, writer claim or change of target window cancels the fling.
+  `Host` converts pixel motion with the current Android horizontal and vertical scroll factors before
+  recording and dispatching `ACTION_SCROLL`. Replaying those axis values adds no momentum. Build each
+  native window library and JAR together.
   Before, each went out alone, at most one every 7 ms, while a mouse can report 125 to 1000 times a second: the rest
   queued up. Measured by hand in a React Native feed, on a 120 Hz and a 60 Hz display, the content went on for 1.0 s after
   the mouse had stopped at 125 events a second, 2.3 to 2.7 s at 250 and 3.6 s at 500, and for 7 to 16 ms since.

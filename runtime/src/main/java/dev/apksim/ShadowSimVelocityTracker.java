@@ -18,7 +18,7 @@ import org.robolectric.annotation.Implements;
 @Implements(VelocityTracker.class)
 public class ShadowSimVelocityTracker {
   private static final int ACTIVE_POINTER_ID = -1;
-  private static final long STOPPED_NANOS = 40_000_000L;
+  static final long STOPPED_NANOS = 40_000_000L;
   private static final long HORIZON_NANOS = 100_000_000L;
   private static final int HISTORY_SIZE = 20;
 

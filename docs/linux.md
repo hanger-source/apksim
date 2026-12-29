@@ -74,8 +74,9 @@ workload with repeated bitmap resampling. A first frame can precede the stall.
 
 Extract the archive into a private directory on the target. Put JDK 24 in `jdk/`
 or set `JAVA_HOME`. Install a C compiler, pkg-config, Expat and the FFmpeg development
-libraries (avcodec, avutil and swscale). A desktop also needs SDL 3.2 or newer, including
-its development files. Translated apps use bubblewrap with user namespaces, unzip,
+libraries (avcodec, avutil and swscale). Desktop builds use the development files for
+SDL 3.2+ and wayland-client 1.21+. The core package has no window dependencies.
+Translated apps use bubblewrap with user namespaces, unzip,
 ICU tools and OpenSSL. Keep the package on a Linux filesystem that supports hard links.
 
 ```sh

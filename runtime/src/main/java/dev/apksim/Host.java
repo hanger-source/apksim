@@ -318,7 +318,7 @@ public class Host {
         long start = System.nanoTime();
         // A hidden window can otherwise keep rasterizing 120 full-screen pictures a second with no viewer.
         // Keep app time running. Gestures, playback and recordings need the normal cadence.
-        boolean passive = !firstFrame && drag == null && touchTarget == null && pendingScript.isEmpty() && !SimWindow.holdsEvent()
+        boolean passive = !firstFrame && inputIdle() && touchTarget == null && !SimWindow.holdsEvent()
             && start - lastInput > IDLE_AFTER_INPUT_NANOS && replay == null && !recordingOrSharing();
         boolean streaming = FrameStream.active();
         int exposure = passive && !streaming ? SimWindow.windowExposure() : SimWindow.EXPOSURE_NONE;
@@ -363,6 +363,7 @@ public class Host {
         // which reach 8 ms either way.
         // A replayed event goes out at its recorded time, ahead of the spacing below (the recording kept its own).
         SimWindow.Event replayed = replay != null ? replay.next(!firstFrame, replaySide) : null;
+        if (replayed != null && pan.active()) pan.cancel();
         if (replayed != null || (OFF_VSYNC_FRAMES ? start - lastInput >= 8_000_000L
             : drag != null ? moveDue(start, lastInput, last) : start - lastInput >= 7_000_000L)) {
           boolean scripted = replayed != null || drag != null || !pendingScript.isEmpty();
@@ -599,7 +600,7 @@ public class Host {
             waitTree = null;
           }
           if (waitUntil != null && waitUntil.check(List.of(), frames, controls.hidden())) waitUntil = null;
-          boolean nothing = drag == null && pendingScript.isEmpty() && !SimWindow.holdsEvent() && Control.QUEUE.isEmpty() && heldQuery == null && !Inspect.wanted()
+          boolean nothing = inputIdle() && !SimWindow.holdsEvent() && Control.QUEUE.isEmpty() && heldQuery == null && !Inspect.wanted()
               && System.nanoTime() - lastInput > IDLE_AFTER_INPUT_NANOS;
           memory.tick(nothing, false, hw);
           pace(last, idleSleep && nothing);
@@ -666,14 +667,14 @@ public class Host {
         if (events != null) events.sample(stack.isEmpty() ? null : stack.peek().get(), roots);
         if (settle != null) settle.roots = roots;
         if (settle != null && settle.check(firstFrame ? "no first frame yet" : busy(looper, roots),
-            !firstFrame && pendingScript.isEmpty() && drag == null,
+            !firstFrame && inputIdle(),
             looper.isIdle() && !anyNeedsLayout(roots))) settle = null;
         if (waitTree != null && waitTree.check(roots,
-            !firstFrame && pendingScript.isEmpty() && drag == null,
+            !firstFrame && inputIdle(),
             looper.isIdle() && !anyNeedsLayout(roots))) waitTree = null;
         if (waitUntil != null && waitUntil.check(roots, frames, controls.hidden())) waitUntil = null;
         // Nothing to do until a message is due or something arrives: sleep (idleWait) rather than poll every 2 ms.
-        boolean idle = !firstFrame && settle == null && waitTree == null && drag == null && pendingScript.isEmpty()
+        boolean idle = !firstFrame && settle == null && waitTree == null && inputIdle()
             && !SimWindow.holdsEvent() && System.nanoTime() - lastInput > IDLE_AFTER_INPUT_NANOS
             && Control.QUEUE.isEmpty() && heldQuery == null && !Inspect.wanted();
         boolean still = idle && (controls.hidden() || !needsFrame(roots));
@@ -933,7 +934,7 @@ public class Host {
   /** What keeps the UI from being quiet for a screenshot, or null. */
   private String busy(ShadowLooper looper, List<View> roots) {
     if (drawingElsewhere != null) return drawingElsewhere;
-    if (!pendingScript.isEmpty() || drag != null) return "input queued";
+    if (!inputIdle()) return "input queued";
     if (vsyncWanted()) {
       // A vsync pending is a frame wanted, unless vsyncs have kept coming for HORIZON_MS without drawing anything: a
       // loop that asks every frame and draws nothing (Compose's Popup polls its anchor's position; a device renders
@@ -1076,6 +1077,7 @@ public class Host {
     });
     controls.results().clear();
     controls.permissions().clear();
+    pan.cancel();
     pendingScript.clear();
     for (AfterInput a; (a = afterInput.poll()) != null; ) a.cmd.fail("error: dropped by a restart");
     drags.clear();
@@ -1677,7 +1679,8 @@ public class Host {
   /** Input that can keep an already busy worker on the interactive budget. */
   private static boolean navigation(SimWindow.Event event) {
     return switch (event.type()) {
-      case DRAG, SimWindow.DOWN, SimWindow.MOVE, SimWindow.UP, SimWindow.WHEEL, SimWindow.BACK -> true;
+      case DRAG, SimWindow.DOWN, SimWindow.MOVE, SimWindow.UP, SimWindow.WHEEL, SimWindow.BACK,
+          SimWindow.SCROLL_PIXELS, SimWindow.PAN, SimWindow.PAN_UNPHASED -> true;
       default -> false;
     };
   }
@@ -1686,6 +1689,9 @@ public class Host {
   private SimWindow.Event nextInput(long now, long lastInput) {
     windowAt = SystemClock.uptimeMillis();
     windowMissed.clear();
+    if (pan.active() && (drag != null || !pendingScript.isEmpty() || controls.hidden()
+        || SimWindow.windowExposure() == SimWindow.EXPOSURE_HIDDEN
+        || !Control.acceptsWindowInput(SimWindow.WHEEL, pan.lastSample()))) pan.cancel();
     if (drag != null) {
       SimWindow.Event e = drag.next(now);
       if (e != null && e.type() == SimWindow.UP) drag = null;
@@ -1693,6 +1699,21 @@ public class Host {
     }
     if (pendingScript.isEmpty()) {
       SimWindow.Event e = SimWindow.poll();
+      if (e == null && pan.active()) {
+        SimWindow.Event step = pan.next(now);
+        if (step == null) return null;
+        if (pointerTarget(rootViews(), step) == pan.target()) return wheelFromPixels(step);
+        pan.cancel();
+        return null;
+      }
+      if (e != null) {
+        if (e.type() == SimWindow.PAN_STOP) {
+          pan.lift(SimWindow.polledNanos());
+          return null;
+        }
+        if (e.type() == SimWindow.PAN || e.type() == SimWindow.PAN_UNPHASED) return panInput(e);
+        if (pan.active()) pan.cancel();
+      }
       if (e == null || e.type() != SimWindow.CHAR) {
         committingRun = null;
         if (e == null || !windowTakes(e, now)) return null;
@@ -1792,6 +1813,39 @@ public class Host {
    */
   private long inputMerged;
 
+  private final WindowPan pan = new WindowPan();
+
+  private boolean inputIdle() {
+    return pendingScript.isEmpty() && drag == null && !pan.active();
+  }
+
+  // Keep every physical sample for VelocityTracker, even when the app is
+  // busy and more than one sample goes into this frame's scroll event.
+  private SimWindow.Event panInput(SimWindow.Event e) {
+    View root = controls.hidden() ? null : pointerTarget(rootViews(), e);
+    if (root == null || Device.current().watch()) {
+      pan.cancel();
+      return root == null ? null : wheelFromPixels(e);
+    }
+    float dx = e.horizontal(), dy = e.value();
+    pan.add(root, e, SimWindow.polledNanos());
+    for (SimWindow.Event n; (n = SimWindow.peek()) != null && n.type() == e.type()
+        && n.x() == e.x() && n.y() == e.y(); ) {
+      SimWindow.poll();
+      pan.add(root, n, SimWindow.polledNanos());
+      dx += n.horizontal();
+      dy += n.value();
+      inputMerged++;
+    }
+    return dx == 0 && dy == 0 ? null : wheelFromPixels(new SimWindow.Event(e.type(), e.x(), e.y(), dy, dx));
+  }
+
+  private SimWindow.Event wheelFromPixels(SimWindow.Event e) {
+    android.view.ViewConfiguration vc = android.view.ViewConfiguration.get(app);
+    return new SimWindow.Event(SimWindow.WHEEL, e.x(), e.y(), e.value() / vc.getScaledVerticalScrollFactor(),
+        e.horizontal() / vc.getScaledHorizontalScrollFactor());
+  }
+
   private SimWindow.Event mergeQueued(SimWindow.Event e, boolean window) {
     if (!window && (e.type() == SimWindow.MOVE || e.type() == SimWindow.SECOND_MOVE)) {
       for (SimWindow.Event n; (n = pendingScript.peek()) != null && (n.type() == SimWindow.MOVE || n.type() == SimWindow.SECOND_MOVE); ) {
@@ -1808,7 +1862,7 @@ public class Host {
         inputMerged++;
       }
       windowTimes.thin(windowMissed, windowAt);
-    } else if (e.type() == SimWindow.WHEEL) {
+    } else if (e.type() == SimWindow.WHEEL || e.type() == SimWindow.SCROLL_PIXELS) {
       float vertical = e.value(), horizontal = e.horizontal();
       boolean merged = false;
       for (SimWindow.Event n; e.sameWheelPoint(n = peekInput(window)); ) {
@@ -1819,7 +1873,8 @@ public class Host {
         inputMerged++;
       }
       if (vertical == 0 && horizontal == 0) return null;
-      if (merged) e = new SimWindow.Event(SimWindow.WHEEL, e.x(), e.y(), vertical, horizontal);
+      if (merged) e = new SimWindow.Event(e.type(), e.x(), e.y(), vertical, horizontal);
+      if (e.type() == SimWindow.SCROLL_PIXELS) e = wheelFromPixels(e);
     }
     return e;
   }
@@ -3047,9 +3102,9 @@ public class Host {
       props.toolType = MotionEvent.TOOL_TYPE_UNKNOWN;
       coords.setAxisValue(MotionEvent.AXIS_SCROLL, e.value());
     } else {
-      float scale = pixels ? SimWindow.wheelPixels() : 1;
-      coords.setAxisValue(MotionEvent.AXIS_VSCROLL, e.value() * scale);
-      coords.setAxisValue(MotionEvent.AXIS_HSCROLL, e.horizontal() * scale);
+      android.view.ViewConfiguration vc = pixels ? android.view.ViewConfiguration.get(app) : null;
+      coords.setAxisValue(MotionEvent.AXIS_VSCROLL, pixels ? e.value() * vc.getScaledVerticalScrollFactor() : e.value());
+      coords.setAxisValue(MotionEvent.AXIS_HSCROLL, pixels ? e.horizontal() * vc.getScaledHorizontalScrollFactor() : e.horizontal());
     }
     boolean crown = rotary && Device.current().watch();
     MotionEvent m = MotionEvent.obtain(now, now, MotionEvent.ACTION_SCROLL, 1,
@@ -4144,11 +4199,11 @@ public class Host {
         boolean checkTruncation = !(a.length > 1 && a[1].equals("fast"));
         if (!checkTruncation && settledTreeRev == Inspect.rev() && settledTreeBody != null
             && System.nanoTime() - settledTreeNanos < SETTLED_TREE_NANOS
-            && act.equals(settledTreeAct) && pendingScript.isEmpty() && drag == null) {
+            && act.equals(settledTreeAct) && inputIdle()) {
           return act + "\u001d" + settledTreeBody;
         }
         String body = Nodes.tree(AccessibleWindows.reported(rootViews()), checkTruncation);
-        if (!checkTruncation && pendingScript.isEmpty() && drag == null) {
+        if (!checkTruncation && inputIdle()) {
           keepSettledTree(Inspect.rev(), act, body);
         }
         return act + "\u001d" + body;
