@@ -62,6 +62,7 @@ final class TimeZones {
   static synchronized String change(Context app, String zone) {
     TimeZone tz = parse(zone);
     set(tz);
+    AdbShell.refreshProperties();
     changed = true;
     if (app != null) {
       app.sendBroadcast(new Intent(Intent.ACTION_TIMEZONE_CHANGED).putExtra(Intent.EXTRA_TIMEZONE, tz.getID())

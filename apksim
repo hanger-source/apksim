@@ -28,11 +28,6 @@ if [[ "$SRC" == */* ]]; then
 else
   ROOT="$PWD"
 fi
-# The translated linker uses absolute paths even for direct stat calls. An existing
-# mount of this tree needs no namespace tool. No global /system is ever created.
-if [[ "$OS" == Linux && -n "${APKSIM_ARM64_BRIDGE:-}" && ! /system -ef "$APKSIM_ARM64_BRIDGE/system" ]]; then
-  exec "$ROOT/scripts/linux-bridge-root.sh" "$ROOT/${SRC##*/}" "$@"
-fi
 # What apksim writes (the startup cache, translated classes, app data, scratch, screenshots): a source checkout keeps
 # it in its own work/, an installed release (work/release, from scripts/package-release.sh) in the user's state folder
 # (macOS: ~/Library/Application Support/apksim, so with a space in it; Linux: $XDG_STATE_HOME/apksim, else
@@ -623,6 +618,13 @@ if [[ "$OS" == Linux ]]; then
   if [[ "${GALLIUM_DRIVER:-}" == d3d12 && -d "$ROOT/work/runtime/graphics/d3d12" ]]; then
     D3D12_DIR="$ROOT/work/runtime/graphics/d3d12"
   fi
+  # Enter once per app, after dispatching controllers. A shared serve or MCP
+  # parent must never own the storage links of all the instances it starts.
+  if [[ -z "${SERVE:-}" && -z "${APKSIM_PRIVATE_ROOT:-}" ]] &&
+     [[ -n "${APKSIM_ARM64_BRIDGE:-}" && ! /system -ef "$APKSIM_ARM64_BRIDGE/system" ||
+        -n "$D3D12_DIR" && -c /dev/dxg ]]; then
+    exec "$ROOT/scripts/linux-bridge-root.sh" "$ROOT/${SRC##*/}" "$@"
+  fi
 fi
 if [[ -n "${APKSIM_OPENJFX:-}" ]]; then
   if [[ "$OS" != Linux || "$APKSIM_OPENJFX" != /* || ! -d "$APKSIM_OPENJFX" || -n "${APKSIM_BEAM_SANDBOX:-}" ]]; then
@@ -645,7 +647,7 @@ if [[ -n "${APKSIM_OPENJFX:-}" ]]; then
   fi
   export APKSIM_STANDBY=0
 fi
-if [[ -n "${APKSIM_ARM64_BRIDGE:-}" ]]; then
+if [[ -z "${SERVE:-}" && -n "${APKSIM_ARM64_BRIDGE:-}" ]]; then
   if [[ "$OS" != Linux || "$(uname -m)" != x86_64 || "$APKSIM_ARM64_BRIDGE" != /* ||
         ! -f "$APKSIM_ARM64_BRIDGE/lib/libdroiduin_arm64_bridge.so" || ! -f /system/bin/arm64/linker64 ]]; then
     echo "APKSIM_ARM64_BRIDGE needs Linux x86_64, an absolute bridge directory and its system mounted at /system." >&2

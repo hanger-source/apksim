@@ -1515,6 +1515,7 @@ final class DeviceControls {
     RuntimeEnvironment.setQualifiers(now.withQualifiers(RuntimeEnvironment.getQualifiers()));
     if (fontScale != 1f) RuntimeEnvironment.setFontScale(fontScale);  // not a qualifier: a full string resets it
     Device.setCurrent(now);
+    AdbShell.refreshProperties();
     if (newDevice) {
       rotation = 0;
       setRotation(app, 0);
@@ -1677,6 +1678,7 @@ final class DeviceControls {
     Locale locale = Locale.forLanguageTag(tag);
     overlayQualifiers("+" + localeQualifier(locale));
     Locale.setDefault(locale);
+    AdbShell.refreshProperties();
   }
 
   /**

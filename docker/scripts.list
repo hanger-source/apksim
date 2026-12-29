@@ -23,6 +23,7 @@ journey.py
 launch-config.sh
 launch-options.tsv
 linux-bridge-root.sh
+linux-getprop.sh
 maestro.py
 mcp.py
 pr-evidence.py

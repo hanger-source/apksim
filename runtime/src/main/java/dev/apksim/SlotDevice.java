@@ -72,6 +72,10 @@ final class SlotDevice {
     if (fresh && Files.isDirectory(d)) Storage.clearDataDir(d);
     Path sd = d.resolve("sdcard");
     Files.createDirectories(sd);
+    if (DevicePaths.SHELL != null) {
+      DevicePaths.shellStorage(sd);
+      AdbShell.publishProperties(null);
+    }
     if (!Restarts.restarted()) seedFiles(sd);
     // --data-file also applies at a restart (issue 752). Restore, update and force-stop keep the last writes.
     if (Restarts.restoreId() == null && !Updates.justInstalled() && !Restarts.stopped()) seedDataFiles(slot);
@@ -89,6 +93,7 @@ final class SlotDevice {
     ShadowEnvironment.setExternalStorageDirectory(shown);
     ShadowEnvironment.setExternalStoragePublicDirectory(shown);
     mount(shown, app);
+    if (DevicePaths.SHELL != null) AdbShell.publishProperties(app);
 
     defaults = snapshot();
     Map<String, String> stored = read(d.resolve(SETTINGS));

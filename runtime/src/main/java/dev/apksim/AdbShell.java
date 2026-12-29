@@ -16,6 +16,7 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.text.SimpleDateFormat;
@@ -467,6 +468,7 @@ final class AdbShell {
       case "setprop" -> {
         if (args.size() < 2) return usage("setprop NAME VALUE");
         SET_PROPS.put(args.get(0), args.get(1));
+        refreshProperties();
         return 0;
       }
       case "input" -> {
@@ -624,11 +626,34 @@ final class AdbShell {
     return 0;
   }
 
+  static void refreshProperties() {
+    if (DevicePaths.SHELL != null && SlotDevice.currentDir() != null) publishProperties(app());
+  }
+
+  /** A native shell has no JVM. Publish the same values that adb and Runtime.exec
+   * see, atomically, in the instance's private tmpfs. No shell quoting or IPC. */
+  static synchronized void publishProperties(Application application) {
+    Path file = DevicePaths.SHELL.resolve("properties");
+    Path next = file.resolveSibling("properties.next");
+    StringBuilder data = new StringBuilder();
+    props(application).forEach((k, v) -> data.append(k).append('\0').append(v).append('\0'));
+    try {
+      Files.writeString(next, data, StandardOpenOption.CREATE_NEW);
+      Files.move(next, file, StandardCopyOption.ATOMIC_MOVE);
+    } catch (IOException e) {
+      throw new java.io.UncheckedIOException("Cannot publish Android properties for shell processes", e);
+    }
+  }
+
   /** What `getprop` reports: enough for adb, Android Studio and scripts to recognise a booted, debuggable device. */
   static Map<String, String> props() {
+    return props(app());
+  }
+
+  private static Map<String, String> props(Application application) {
     Map<String, String> p = new TreeMap<>();
     Device d = Device.current();
-    boolean booted = app() != null;
+    boolean booted = application != null;
     if (booted) {
       int api = RuntimeEnvironment.getApiLevel();
       p.put("ro.build.version.sdk", String.valueOf(api));
@@ -636,7 +661,7 @@ final class AdbShell {
       p.put("ro.build.version.release_or_codename", android.os.Build.VERSION.RELEASE);
       p.put("sys.boot_completed", "1");
       p.put("dev.bootcomplete", "1");
-      p.put("persist.sys.locale", app().getResources().getConfiguration().getLocales().get(0).toLanguageTag());
+      p.put("persist.sys.locale", application.getResources().getConfiguration().getLocales().get(0).toLanguageTag());
       p.put("persist.sys.timezone", java.util.TimeZone.getDefault().getID());
     }
     p.put("ro.build.version.codename", "REL");

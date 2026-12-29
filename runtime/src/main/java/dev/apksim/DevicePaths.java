@@ -20,6 +20,21 @@ public final class DevicePaths {
   /** What the app sees as its external storage. */
   public static final String ROOT = "/storage/emulated/0";
 
+  // linux-bridge-root.sh gives this instance a private /data tmpfs. Its
+  // children share the filesystem, but cannot see our in-process libc map.
+  static final Path SHELL = HostOs.LINUX && "1".equals(System.getenv("APKSIM_PRIVATE_ROOT"))
+      ? Path.of("/data/local/apksim") : null;
+
+  private static boolean enabled() {
+    return !"false".equals(System.getProperty("apksim.devicePaths")) && !"0".equals(System.getenv("APKSIM_DEVICE_PATHS"));
+  }
+
+  static void shellStorage(Path sdcard) throws java.io.IOException {
+    if (SHELL == null || !enabled()) return;
+    Path next = Files.createSymbolicLink(SHELL.resolve("sdcard.next"), sdcard.toAbsolutePath());
+    Files.move(next, SHELL.resolve("sdcard"), java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+  }
+
   private DevicePaths() {}
 
   /** First numeric column of named /proc fields. Leave the caller's value alone for a missing field. */
@@ -129,9 +144,7 @@ public final class DevicePaths {
    * mapping was wanted and does not come up, one stderr line says why: the app then sees the host folder.
    */
   static synchronized boolean map(Path sdcard) {
-    if ("false".equals(System.getProperty("apksim.devicePaths")) || "0".equals(System.getenv("APKSIM_DEVICE_PATHS"))) {
-      return false;
-    }
+    if (!enabled()) return false;
     String skeleton = null;
     try {
       Path root = Storage.scratch().resolve("device-root");
