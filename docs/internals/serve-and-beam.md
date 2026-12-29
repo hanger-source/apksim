@@ -28,6 +28,8 @@ reopening or forcing a keyframe; `scripts/check-bitrate.sh` in CI; `s` stats `bi
 takes that array and gives the raster thread the previous one to fill. Only a fresh array is a new frame.
 Repeats reuse the last encoded pixels, with the system bars restored after each encode. The two arrays belong to
 one stream generation. An encode finishing after the last subscriber leaves cannot seed the next generation.
+JPEG scratch space and its bitmap live only while JPEG viewers need them. The last one leaving wakes the encoder
+to release both even on a quiet screen with video still connected. Returning to full size drops the scaled buffer.
 
 With headless idle pacing enabled, the encoder compares 1,024 sampled pixels in consecutive pictures before
 swapping the arrays. Eight changed samples refresh the interactive cadence (host.md). This hint affects the
@@ -41,7 +43,10 @@ sent with its header, so an odd-sized screen does not resize the page's canvas t
 that throws, an OutOfMemoryError in `Bitmap.createBitmap` say, loses that still only and is logged once; the previous
 one reused when the pixels and size are the same, dropped when an H.264 frame went out meanwhile or the subscriber waits for a
 keyframe, and sent once what is queued has gone: dropped while the last refinement still waited for a busy machine to
-send it, no other came; with the sender held back 50 ms `share-check.py` failed so every time). Outside the chain everywhere: `Session.readFrames` queues it only when the tab asked (`tabStill`, set again by
+send it, no other came; with the sender held back 50 ms `share-check.py` failed so every time).
+The still worker owns its pixels until it publishes the PNG. A repeated picture reuses the PNG with a fresh
+header. A different picture can overwrite a pending or completed job's pixels, leaving just one BGRA buffer
+in the still cache between jobs. Outside the chain everywhere: `Session.readFrames` queues it only when the tab asked (`tabStill`, set again by
 a rejoin's `still` param, under the session's lock once the hold's token matched) and nothing waits, else puts it aside
 (`asideStill`, queued by `acked` once nothing waits: a still dropped there leaves the screen at its H.264 version until
 the next change), a newer frame removes it, its ack skips the pacer and the ack round trips (`flying`'s third value;
