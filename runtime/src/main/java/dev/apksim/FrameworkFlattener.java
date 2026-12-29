@@ -91,7 +91,7 @@ public final class FrameworkFlattener {
   private static final String FOR_TYPE_DESC = "Lorg/robolectric/util/reflector/ForType;";
   private static final String DIRECT_DESC = "Lorg/robolectric/util/reflector/Direct;";
   private static final String WITH_NAME_DESC = "Lorg/robolectric/util/reflector/WithType;";
-  private static final String VERSION = "b2-v23";
+  private static final String VERSION = "b2-v24";
   /** Classes whose static fields live in {@code X$ApksimStatics} (see the class comment). */
   private static final Set<String> STATICS_APART = Set.of("org/ccil/cowan/tagsoup/HTMLScanner");
   private static final String STATICS_SUFFIX = "$ApksimStatics";
@@ -1114,6 +1114,15 @@ public final class FrameworkFlattener {
 
           @Override
           public void visitMethodInsn(int opcode, String owner, String name, String descriptor, boolean isInterface) {
+            // After child dispatch and the app's generic-motion listener, at the actual target.
+            if (opcode == Opcodes.INVOKEVIRTUAL && "android/view/View".equals(cls) && cls.equals(owner)
+                && mName.endsWith("$dispatchGenericMotionEventInternal") && "onGenericMotionEvent".equals(name)
+                && "(Landroid/view/MotionEvent;)Z".equals(descriptor)) {
+              super.visitMethodInsn(Opcodes.INVOKESTATIC, "dev/apksim/WheelScroll", "dispatch",
+                  "(Landroid/view/View;Landroid/view/MotionEvent;)Z", false);
+              modified[0] = true;
+              return;
+            }
             if (EXPAT_PARSER.equals(owner) && "staticInitialize".equals(name)) {
               super.visitMethodInsn(Opcodes.INVOKESTATIC, "dev/apksim/NativeExpat", "load", "()V", false);
               modified[0] = true;
