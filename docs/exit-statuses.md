@@ -57,8 +57,9 @@ A device shows "Application Not Responding" when an app blocks its main thread; 
 finished a turn of Host's loop for `N` seconds ends the run with status 11. The line is
 `[apksim] exit 11: the main thread did not answer for 5006 ms (--anr-timeout 5), longest watchdog interval 252 ms (poll 250 ms)`,
 followed by every thread's name, state and stack, the main thread first. The interval is the longest time between
-watchdog observations during that turn. A long gap means the watcher also stopped making progress. Compare it with
-JVM pauses and host scheduling before attributing the whole delay to the main thread's final stack.
+watchdog observations during that turn. If the watcher itself missed a full ANR interval, it checks the same turn
+once more on the next poll. This lets the main thread resume after a JVM or host pause. A turn still blocked at
+that poll exits with status 11, even after another long gap. The separate run deadline stays in force.
 
 - A quiet app never trips it: a thread waiting for the next message, frame or input is answering. Nor does what Host
   does on the main thread itself (`settle`, `wait-tree` and `wait until` run between turns; `shot`, `wshot`, `record`, `rec`,

@@ -105,6 +105,7 @@ final class Watchdog {
     long poll = Math.max(20, Math.min(250, limit * 1000 / 5));
     daemon("apksim-anr-watchdog", () -> {
       long lastPoll = System.nanoTime(), watchedTurn = 0, longestGap = 0;
+      boolean confirming = false;
       for (;;) {
         try {
           Thread.sleep(poll);
@@ -117,6 +118,7 @@ final class Watchdog {
         if (since != watchedTurn) {
           watchedTurn = since;
           longestGap = 0;
+          confirming = false;
         }
         if (since != 0) longestGap = Math.max(longestGap, Math.min(now - lastPoll, now - since));
         lastPoll = now;
@@ -124,6 +126,13 @@ final class Watchdog {
         long limitNanos = Math.max(limit, firstFrame ? FIRST_FRAME_FLOOR_SECONDS : 0) * 1_000_000_000L;
         long stalled = now - since;
         if (stalled < limitNanos || busySince != since) continue;
+        // If the watchdog itself missed an entire timeout, it can win the race to run
+        // after the JVM resumes. Give this turn one poll to make progress. Even a
+        // second long pause cannot defer a genuinely stuck turn again.
+        if (!confirming && longestGap >= limitNanos) {
+          confirming = true;
+          continue;
+        }
         end(ANR, "the main thread did not answer for " + stalled / 1_000_000 + " ms (--anr-timeout " + limit
             + "), longest watchdog interval " + longestGap / 1_000_000 + " ms (poll " + poll + " ms)", true);
         return;
