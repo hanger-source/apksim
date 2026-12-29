@@ -242,10 +242,10 @@ static int launch(int argc, char **argv) {
   }
   const char *t0env = getenv("APKSIM_T0");
   long long t0 = t0env && *t0env ? atoll(t0env) : now_ms();
-  char path[POOL_MAX][1024], pidfile[POOL_MAX][1100];
+  char path[POOL_MAX][1024], pidfile[POOL_MAX][sizeof path[0] + sizeof ".pid" - 1];
   for (int s = 0; s < POOL_MAX; s++) {
     sock_path(path[s], sizeof path[s], root, flags, s);
-    snprintf(pidfile[s], sizeof pidfile[s], "%s.pid", path[s]);
+    snprintf(pidfile[s], sizeof pidfile[s], "%.*s.pid", (int)sizeof path[s] - 1, path[s]);
   }
   // Any ready standby, slot 0 first (the only one unless APKSIM_STANDBYS asked for more).
   int fd = -1, declined = 0;
