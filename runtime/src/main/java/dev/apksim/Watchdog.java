@@ -103,9 +103,9 @@ final class Watchdog {
     long limit = seconds("apksim.anrTimeout", 5);
     if (limit <= 0 || Boolean.getBoolean("apksim.debugInfo")) return;
     long poll = Math.max(20, Math.min(250, limit * 1000 / 5));
+    long pollNanos = poll * 1_000_000L;
     daemon("apksim-anr-watchdog", () -> {
-      long lastPoll = System.nanoTime(), watchedTurn = 0, longestGap = 0;
-      boolean confirming = false;
+      long lastPoll = System.nanoTime(), watchedTurn = 0, longestGap = 0, observed = 0;
       for (;;) {
         try {
           Thread.sleep(poll);
@@ -114,27 +114,26 @@ final class Watchdog {
         }
         long since = busySince;
         long now = System.nanoTime();
-        // A JVM or host pause also stops this thread. Count only the part inside this main-loop turn.
         if (since != watchedTurn) {
           watchedTurn = since;
           longestGap = 0;
-          confirming = false;
+          observed = 0;
         }
-        if (since != 0) longestGap = Math.max(longestGap, Math.min(now - lastPoll, now - since));
+        long gap = now - lastPoll;
         lastPoll = now;
         if (since == 0 || held > 0 || Exits.ending) continue;
-        long limitNanos = Math.max(limit, firstFrame ? FIRST_FRAME_FLOOR_SECONDS : 0) * 1_000_000_000L;
+        // Count only this turn's share of each poll. A host or JVM pause can
+        // delay both threads, so a late sample is worth at most one poll.
+        // Repeated late samples still accumulate against a blocked turn.
         long stalled = now - since;
-        if (stalled < limitNanos || busySince != since) continue;
-        // If the watchdog itself missed an entire timeout, it can win the race to run
-        // after the JVM resumes. Give this turn one poll to make progress. Even a
-        // second long pause cannot defer a genuinely stuck turn again.
-        if (!confirming && longestGap >= limitNanos) {
-          confirming = true;
-          continue;
-        }
+        long interval = Math.min(gap, stalled);
+        longestGap = Math.max(longestGap, interval);
+        observed += Math.min(interval, pollNanos);
+        long limitNanos = Math.max(limit, firstFrame ? FIRST_FRAME_FLOOR_SECONDS : 0) * 1_000_000_000L;
+        if (observed < limitNanos || busySince != since) continue;
         end(ANR, "the main thread did not answer for " + stalled / 1_000_000 + " ms (--anr-timeout " + limit
-            + "), longest watchdog interval " + longestGap / 1_000_000 + " ms (poll " + poll + " ms)", true);
+            + "), longest watchdog interval " + longestGap / 1_000_000 + " ms (poll " + poll
+            + " ms), observed " + observed / 1_000_000 + " ms", true);
         return;
       }
     });
