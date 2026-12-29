@@ -40,9 +40,11 @@ static uintptr_t young_bytes;
 // How far each of eden and the old generation may have been written since its last trim (the rest was never touched,
 // or is fresh already). Only the VM thread reads and writes them, in the callbacks below.
 static uintptr_t eden_mark, old_mark, old_top_at_start;
-static atomic_int armed;
+// Registering a callback does not validate a VM layout. Only Java can
+// confirm that the discovered spaces agree with Runtime.totalMemory().
+enum { TRIM_UNVERIFIED, TRIM_TRACKING, TRIM_IDLE };
+static atomic_int trim_mode;
 static atomic_long collections;
-static int ready;
 
 static const char *vm_string(void *entry, uint64_t off) { return *(const char **)((char *)entry + off); }
 
@@ -98,7 +100,7 @@ static uintptr_t written_end(uintptr_t mark, uintptr_t end) {
 }
 
 static void JNICALL gc_start(jvmtiEnv *jvmti) {
-  if (!ready) return;
+  if (atomic_load(&trim_mode) == TRIM_UNVERIFIED) return;
   // Eden only grows between collections, so its top now is as far as it was written since the last trim.
   if (in_heap(&eden) && *eden.top > eden_mark) eden_mark = *eden.top;
   if (in_heap(&old)) {
@@ -109,7 +111,8 @@ static void JNICALL gc_start(jvmtiEnv *jvmti) {
 
 static void JNICALL gc_finish(jvmtiEnv *jvmti) {
   atomic_fetch_add(&collections, 1);
-  if (!ready) return;
+  int mode = atomic_load(&trim_mode);
+  if (mode == TRIM_UNVERIFIED) return;
   if (!in_heap(&eden) || !in_heap(&from) || !in_heap(&to) || !in_heap(&old)) return;
   // During the pause the old generation took at most the young generation's objects (promotion) before a full
   // collection compacted it, so that bounds how far it was written.
@@ -118,7 +121,7 @@ static void JNICALL gc_finish(jvmtiEnv *jvmti) {
   if (reached > old_mark) old_mark = reached;
   if (*old.top > old_mark) old_mark = *old.top;
   if (*eden.top > eden_mark) eden_mark = *eden.top;
-  if (!atomic_load(&armed)) {
+  if (mode == TRIM_TRACKING) {
     // Only when this collection actually shrank Tenured (*old.top < old_top_at_start, i.e. a full GC), return freed
     // tail pages (>1 MB) at once rather than holding empty dirty pages during animations.
     if (*old.top < old_top_at_start && *old.top + (1u << 20) < old_mark) {
@@ -164,10 +167,18 @@ JNIEXPORT jlong JNICALL Java_dev_apksim_HeapTrim_nativeInit(JNIEnv *env, jclass 
     out[i]->top = (uintptr_t *)(spaces[i] + top);
     if (!in_heap(out[i])) return -2;
   }
-  // Serial's layout: the young generation first (eden, then the two survivor spaces), the old generation above it.
-  uintptr_t young_end = *from.end > *to.end ? *from.end : *to.end;
-  if (*eden.bottom != heap_lo || *eden.end > *from.bottom || *eden.end > *to.bottom || *old.bottom < young_end) return -2;
-  young_bytes = young_end - *eden.bottom;
+  // Serial places eden before or after the survivors, whose roles can swap.
+  // Walk all three adjacent, nonempty spaces from the heap base. Each step
+  // must advance, so an overlap, a duplicate or a gap fails validation.
+  uintptr_t young_end = heap_lo;
+  for (int n = 0; n < 3; n++) {
+    int i = 0;
+    while (i < 3 && *out[i]->bottom != young_end) i++;
+    if (i == 3 || *out[i]->end <= young_end) return -2;
+    young_end = *out[i]->end;
+  }
+  if (*old.bottom < young_end) return -2;
+  young_bytes = young_end - heap_lo;
   page = (uintptr_t)sysconf(_SC_PAGESIZE);
   // What was written before now is unknown (a full collection may already have shrunk the old generation): the first
   // trim takes the whole free part of each, most of it pages never touched, which costs nothing.
@@ -191,12 +202,11 @@ JNIEXPORT jlong JNICALL Java_dev_apksim_HeapTrim_nativeInit(JNIEnv *env, jclass 
       || (*jvmti)->SetEventNotificationMode(jvmti, JVMTI_ENABLE, JVMTI_EVENT_GARBAGE_COLLECTION_FINISH, NULL) != JVMTI_ERROR_NONE) {
     return -3;
   }
-  ready = 1;
   return (jlong)((*eden.end - *eden.bottom) + (*from.end - *from.bottom) + (*old.end - *old.bottom));
 }
 
 JNIEXPORT void JNICALL Java_dev_apksim_HeapTrim_nativeArm(JNIEnv *env, jclass cls, jboolean on) {
-  atomic_store(&armed, on ? 1 : 0);
+  atomic_store(&trim_mode, on ? TRIM_IDLE : TRIM_TRACKING);
 }
 
 JNIEXPORT jlong JNICALL Java_dev_apksim_HeapTrim_nativeCollections(JNIEnv *env, jclass cls) {
@@ -205,7 +215,7 @@ JNIEXPORT jlong JNICALL Java_dev_apksim_HeapTrim_nativeCollections(JNIEnv *env, 
 
 // Eden's size: how much garbage fills it, for HeapTrim's own young collection.
 JNIEXPORT jlong JNICALL Java_dev_apksim_HeapTrim_nativeEdenBytes(JNIEnv *env, jclass cls) {
-  return ready ? (jlong)(*eden.end - *eden.bottom) : 0;
+  return atomic_load(&trim_mode) == TRIM_UNVERIFIED ? 0 : (jlong)(*eden.end - *eden.bottom);
 }
 
 // Flushes per-thread malloc caches and releases empty malloc pages back to the OS on full idle trims.

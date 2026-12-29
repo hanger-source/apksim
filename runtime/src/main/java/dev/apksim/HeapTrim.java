@@ -55,6 +55,9 @@ public final class HeapTrim {
         // The callbacks may be registered: they stay disarmed, and only count collections.
         return false;
       }
+      // Allow the GC callbacks to track and release the old-generation
+      // tail only after the layout passed both native and JVM validation.
+      nativeArm(false);
       state = 1;
     } catch (Throwable e) {
       if (LOG) System.err.println("[apksim] heap trim: off (" + e + ")");

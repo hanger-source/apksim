@@ -630,14 +630,14 @@ before the hand-off and after the first frame (`jcmd` cannot attach inside the s
   strips the dead `finalize()` methods on Robolectric's `Asset$_FileAsset` and `Asset$_CompressedAsset` (which
   otherwise pinned multi-megabyte media `byte[]` buffers on `Finalizer` during video playback). `busy()` (Host's next
   frame or input, a standby's hand-off) disarms full/young-space trimming, so a running app's young collections cost
-  what they did. The spaces are found through libjvm's own structure table
-  (`gHotSpotVMStructs`, by name: Universe::_collectedHeap, SerialHeap's generations, their ContiguousSpaces' bottom,
-  end and top), and Java arms only if what was read adds up to `Runtime.totalMemory()` and UseSerialGC is on: any
-  other JDK layout or collector leaves it off. Never discard at any other time: outside a collection's pause a
-  thread may be allocating there. `-Dapksim.heapTrim=false` (cold launches) or `APKSIM_HEAP_TRIM=0` (a standby
-  boots before a launch's options exist) turn it off; `-Dapksim.heapTrim.log=true` prints each trim.
-  `scripts/check-heap-trim.sh` (CI, `HeapTrimCheck`) runs it on a plain JVM with a small heap, twice (roomy and
-  tight): the spaces must be found on the JDK in use (an unknown layout otherwise turns it off silently), a trim
+  what they did. Native code reads the bounds of each space from `gHotSpotVMStructs`. Eden and both
+  survivors must form three adjacent ranges starting at the heap base, below the old generation. Their order
+  can vary. Callbacks may release pages only during a collection pause, after Java confirms Serial GC and
+  checks the reported capacity against `Runtime.totalMemory()`. An unrecognized layout leaves trimming off.
+  `-Dapksim.heapTrim=false` (cold launches) or `APKSIM_HEAP_TRIM=0` (including standbys) turn it off.
+  `-Dapksim.heapTrim.log=true` prints each trim.
+  `scripts/check-heap-trim.sh` (CI, `HeapTrimCheck`) runs three heap configurations, including the app's young
+  generation size and a tight heap. The spaces must be found on the JDK in use, a trim
   must return eden's pages, and checksummed objects must survive trims at every young and full collection while
   three threads allocate. Run it after any change to heaptrim.c and before moving to another JDK.
 - `SimRunner`: points Robolectric at the APK. **FlatSandboxBuilder/FlatLoader** load the framework from the app
