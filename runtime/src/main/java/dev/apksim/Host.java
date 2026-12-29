@@ -2777,21 +2777,7 @@ public class Host {
       downTime = now;
       lastDown = Math.round(e.x()) + "," + Math.round(e.y());
       List<View> roots = rootViews();
-      touchTarget = null;
-      for (int i = roots.size() - 1; i >= 0 && touchTarget == null; i--) {
-        if (!isUntouchable(roots.get(i))) touchTarget = roots.get(i);  // the fallback: the topmost window that takes touches
-      }
-      for (int i = roots.size() - 1; i >= 0; i--) {
-        View r = roots.get(i);
-        // FLAG_NOT_TOUCHABLE: InputDispatcher never targets the window, inside it or not (an overlay above the activity).
-        if (isUntouchable(r)) continue;
-        // A hidden window (a stopped activity's) is not drawn, so it takes no touches either.
-        if (r.getVisibility() != View.VISIBLE || r.getWidth() == 0 || r.getHeight() == 0) continue;
-        int[] at = position(r);
-        boolean inside = e.x() >= at[0] && e.x() < at[0] + r.getWidth() && e.y() >= at[1] && e.y() < at[1] + r.getHeight();
-        touchTarget = r;
-        if (inside || !isTouchThrough(r)) break;
-      }
+      touchTarget = pointerTarget(roots, e);
       if (touchTarget == null) return;  // no window (the last activity finished, a start may follow): nothing to touch
       int[] at = position(touchTarget);
       touchDx = at[0];
@@ -2839,6 +2825,20 @@ public class Host {
     if (e.type() == SimWindow.UP || e.type() == SimWindow.CANCEL) touchTarget = null;
   }
 
+  /** A wheel picks a window on each event. A touch keeps the one picked on DOWN for the entire gesture. */
+  private View pointerTarget(List<View> roots, SimWindow.Event e) {
+    for (int i = roots.size() - 1; i >= 0; i--) {
+      View root = roots.get(i);
+      if (takesPointers(root) && (!isTouchThrough(root) || containsPoint(root, e))) return root;
+    }
+    return null;
+  }
+
+  private boolean containsPoint(View root, SimWindow.Event e) {
+    int[] at = position(root);
+    return e.x() >= at[0] && e.x() < at[0] + root.getWidth() && e.y() >= at[1] && e.y() < at[1] + root.getHeight();
+  }
+
   /**
    * As InputDispatcher on ACTION_DOWN: every window above the touched one that has FLAG_WATCH_OUTSIDE_TOUCH and does
    * not contain the point gets an ACTION_OUTSIDE (coordinates in its own window). Compose's Popup sets the flag and
@@ -2850,12 +2850,10 @@ public class Host {
     List<View> watchers = new java.util.ArrayList<>();
     for (int i = from; i < roots.size(); i++) {
       View r = roots.get(i);
-      if (isUntouchable(r) || r.getVisibility() != View.VISIBLE || r.getWidth() == 0 || r.getHeight() == 0) continue;
+      if (!takesPointers(r)) continue;
       if (!(r.getLayoutParams() instanceof WindowManager.LayoutParams wl)
           || (wl.flags & WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH) == 0) continue;
-      int[] at = position(r);
-      boolean inside = e.x() >= at[0] && e.x() < at[0] + r.getWidth() && e.y() >= at[1] && e.y() < at[1] + r.getHeight();
-      if (!inside) watchers.add(r);
+      if (!containsPoint(r, e)) watchers.add(r);
     }
     for (View r : watchers) {  // collected first: a dismissal removes the window from the stack
       int[] at = position(r);
@@ -2868,10 +2866,11 @@ public class Host {
     }
   }
 
-  /** FLAG_NOT_TOUCHABLE: InputDispatcher never targets the window with a pointer event, inside it or not. */
-  private static boolean isUntouchable(View root) {
-    return root.getLayoutParams() instanceof WindowManager.LayoutParams wl
-        && (wl.flags & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0;
+  /** Skip hidden activities, windows awaiting layout and pass-through overlays. */
+  private static boolean takesPointers(View root) {
+    return root.getVisibility() == View.VISIBLE && root.getWidth() > 0 && root.getHeight() > 0
+        && (!(root.getLayoutParams() instanceof WindowManager.LayoutParams wl)
+            || (wl.flags & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) == 0);
   }
 
   /**
@@ -3033,11 +3032,7 @@ public class Host {
   private void dispatchWheel(SimWindow.Event e, long now, boolean rotary) {
     if (rotary && e.value() == 0) return;
     List<View> roots = rootViews();
-    // Rotary input goes to the focused window, as keys do; a mouse wheel to the topmost.
-    View top = rotary ? keyTarget(roots) : null;
-    for (int i = roots.size() - 1; !rotary && i >= 0 && top == null; i--) {
-      if (!isUntouchable(roots.get(i))) top = roots.get(i);
-    }
+    View top = rotary ? keyTarget(roots) : pointerTarget(roots, e);
     if (top == null) return;
     int[] at = position(top);
     boolean pixels = !rotary && pixelWheelAt(top, e.x() - at[0], e.y() - at[1]);
