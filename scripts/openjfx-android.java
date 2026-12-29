@@ -19,11 +19,28 @@ class OpenJfxAndroid {
       }
       patch(jar, out, "com/sun/webkit/graphics/ScrollBarTheme.class", OpenJfxAndroid::touchScrollbars);
       patternLayers(jar, out);
+      patch(jar, out, "com/sun/javafx/webkit/prism/WCMediaPlayerImpl.class", OpenJfxAndroid::videoCover);
     }
     try (var graphics = new ZipFile(args[2])) {
       patch(graphics, Path.of(args[3]), "com/sun/prism/sw/SWGraphics.class",
           type -> type.interfaces.add("com/sun/prism/sw/SoftwareMaskGraphics"));
     }
+  }
+
+  // A VIDEO without a decoded frame is transparent over the page's own
+  // cover or background. The texture-present path (and its unlock) stays intact.
+  private static void videoCover(ClassNode type) {
+    var render = type.methods.stream().filter(m -> m.name.equals("renderImpl")).findFirst().orElseThrow();
+    for (var op : render.instructions) {
+      if (op instanceof LdcInsnNode ld && ld.cst instanceof String message && message.contains("draw black rect"))
+        ld.cst = message.replace("draw black rect", "keep page background");
+      if (op instanceof FieldInsnNode color && color.getOpcode() == Opcodes.GETSTATIC
+          && color.owner.equals("com/sun/prism/paint/Color") && color.name.equals("BLACK")) {
+        color.name = "TRANSPARENT";
+        return;
+      }
+    }
+    throw new IllegalStateException("WebKit empty video frame changed");
   }
 
   // OpenJFX resets the operator inside a transparency group, but the

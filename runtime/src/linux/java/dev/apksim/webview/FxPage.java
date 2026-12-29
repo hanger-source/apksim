@@ -146,11 +146,7 @@ final class FxPage implements Runnable {
           case SUCCEEDED -> {
             AndroidNavigation.clear(engine);
             commit(to);
-            try {
-              AndroidMasks.apply(engine);
-            } catch (RuntimeException e) {
-              System.err.println("[apksim] webview: mask layout failed: " + e.getClass().getSimpleName());
-            }
+            if (!engine.isJavaScriptEnabled()) applyMasks();
             var history = engine.getHistory();
             int index = history.getCurrentIndex(), size = history.getEntries().size();
             post(app -> { app.history(index, size); app.finished(to); });
@@ -241,11 +237,20 @@ final class FxPage implements Runnable {
 
   // The main document can paint while subresources are still loading. Notify
   // Android once per navigation, even with JavaScript or the bridge disabled.
+  private void applyMasks() {
+    try {
+      AndroidMasks.apply(engine);
+    } catch (RuntimeException e) {
+      System.err.println("[apksim] webview: mask layout failed: " + e.getClass().getSimpleName());
+    }
+  }
+
   private void commit(String to) {
     if (!committed) {
       committed = true;
       displayed = new AndroidInspection();
       surface.discard();
+      if (engine.isJavaScriptEnabled()) applyMasks();
       post(app -> app.committed(to));
       report("document committed");
     }
