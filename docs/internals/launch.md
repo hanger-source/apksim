@@ -77,17 +77,22 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   The SDK builds it from the final jars, before installation and without launching an APK. Retain their
   timestamps and order when packaging. A matching trained archive has priority. Beam and `APKSIM_NOCACHE`
   leave it unused. For a selected archive, `-Xshare:on` makes the JVM report an inconsistent installation.
-  macOS SDKs using one installed runtime can prepare `work/framework.aot` with JDK 24 at its final path.
-  Before activation, run `python3 scripts/prepare-shared-framework.py RUNTIME --state first-sdk --state second-sdk`
-  on a fresh embedded runtime. The two names designate the folders containing each `state` under
-  `~/Library/Application Support`. The helper starts only the repository's offline reader fixture.
+  Embedded SDKs sharing a runtime prepare `work/framework.aot` with JDK 24 at the final installation path.
+  Before activation, run `python3 scripts/prepare-shared-framework.py RUNTIME` on a fresh embedded runtime.
+  On macOS append `--state first-sdk --state second-sdk` to name the folders containing each `state` under
+  `~/Library/Application Support`. On Linux set `APKSIM_JAVA` to the absolute path of the JDK's `bin/java`
+  and append `--openjfx DIR` for the target CPU's JavaFX modules. The JDK's `jar` tool incorporates the
+  Glass and WebKit classes into private copies in `work/javafx-modules`. These precede the upstream modules
+  on the module path so that JDK 24 can share classes. A development launch with `--patch-module` disables
+  class sharing. Rebuild the installed image whenever the patches or upstream modules change.
+  The helper starts only the repository's offline reader fixture.
   It records the common class path, builds the AOT cache, generates class indices, the system resource table
   and font map in `work/framework/`, checks both the class source and the first frame, then removes write
-  permission on the runtime. Install optional platform jars under `work/optional/GROUP/` before preparation.
+  permission on the shared artifacts. Install optional platform jars under `work/optional/GROUP/` before preparation.
   Only the SDK choosing `APKSIM_SDK_LIBS=GROUP` appends them. The class path prefix stays unchanged.
 
   Start each app from that directory with `APKSIM_NO_TRAIN=1`, `APKSIM_STANDBY=0` and its own `APKSIM_HOME`.
-  Provision all registered state directories before the first shared launch. The launcher resolves each
+  On macOS provision all registered state directories before the first shared launch. The launcher resolves each
   member of `work/sdk-states` and denies sandbox access to the other state folders. A missing member
   or a launch without a new sandbox stops startup. The other SDK processes need not be running.
   It selects the installed archive with `-XX:AOTMode=on`. A runtime update gets a new directory and archive.
