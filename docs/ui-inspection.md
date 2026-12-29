@@ -361,6 +361,7 @@ A view:
 ```
 
 `classes` is the superclass chain up to `View`. `frame` is the view's box in its parent, `bounds` on the screen.
+In the tree, native drawing surfaces have `surface: "SurfaceView"` or `surface: "TextureView"` even for app subclasses.
 `layoutParams` has the params' class, `width`/`height` (`match_parent`, `wrap_content` or pixels), `margins`
 `[left, top, right, bottom]` and whatever else that params class declares in public fields (`gravity`, `weight`,
 rules...). `background` and `foreground` summarise the drawable (class, a colour as `#aarrggbb`, corner radii,
@@ -440,10 +441,13 @@ The page identity changes when the view replaces its page or loads another docum
 
 Map viewport coordinates through the whole view's bounds, clip to the visible area, then check the
 screen points with `ui hits`. WebKit checks its own layers. An Android window can still be in front.
+The `painted` array gives the element `type` and clipped CSS `box` of canvases, videos and frames. Map these
+rectangles to the final Android picture to see their contents, including anything drawn over them.
+They have no action id. An overlay at the centre need not hide the whole rectangle.
 The optional `frame` waits for the next WebKit picture to reach Android before answering.
 It does not freeze the page or return a screenshot. Use the usual screen commands for pixels.
 
-`status` is `ready`, `loading` or `partial` (bounded traversal, up to 400 items).
+`status` is `ready`, `loading` or `partial` (bounded traversal, up to 400 items and painted regions combined).
 An absent or replaced view (`gone`), a view with no displayed page (`unavailable`) or a two-second
 `timeout` has no items. Only the main document is inspected. Subframes, password inputs, editor
 contents, input values and text drawn into a canvas are outside this read.

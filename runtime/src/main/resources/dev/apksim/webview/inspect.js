@@ -8,7 +8,7 @@
     if (!state.ids.has(node)) state.ids.set(node, ++state.next);
     return state.ids.get(node);
   };
-  const items = [], range = document.createRange();
+  const items = [], painted = [], range = document.createRange();
   const roleNames = new Map(Object.entries({
     button: 'Button', link: 'Link', checkbox: 'CheckBox', radio: 'RadioButton', tab: 'Tab',
     switch: 'Switch', option: 'Option', menuitem: 'MenuItem', combobox: 'ComboBox',
@@ -44,17 +44,23 @@
       x ? Math.min(clip[2], left + e.clientWidth * sx) : clip[2],
       y ? Math.min(clip[3], top + e.clientHeight * sy) : clip[3]];
   }
-  function hit(e, r, clip, text, scroll = false) {
+  function clipped(r, clip) {
     const x1 = Math.max(clip[0], r.left), y1 = Math.max(clip[1], r.top);
     const x2 = Math.min(clip[2], r.right), y2 = Math.min(clip[3], r.bottom);
     if (x2 - x1 < 1 || y2 - y1 < 1) return;
+    return [x1, y1, x2, y2];
+  }
+  function hit(e, r, clip, text, scroll = false) {
+    const box = clipped(r, clip);
+    if (!box) return;
+    const [x1, y1, x2, y2] = box;
     const x = (x1+x2)/2, y = (y1+y2)/2;
     const top = document.elementFromPoint(x, y);
     if (!top || (text ? top !== e && !top.contains(e) : !e.contains(top))) return;
     if (!text && !scroll) {
       for (let p = top; p !== e; p = p.parentElement) if (action(p)) return;
     }
-    return [x1, y1, x2, y2];
+    return box;
   }
   function visibleText(node, e, clip) {
     if (!node.data.trim()) return;
@@ -104,11 +110,11 @@
   let budget = 12000, truncated = false;
   function walk(e, owner, parent, depth, clip) {
     if (truncated) return;
-    if (--budget < 0 || items.length >= 400 || depth > 80) {
+    if (--budget < 0 || items.length + painted.length >= 400 || depth > 80) {
       truncated = true;
       return;
     }
-    if (e.matches('script,style,template,noscript,input[type=password i],input[type=hidden i],option,iframe')) return;
+    if (e.matches('script,style,template,noscript,input[type=password i],input[type=hidden i],input[type=file i],option')) return;
     const style = getComputedStyle(e);
     if (style.display === 'none' || style.opacity === '0' || style.contentVisibility === 'hidden') return;
     if (style.position === 'fixed') clip = viewport;
@@ -116,16 +122,26 @@
     if (rect.bottom <= 0 || rect.top >= height || rect.right <= 0 || rect.left >= width) {
       if (style.overflow !== 'visible' && style.display !== 'contents') return;
     }
+    // A control may cover the centre while the rest of a canvas is still
+    // readable. Supply only its clipped area for the final Android picture.
+    // Never descend into a subframe or expose fallback text as rendered text.
+    const pixels = e.matches('canvas,video,iframe,frame');
+    if (pixels) {
+      const box = clipped(rect, clip);
+      if (box && style.visibility === 'visible') painted.push({type: e.localName, box});
+      if (e.matches('iframe,frame')) return;
+    }
     const role = action(e);
     const field = role === 'TextField' || role === 'SearchField';
     const atomic = field || e.matches('input,textarea,select') || e.isContentEditable;
     const image = e.matches('img,[role=img]');
-    const scrollable = e.scrollHeight > e.clientHeight + 1 && /^(auto|scroll)$/.test(style.overflowY);
+    const scrollable = !pixels && e.scrollHeight > e.clientHeight + 1 && /^(auto|scroll)$/.test(style.overflowY);
     const visible = style.visibility === 'visible';
     const box = visible && (role || image || scrollable) && hit(e, rect, clip, false, scrollable && !role);
     const name = (field && e.getAttribute('placeholder')) || e.getAttribute('aria-label') ||
         (image && e.getAttribute('alt')) || e.getAttribute('title') || '';
     if (box && (role || (image && !owner) || scrollable)) {
+      if (items.length + painted.length >= 400) { truncated = true; return; }
       const item = {id: id(e), parent, role: role || (image ? 'Image' : 'ScrollArea'), box, text: name.trim(),
                     clickable: !!role, field, scrollable,
                     enabled: !e.matches(':disabled,[readonly]') && !e.closest('[inert],[aria-disabled=true]'),
@@ -136,10 +152,10 @@
       parent = item.id;
       if (role) owner = item;
     }
-    if (atomic) return;
+    if (atomic || pixels) return;
     clip = childClip(e, style, rect, clip);
     for (const child of e.childNodes) {
-      if (truncated || items.length >= 400) {
+      if (truncated || items.length + painted.length >= 400) {
         truncated = true;
         return;
       }
@@ -180,6 +196,6 @@
   }
   return JSON.stringify({
     status: truncated ? 'partial' : document.readyState === 'loading' ? 'loading' : 'ready',
-    width, height, scrollable: document.scrollingElement?.scrollHeight > height + 1, items, structure
+    width, height, scrollable: document.scrollingElement?.scrollHeight > height + 1, items, painted, structure
   });
 })()

@@ -47,7 +47,7 @@ public final class AndroidInspection {
     boolean scrollable = scan.scrolling instanceof ElementImpl root && root.getScrollHeight() > h + 1;
     String status = "loading".equals(doc.getReadyState()) ? "loading" : scan.partial ? "partial" : "ready";
     return Map.of("page", page, "status", status, "width", w, "height", h,
-        "scrollable", scrollable, "items", scan.items);
+        "scrollable", scrollable, "items", scan.items, "painted", scan.painted);
   }
 
   private record Box(double l, double t, double r, double b) {
@@ -104,6 +104,7 @@ public final class AndroidInspection {
     final Element scrolling, focused;
     final Map<Node, Integer> ids = new HashMap<>();
     final List<Map<String, Object>> items = new ArrayList<>();
+    final List<Map<String, Object>> painted = new ArrayList<>();
     int budget = 2400;
     boolean partial;
 
@@ -165,11 +166,10 @@ public final class AndroidInspection {
 
     void walk(HTMLElementImpl e, Box clip, double sx, double sy, int depth, Integer parent,
               Map<String, Object> owner, boolean disabled) {
-      if (--budget < 0 || items.size() >= 400 || depth > 80) { partial = true; return; }
+      if (--budget < 0 || items.size() + painted.size() >= 400 || depth > 80) { partial = true; return; }
       String tag = e.getTagName().toLowerCase(Locale.ROOT);
       switch (tag) {
-        case "script", "style", "noscript", "template", "option", "iframe", "frame",
-             "canvas", "object", "embed", "audio", "video" -> { return; }
+        case "script", "style", "noscript", "template", "option", "object", "embed", "audio" -> { return; }
       }
       if (e instanceof HTMLInputElementImpl field && switch (field.getType()) {
         case "hidden", "password", "file" -> true;
@@ -188,7 +188,13 @@ public final class AndroidInspection {
       Box rect = bounds(e, sx, sy), box = rect.clip(clip);
       String overflowX = style.getPropertyValue("overflow-x"), overflowY = style.getPropertyValue("overflow-y");
       boolean visible = !box.empty() && "visible".equals(style.getPropertyValue("visibility"));
-      boolean scroll = visible && ("auto".equals(overflowY) || "scroll".equals(overflowY))
+      // An explicit control on a canvas can be hit independently of the
+      // pixels it paints. Never descend into its fallback or a subframe.
+      boolean frame = tag.equals("iframe") || tag.equals("frame");
+      boolean pixels = frame || tag.equals("canvas") || tag.equals("video");
+      if (visible && pixels) painted.add(Map.of("type", tag, "box", box.edges()));
+      if (frame) return;
+      boolean scroll = visible && !pixels && ("auto".equals(overflowY) || "scroll".equals(overflowY))
           && e.getScrollHeight() > e.getClientHeight() + 1;
       String type = role(e, tag);
       boolean image = type.equals("Image");
@@ -196,6 +202,7 @@ public final class AndroidInspection {
       boolean action = !type.isEmpty() && !image;
       disabled |= e.webkitMatchesSelector(":disabled,[readonly],[aria-disabled=true]");
       if (visible && (action || image && owner == null || scroll) && hits(e, box, action)) {
+        if (items.size() + painted.size() >= 400) { partial = true; return; }
         String label = field ? attr(e, "placeholder") : "";
         if (label.isEmpty()) label = attr(e, "aria-label");
         if (label.isEmpty() && image) label = attr(e, "alt");
@@ -213,7 +220,7 @@ public final class AndroidInspection {
         if (action) owner = current;
         parent = ids.get(e);
       } else if (action) owner = null;
-      if (field || image || tag.equals("input") || tag.equals("select") || tag.equals("textarea")) return;
+      if (pixels || field || image || tag.equals("input") || tag.equals("select") || tag.equals("textarea")) return;
       boolean clipsX = !"visible".equals(overflowX), clipsY = !"visible".equals(overflowY);
       if (!e.equals(scrolling)) {
         if (clipsX || clipsY) {
@@ -227,7 +234,7 @@ public final class AndroidInspection {
         sy += e.getScrollTop();
       }
       for (Node child = e.getFirstChild(); child != null; child = child.getNextSibling()) {
-        if (budget <= 0 || items.size() >= 400) { partial = true; break; }
+        if (budget <= 0 || items.size() + painted.size() >= 400) { partial = true; break; }
         if (child instanceof HTMLElementImpl node) {
           walk(node, clip, sx, sy, depth + 1, parent, owner, disabled);
         } else if (visible && child instanceof Text text) {
