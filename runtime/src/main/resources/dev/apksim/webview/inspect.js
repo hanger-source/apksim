@@ -163,8 +163,23 @@
     }
     item.text = item.text.slice(0, 1024);
   }
+  // A committed, empty body and a page rendered by a canvas can both yield no text.
+  // Report structure only, in the same world and document as the sampled items.
+  let structure;
+  if (!items.length && !truncated) {
+    const body = document.body, css = getComputedStyle(body);
+    const navigation = performance.getEntriesByType('navigation')[0];
+    structure = {
+      state: document.readyState, children: body.childElementCount, bodyHeight: body.offsetHeight,
+      display: css.display, visibility: css.visibility, opacity: css.opacity,
+      scripts: document.scripts.length, styles: document.styleSheets.length, images: document.images.length,
+      frames: window.length, canvases: document.getElementsByTagName('canvas').length,
+      decodedBytes: navigation?.decodedBodySize, responseStatus: navigation?.responseStatus,
+      errors: globalThis[Symbol.for('apksim.loadErrors')]
+    };
+  }
   return JSON.stringify({
     status: truncated ? 'partial' : document.readyState === 'loading' ? 'loading' : 'ready',
-    width, height, scrollable: document.scrollingElement?.scrollHeight > height + 1, items
+    width, height, scrollable: document.scrollingElement?.scrollHeight > height + 1, items, structure
   });
 })()

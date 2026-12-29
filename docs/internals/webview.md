@@ -189,6 +189,13 @@ WebKit can return a text range wider than its visible scrollport. The reader int
 clips with the viewport before hit testing. It omits a line with an ambiguous horizontal cutoff and
 reports only the visible lines of a long paragraph.
 
+Until the first pending navigation commits, the initial WKWebView document reports `loading`.
+When a completed traversal returns no items, `structure` reports DOM and resource counts,
+body dimensions and visibility, and error event counts from the isolated world. A canvas or
+subframe can show content even with zero items. With `--jvm -Dapksim.webview.trace=true`,
+stderr also records navigation stages, policy decisions and numeric errors without addresses,
+headers, script text or document contents.
+
 Linux and WSL use WebKit's native DOM bindings on the FX thread. `AndroidInspection` assigns ids to
 visible nodes and retains them for the next read of that document. It uses viewport clipping and
 hit tests, excludes input values, editable content and subframes, and reports partial results when

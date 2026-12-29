@@ -340,6 +340,17 @@ final class PageScripts {
   static final String WATCH = """
       (function(KEY) {
         const post = m => webkit.messageHandlers.apksim.postMessage(JSON.stringify(m));
+        // Only the main document is inspected. Count faults without retaining events, errors or addresses.
+        if (window === window.top) {
+          const counts = globalThis[Symbol.for('apksim.loadErrors')] = {script:0, link:0, image:0, runtime:0, other:0};
+          window.addEventListener('error', e => {
+            if (e.target === window) counts.runtime++;
+            else if (e.target?.localName === 'script') counts.script++;
+            else if (e.target?.localName === 'link') counts.link++;
+            else if (e.target?.localName === 'img') counts.image++;
+            else counts.other++;
+          }, true);
+        }
         const ids = new WeakMap(), passwords = new WeakSet(), LIMIT = 10000, frame = Math.random();
         let count = 0, last = '', said = '', sent = 0, chosen = null;
         const id = e => { if (!ids.has(e)) ids.set(e, frame + ':' + ++count); return ids.get(e); };

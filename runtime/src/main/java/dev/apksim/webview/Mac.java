@@ -314,6 +314,11 @@ public final class Mac {
       reply.complete("{\"status\":\"unavailable\"}");
       return;
     }
+    // WKWebView starts with a complete, empty document before the first navigation commits.
+    if (v.awaitingFirstDocument()) {
+      reply.complete("{\"status\":\"loading\"}");
+      return;
+    }
     long document = v.document(), key = next();
     Evaluation ev = new Evaluation(id, result -> {
       if (reply.isDone()) return;

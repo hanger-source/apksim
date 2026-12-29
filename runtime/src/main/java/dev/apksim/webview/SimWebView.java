@@ -236,6 +236,13 @@ final class SimWebView implements PageInspection {
     if (SAID.add(line)) System.err.println("[apksim] webview: " + line);
   }
 
+  // Navigation diagnostics deliberately omit addresses, headers, scripts and page contents.
+  private static final boolean TRACE = Boolean.getBoolean("apksim.webview.trace");
+
+  private void trace(long id, String step) {
+    System.err.println("[apksim] webview page=" + id + " load=" + loads + " doc=" + documents + " " + step);
+  }
+
   public void init(Map<String, Object> javaScriptInterfaces, boolean privateBrowsing) {
     if (javaScriptInterfaces != null) javaScriptInterfaces.forEach(this::addNamed);
     webView.setWillNotDraw(false);  // a ViewGroup that draws: the page is this view's own picture
@@ -536,6 +543,7 @@ final class SimWebView implements PageInspection {
       });
       throw e;
     }
+    if (TRACE && main) System.err.println("[apksim] webview main intercepted=" + (answer != null));
     if (answer == null ? !say : answer.getData() != null) return answer;
     Mac.onMain(() -> {
       if (client == null) return;
@@ -700,6 +708,8 @@ final class SimWebView implements PageInspection {
     comingAs = 0;
     served = base == null && (web(scheme(shownUrl)) || testPage(scheme(shownUrl)));
     busy();
+    if (TRACE) trace(loader().id(), call + " web=" + served + " inlineBytes="
+        + (base != null && data != null ? data.length : -1) + " js=" + settings.getJavaScriptEnabled());
     Mac.nativeLoad(loader().id(), loads, data, mime, base, settings.getUserAgentString(), script(), settings.getJavaScriptEnabled(), dark(), form, item, gone != null, sent,
         settings.getDefaultTextEncodingName());
   }
@@ -759,6 +769,7 @@ final class SimWebView implements PageInspection {
   private void decide(boolean allow) {
     long decision = deciding;
     deciding = 0;
+    if (TRACE) trace(decidingOf, "policy=" + decision + " allowed=" + allow);
     Mac.nativeDecide(decidingOf, decision, allow);
   }
 
@@ -777,6 +788,8 @@ final class SimWebView implements PageInspection {
    */
   private void policy(long of, long decision, int goes, String to, String method, String from) {
     boolean main = (goes & Mac.GOES_MAIN) != 0, redirect = (goes & Mac.GOES_REDIRECT) != 0, gesture = (goes & Mac.GOES_GESTURE) != 0;
+    if (TRACE) trace(of, "policy=" + decision + " main=" + main + " redirect=" + redirect
+        + " gesture=" + gesture + " loading=" + loading + " started=" + started + " replacing=" + (arriving != null));
     String scheme = scheme(to);
     if ((goes & Mac.GOES_FILE) != 0) {  // <a download> while the web was closed: the app is not asked about it
       if (web(scheme)) openWeb();
@@ -944,6 +957,15 @@ final class SimWebView implements PageInspection {
   // ---------------------------------------------------------------- what WebKit reported, on the app's main thread
 
   void event(int type, long[] n, String[] s) {
+    if (TRACE) switch (type) {
+      case Mac.EV_STARTED -> trace(n[1], "started");
+      case Mac.EV_COMMITTED -> trace(n[1], "committed web=" + web(scheme(s[0])) + " blank=" + "about:blank".equals(s[0]));
+      case Mac.EV_FINISHED -> trace(n[1], "finished " + n[2] + "x" + n[3]);
+      case Mac.EV_STOPPED -> trace(n[1], "stopped");
+      case Mac.EV_ERROR -> trace(n[1], "navigation error=" + n[2]);
+      case Mac.EV_FAILED_PART -> trace(n[1], "resource error=" + n[2]);
+      case Mac.EV_HTTP_ERROR -> trace(n[1], "http=" + n[2] + " main=" + (n[3] != 0));
+    }
     boolean arrives = arriving != null && arriving.id() == n[1];
     if (page == null || !arrives && page.id() != n[1]) return;
     if (type == Mac.EV_ERROR && file != null) {  // the app hears of it once the page is back in its place
@@ -1015,6 +1037,7 @@ final class SimWebView implements PageInspection {
         if (client != null) client.onPageStarted(webView, s[0], null);
         if (client != null) client.doUpdateVisitedHistory(webView, of, reloaded);
         if (client != null) client.onPageCommitVisible(webView, s[0]);
+        if (TRACE) trace(n[1], "commit callbacks complete");
       }
       case Mac.EV_FINISHED -> {
         if (web(scheme(s[0]))) Mac.saveCookies();
@@ -1425,6 +1448,10 @@ final class SimWebView implements PageInspection {
 
   long document() {
     return documents;
+  }
+
+  boolean awaitingFirstDocument() {
+    return loading && documents == 0;
   }
 
   /** For how long the page has owed an answer to something sent to it, in nanoseconds; 0: it owes none. */
