@@ -9,6 +9,7 @@ import json
 import os
 import platform
 import re
+import runpy
 import secrets
 import shutil
 import signal
@@ -803,6 +804,31 @@ video.load();
 </script>"""
 
 
+def tls_resources(cmd, folder, check):
+    log = folder / "engine.log"
+    server = folder / "tls/requests.log"
+
+    def complete(text):
+        hits = server.read_text()
+        return all(f"adapter-tls error {host}.apksim.test" in text or f"{host}.apksim.test GET /pixel" in hits
+                   for host in ("web", "bad"))
+
+    text = wait_for(lambda: log.read_text(errors="replace"), complete, 42)
+    check("provider", "adapter-tls app provider first" in text, "app provider was not selected")
+    if not complete(text):
+        raise RuntimeError("TLS resources did not finish, see engine.log and tls/requests.log")
+    # Keep the probes away from the native broken-image glyph.
+    check_pixels(cmd, folder / "tls.png", [(80, 150, (255, 0, 0))], check, "trusted", timeout=5)
+    check_pixels(cmd, folder / "tls-error.png", [(80, 450, (32, 176, 96))], check, "errorPaint", timeout=5)
+    requests = server.read_text()
+    text = log.read_text(errors="replace")
+    check("isolated", "adapter-tls app verifier invoked" not in text and "adapter-tls retained true" in text,
+          "WebView used app trust or the app lost its provider")
+    check("served", "https web.apksim.test GET /pixel" in requests, "trusted image was not requested")
+    check("rejected", "adapter-tls error bad.apksim.test -11" in text
+          and "bad.apksim.test GET /pixel" not in requests, "expected TLS rejection before HTTP")
+
+
 def inspect_video(cmd, folder, check):
     red, green, white = (176, 72, 40), (32, 144, 112), (255, 255, 255)
     for stage, title in (("failed", (69, 51, 119)), ("moved", (20, 112, 68)), ("removed", (36, 96, 96))):
@@ -1386,7 +1412,7 @@ def dex_cache(args, folder, apk, check):
 
 
 def launch(args, folder, apk, guest, page, window, check, private=False, archive=None, http=None, scroll=False,
-           dex_home=None, queue=False, web_probe=None, floating=False, watch=None, webkit=None):
+           dex_home=None, queue=False, web_probe=None, floating=False, watch=None, webkit=None, tls=None):
     env = {k: v for k, v in os.environ.items() if not k.startswith("APKSIM_") or
            k in ("APKSIM_JAVA", "APKSIM_OPENJFX", "APKSIM_GLES_DIR")}
     state = dex_home or folder / "state"
@@ -1434,7 +1460,9 @@ def launch(args, folder, apk, guest, page, window, check, private=False, archive
         argv += ["--activity", "dev.apksim.adapterfixture/.ProfileActivity",
                  "--jvm", "-Dadapter.pacing=true", "--jvm", "-Dapksim.idlePacing=true"]
     cross = scroll and http is not None
-    if page:
+    if tls:
+        argv += ["--activity", "dev.apksim.adapterfixture/.TlsActivity", *tls]
+    elif page:
         activity = "ScrollActivity" if scroll else "PageActivity"
         argv += ["--activity", "dev.apksim.adapterfixture/." + activity]
     if window and page:
@@ -1486,6 +1514,8 @@ def launch(args, folder, apk, guest, page, window, check, private=False, archive
                         cross_reader(cmd, folder, check)
                     elif scroll:
                         reading(cmd, folder, check)
+                    elif tls:
+                        tls_resources(cmd, folder, check)
                     elif web_probe:
                         web_probe(cmd, folder, check)
                     elif http:
@@ -1593,8 +1623,9 @@ def main():
     else:
         scenarios += ["native.arm"]
     scenarios += ["web.headless", "web.window", "web.http", "web.scroll", "web.cross", "web.inspect", "web.mask", "web.video"]
+    scenarios.append("web.tls")
     if X64:
-        scenarios += ["bridge.web.scroll", "bridge.web.cross", "bridge.web.inspect", "bridge.web.mask", "bridge.web.video"]
+        scenarios += ["bridge.web.scroll", "bridge.web.cross", "bridge.web.inspect", "bridge.web.mask", "bridge.web.video", "bridge.web.tls"]
     scenarios.append("native.pacing")
     if args.only and not set(args.only) <= set(scenarios):
         parser.error("available here: " + " ".join(scenarios))
@@ -1711,6 +1742,13 @@ def main():
             document, web_probe = VIDEO_HTML, inspect_video
             ids = [stage + suffix for stage in ("failed", "moved", "removed")
                    for suffix in ("", ".cover", ".autoplay", ".image")] + ["autoplay404"]
+        if name.endswith(".tls"):
+            ids = ["provider", "trusted", "errorPaint", "isolated", "served", "rejected"]
+            if not shutil.which("openssl"):
+                missing.append("openssl")
+            for fixture in ("webview-check.py", "webview-fixture.py"):
+                if not Path(__file__).with_name(fixture).is_file():
+                    missing.append(fixture)
         if cross:
             ids = ["ready", "expand", *(key for stage in ("up", "down", "wheelDown", "wheelUp")
                                         for key in (stage, stage + ".marker"))]
@@ -1745,6 +1783,18 @@ def main():
             try:
                 if name == "dex.cache":
                     dex_cache(args, folder, apk, check)
+                elif name.endswith(".tls"):
+                    servers = runpy.run_path(str(Path(__file__).with_name("webview-check.py")))["servers"]
+                    with servers(folder / "tls") as (ports, options, _):
+                        if LINUX:
+                            # OpenJFX's JDK HTTP client connects to the URL's port directly.
+                            hosts = folder / "tls/hosts"
+                            hosts.write_text("127.0.0.1 localhost web.apksim.test bad.apksim.test\n")
+                            options = ["--jvm", "-Djdk.net.hosts.file=" + str(hosts),
+                                       "--network-trust", str(folder / "tls/cert.pem")]
+                        options += ["--jvm", f"-Dadapter.webPort={ports['https']}",
+                                    "--jvm", f"-Dadapter.badPort={ports['bad']}"]
+                        launch(args, folder, apk, guest, page, window, check, archive=archive, tls=options)
                 else:
                     with loopback(cross, document, folder) if cross or web_probe or name.endswith(".http") else nullcontext() as http:
                         launch(args, folder, apk, guest, page, window, check, private=name == "linux.private",

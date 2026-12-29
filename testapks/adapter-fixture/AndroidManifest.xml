@@ -3,6 +3,7 @@
   <!-- Linux WebKit requires this even for inline documents. The page has no external resources. -->
   <uses-permission android:name="android.permission.INTERNET"/>
   <application android:label="Adapter fixture" android:theme="@android:style/Theme.Material.Light.NoActionBar">
+    <activity android:name=".TlsActivity" android:exported="true"/>
     <activity android:name=".ScrollActivity" android:exported="true"/>
     <activity android:name=".PageActivity" android:exported="true"/>
     <activity android:name=".NativeActivity" android:exported="true">

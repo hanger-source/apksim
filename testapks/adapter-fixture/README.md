@@ -36,6 +36,8 @@ Keep the report and relevant failure logs before recycling the directory. Never 
 | bridge.web.cross | Linux x86_64 | arm | Cross-origin document on a translated launch |
 | bridge.web.scroll | Linux x86_64 | arm | Same article on a translated launch |
 | web.http | all supported | dual | Headless WebView callbacks on loopback |
+| web.tls | all supported | dual | Verify WebView certificate checks remain independent of the app provider |
+| bridge.web.tls | Linux x86_64 | arm | Run the same TLS case on a translated launch |
 | web.inspect | all supported | dual | Main-document visibility, field filtering, stable reads and replacement |
 | web.mask | all supported | dual | CSS alpha mask and exclusion pixels before and after repaint |
 | bridge.web.mask | Linux x86_64 | arm | Same CSS mask checks on a translated launch |
@@ -306,6 +308,24 @@ deflated classes.dex, and the second launch must preserve its path, inode
 and modification time. Compare cold/ and warm/ mapping.txt, screen.png
 and profile.txt. The driver compares decoded image rows and complete
 `--record-profile` output including MainActivity.onCreate.
+
+### WebView certificate verification
+
+Run `python3 -B scripts/adapter-check.py --only web.tls` and add
+`bridge.web.tls` for the translated Linux launch. Keep webview-check.py
+and webview-fixture.py alongside the driver and install OpenSSL with
+`req -addext` support. The existing fixture starts loopback servers with
+two different certificates for *.apksim.test. Only the first certificate
+is trusted for this invocation. There is no system trust change. The tls
+subdirectory contains temporary keys and must stay private.
+
+TlsActivity puts an app-only trust manager that rejects every chain first
+before creating a WebView. The first image must be red and appear in
+tls/requests.log as a GET to web.apksim.test. The bad.apksim.test image
+must report a TLS error and paint its green error background without
+an HTTP request reaching that server. In engine.log check adapter-tls for
+the app's provider order before and during the load. The app verifier
+must not be called by the system WebView.
 
 ### Failed video over a cover
 
