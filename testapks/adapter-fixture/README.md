@@ -178,8 +178,12 @@ viewport of space to expose a drag sent to the wrong window.
 
 In commands.log, `reading cross 1/0/0` confirms expansion. An upward swipe
 must increase the middle number by more than 200 CSS px and turn the child's
-fixed top-right square green (cross-up.png). A downward swipe must reduce it
-by more than 200 (cross-down.png). The last number must stay zero throughout.
+fixed top-right square green (cross-up.png). A downward swipe must return
+the child to zero and the square to blue (cross-down.png). Once both offsets
+are zero the driver exercises the separate mouse input path with
+`wheel 240 400 -6` and `wheel 240 400 6`. Check cross-wheelDown.png and
+cross-wheelUp.png for the same green and blue transitions. The last number
+must stay zero at every step. A return trip needs a measured outward movement.
 
 Exit 0 means all selected scenarios passed. Exit 2 includes missing prerequisites (BLOCKED) or bad arguments.
 Exit 1 includes a behavioral mismatch (FAIL) or a launch, transport or observation error (ERROR).

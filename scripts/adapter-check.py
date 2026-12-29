@@ -432,17 +432,26 @@ def cross_reader(cmd, folder, check):
     cmd("tap 180 120")
     if expect("expand", lambda a, y, outer: (a, y, outer) == (1, 0, 0)) != (1, 0, 0):
         return
-    cmd("swipe 240 660 240 200 450")
-    cmd("settle 5000")
-    up = expect("up", lambda a, y, outer: a and y > 200 and outer == 0)
-    path = folder / "cross-up.png"
-    cmd(f"shot {path}")
-    color = read_png(path)[2](460, 100)[:3]
-    check("marker", all(abs(a-b) <= 12 for a, b in zip(color, (32, 176, 96))), str(color))
-    cmd("swipe 240 200 240 660 450")
-    cmd("settle 5000")
-    expect("down", lambda a, y, outer: a and up and y < up[1] - 200 and outer == 0)
-    cmd(f"shot {folder / 'cross-down.png'}")
+    def motion(stage, command, target, expected):
+        cmd(command)
+        cmd("settle 5000")
+        position = expect(stage, lambda a, y, outer: a and target(y) and outer == 0)
+        path = folder / f"cross-{stage}.png"
+        def marker():
+            cmd(f"shot {path}")
+            return read_png(path)[2](460, 100)[:3]
+        def matches(color):
+            return all(abs(a-b) <= 12 for a, b in zip(color, expected))
+        color = wait_for(marker, matches, 2)
+        check(stage + ".marker", matches(color), str(color))
+        return position
+
+    green, blue = (32, 176, 96), (24, 72, 120)
+    up = motion("up", "swipe 240 660 240 200 450", lambda y: y > 200, green)
+    down = motion("down", "swipe 240 200 240 660 450", lambda y: up and up[1] > 200 and y == 0, blue)
+    if down == (1, 0, 0):
+        wheel = motion("wheelDown", "wheel 240 400 -6", lambda y: y > 200, green)
+        motion("wheelUp", "wheel 240 400 6", lambda y: wheel and wheel[1] > 200 and y == 0, blue)
 
 
 def http_callbacks(cmd, log, pending, check):
@@ -796,7 +805,8 @@ def main():
             ids = [mode + "." + stage for mode in READERS for stage in SCROLL]
         cross = name.endswith(".cross")
         if cross:
-            ids = ["ready", "expand", "up", "marker", "down"]
+            ids = ["ready", "expand", *(key for stage in ("up", "down", "wheelDown", "wheelUp")
+                                        for key in (stage, stage + ".marker"))]
         if name == "native.pacing":
             ids = ["tap", "host", "idle", "input", "resume"]
         cases = dict.fromkeys([*ids, "exit", *(ARCHIVED if archive else ())], "NOT_RUN")
