@@ -227,8 +227,8 @@ static struct {
   void (*glBindBuffer)(unsigned, unsigned);
   void (*glPixelStorei)(unsigned, int);
   void (*glReadPixels)(int, int, int, int, unsigned, unsigned, void *);
-#ifdef __APPLE__
   void (*glFlush)(void);
+#ifdef __APPLE__
   void (*glFinish)(void);
   void (*glGenBuffers)(int, unsigned *);
   void (*glDeleteBuffers)(int, const unsigned *);
@@ -305,9 +305,9 @@ static void load_library(void) {
     EGL(DestroySurface); EGL(QuerySurface); EGL(SurfaceAttrib); EGL(MakeCurrent); EGL(ReleaseThread);
     EGL(GetCurrentSurface); EGL(GetCurrentContext); EGL(SwapBuffers); EGL(GetError); EGL(GetProcAddress);
     EGL(CreateContext); EGL(CopyBuffers); EGL(BindTexImage); EGL(ReleaseTexImage);
-    GL(glGetString); GL(glGetIntegerv); GL(glBindFramebuffer); GL(glBindBuffer); GL(glPixelStorei); GL(glReadPixels);
+    GL(glGetString); GL(glGetIntegerv); GL(glBindFramebuffer); GL(glBindBuffer); GL(glPixelStorei); GL(glReadPixels); GL(glFlush);
 #ifdef __APPLE__
-    GL(glFlush); GL(glFinish); GL(glGenBuffers); GL(glDeleteBuffers); GL(glBufferData); GL(glMapBufferRange); GL(glUnmapBuffer);
+    GL(glFinish); GL(glGenBuffers); GL(glDeleteBuffers); GL(glBufferData); GL(glMapBufferRange); GL(glUnmapBuffer);
 #endif
     void **all = (void **)&real;
     for (size_t i = 1; i < sizeof real / sizeof(void *); i++) {  // all but the first, which is an extension or EGL 1.5's
@@ -1282,6 +1282,11 @@ static EGLBoolean e_swap_buffers(EGLDisplay display, EGLSurface surface) {
   if (!gles_current() || !ws->pbuffer || real.GetCurrentSurface(EGL_DRAW) != ws->pbuffer) {
     r = fail(EGL_BAD_SURFACE);
   } else {
+#ifndef __APPLE__
+    // Emulate the implicit flush of a window swap even if its consumer drops the picture.
+    // Mesa's pbuffer swap and a pixel read both leave cross-context sampler views pending.
+    real.glFlush();
+#endif
     JNIEnv *env = env_for_call();
     jthrowable app = hold(env);
     if (env) swap_frame(env, ws);
