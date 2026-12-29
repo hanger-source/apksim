@@ -8,8 +8,10 @@ import android.text.Layout;
 import android.text.Spannable;
 import android.text.method.LinkMovementMethod;
 import android.text.style.ClickableSpan;
+import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import dev.apksim.composeapp.DepJavaFixture;
@@ -85,8 +87,48 @@ public class NativeActivity extends Activity {
     page.addView(details);
     result.setTextColor(0xff586478);
     result.setTextSize(12);
-    page.addView(result);
+    page.addView(result, new LinearLayout.LayoutParams(-1, 0, 1));
+    TextView remind = label("阅读提醒");
+    remind.setGravity(Gravity.CENTER);
+    remind.setOnClickListener(v -> {
+      v.setSelected(!v.isSelected());
+      v.setBackgroundColor(v.isSelected() ? 0xffc8eadc : 0xffffffff);
+    });
+    remind.setBackgroundColor(0xffffffff);
+    page.addView(remind);
+    LinearLayout bar = new LinearLayout(this);
+    page.addView(bar, -1, dp(72));
+    addTab(bar, "首页", android.R.drawable.ic_menu_view);
+    addTab(bar, "书架", android.R.drawable.ic_menu_agenda);
+    select(bar, bar.getChildAt(0));
     setContentView(page);
+  }
+
+  private void addTab(LinearLayout bar, String title, int drawable) {
+    LinearLayout tab = new LinearLayout(this);
+    tab.setOrientation(LinearLayout.VERTICAL);
+    tab.setGravity(Gravity.CENTER);
+    ImageView icon = new ImageView(this);
+    icon.setImageResource(drawable);
+    tab.addView(icon, dp(24), dp(24));
+    tab.addView(label(title));
+    tab.setOnClickListener(v -> select(bar, v));
+    bar.addView(tab, new LinearLayout.LayoutParams(0, -1, 1));
+  }
+
+  private void select(LinearLayout bar, View current) {
+    for (int i = 0; i < bar.getChildCount(); i++) {
+      LinearLayout tab = (LinearLayout) bar.getChildAt(i);
+      boolean active = tab == current;
+      tab.setSelected(active);
+      ImageView icon = (ImageView) tab.getChildAt(0);
+      TextView caption = (TextView) tab.getChildAt(1);
+      // Deliberately keep the first caption selected independently of its button.
+      caption.setSelected(i == 0 || active);
+      int color = active ? 0xff145ace : 0xff586478;
+      icon.setColorFilter(color);
+      caption.setTextColor(color);
+    }
   }
 
   private int dp(int value) {

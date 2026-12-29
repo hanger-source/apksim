@@ -244,6 +244,50 @@ def inline_links(cmd, folder, nodes, check):
     check("links", True, "")
 
 
+def tab_selection(cmd, check):
+    def walk(nodes):
+        for node in nodes:
+            yield node
+            yield from walk(node.get("children", []))
+
+    def inspect():
+        controls = {}
+        flags = {}
+        for node in walk(json.loads(cmd("ui tree"))["windows"]):
+            if not node.get("clickable"):
+                continue
+            if node.get("text") == "阅读提醒":
+                controls["阅读提醒"] = node["bounds"]
+                flags["阅读提醒"] = node.get("selected", False)
+            children = node.get("children", [])
+            if len(children) != 2:
+                continue
+            icon, caption = children
+            title = caption.get("text")
+            if title in ("首页", "书架") and icon.get("class", "").endswith("ImageView"):
+                controls[title] = node["bounds"]
+                flags[title] = tuple(n.get("selected", False) for n in (node, icon, caption))
+        return controls, flags
+
+    active, inactive = (True, True, True), (False, False, False)
+    stale = (False, False, True)
+    for action, home, shelf, reminder in [(None, active, inactive, False),
+                                          ("书架", stale, active, False),
+                                          ("阅读提醒", stale, active, True),
+                                          ("首页", active, inactive, True),
+                                          ("阅读提醒", active, inactive, False)]:
+        if action:
+            left, top, right, bottom = controls[action]
+            cmd(f"tap {(left+right)//2} {(top+bottom)//2}")
+            cmd("settle 5000")
+        controls, actual = inspect()
+        expected = {"首页": home, "书架": shelf, "阅读提醒": reminder}
+        if actual != expected:
+            check("selection", False, f"after {action}: expected {expected}, got {actual}")
+            return
+    check("selection", True, "")
+
+
 def exercise(cmd, folder, page, window, arm, check):
     if not page:
         nodes = wait_for(lambda: cmd("nodes"), lambda n: "DONE" in n)
@@ -256,6 +300,7 @@ def exercise(cmd, folder, page, window, arm, check):
         for name, value in NATIVE.items():
             check(name, name + "=" + value in nodes, "expected " + name + "=" + value)
         inline_links(cmd, folder, nodes, check)
+        tab_selection(cmd, check)
         return
     nodes = wait_for(lambda: cmd("nodes"), lambda n: "glyph=" in n)
     check("font", "中文 Café glyph=true" in nodes, "expected NFC and CJK glyph")
@@ -927,7 +972,7 @@ def main():
             missing += web_dependencies(launcher, work)
         if window and LINUX and not (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")):
             missing.append("display")
-        ids = ["abi", "uname", "marker", *NATIVE, "links"] if not page else [
+        ids = ["abi", "uname", "marker", *NATIVE, "links", "selection"] if not page else [
             "font", "input", "resume",
             *(stage + "." + layer for stage in ("initial", "clicked", "restored")
               for layer in (["shot", "wshot"] if window else ["shot"]))]

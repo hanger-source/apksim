@@ -117,6 +117,13 @@ with the `adapter-framework` prefix.
   `app.tap(item, part="查看详情")` on that card. The independent driver
   uses visible blue text in cards.png within each node and alternates
   row and link taps across cards, checking both labels after each tap.
+* **selection** checks the default activity's native tree. After tapping 书架,
+  the 首页 container and icon are unselected but its non-clickable caption
+  deliberately remains selected. The 书架 container, icon and caption are
+  all selected. Toggle 阅读提醒, return to 首页 and toggle the reminder off.
+  The reminder is an independent clickable option. An SDK selection query
+  should identify only the active tab among the two tab buttons while
+  retaining the reminder when selected.
 * **abi, uname, marker, negative** compare Android Build and uname with the expected process ABI, load an
   ABI-specific library and require UnsatisfiedLinkError for an absent name and the other ABI's marker.
 * **deps, register** reuse loader-fixture/depjavafixture.c. A single parent load must call the child's
