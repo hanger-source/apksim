@@ -573,6 +573,9 @@ article i{left:0;top:0;padding:1px;
   -webkit-mask:linear-gradient(white,white) content-box,linear-gradient(white,white) border-box;
   mask:linear-gradient(white,white) content-box,linear-gradient(white,white) border-box;
   -webkit-mask-composite:xor;mask-composite:exclude}
+article .tiles{
+  -webkit-mask:linear-gradient(to right,white 50%,transparent 50%) 0 0/12px 100% repeat-x;
+  mask:linear-gradient(to right,white 50%,transparent 50%) 0 0/12px 100% repeat-x}
 .compact.again article{margin-left:80px}.compact.again i{left:0}
 </style>
 <button onclick="let next=document.body.className==='again';
@@ -587,9 +590,11 @@ CSS masks | 48% white | Tap to repaint</button>
 <article>Rounded clip | No transform
 <section><i></i></section>
 Rounded clip | translateZ(0)
-<section class=layer><i></i></section></article>"""
+<section class=layer><i></i></section>
+Repeating mask | 12 px
+<section class=layer><i class=tiles></i></section></article>"""
 MASK_STAGES = ("initial", "idle", "repaint")
-MASK_CASES = ("reference", "transparent", "opaque", "exclude", "rounded", "transformed")
+MASK_CASES = ("reference", "transparent", "opaque", "exclude", "rounded", "transformed", "tiles")
 
 
 def inspect_masks(cmd, folder, check):
@@ -640,10 +645,13 @@ def inspect_masks(cmd, folder, check):
 
     for stage, pixel, title in frames("rounded", (132, 55, 48), (36, 96, 96)):
         x = 80 if stage == "repaint" else 48
-        for index, case in enumerate(MASK_CASES[4:]):
+        for index, case in enumerate(MASK_CASES[4:6]):
             y = 333 + 138*index
             coords = [(x, y), (x, y+30), (x+57, y+30), (x+114, y+30), (x+57, y+60)]
             sample(stage, pixel, title, case, coords, [dark, blend, dark, blend, blend])
+        # Sample both halves of the first tile, two periods later and near the far edge.
+        coords = [(x + period*12 + offset, 639) for period in (0, 2, 8) for offset in (3, 9)]
+        sample(stage, pixel, title, "tiles", coords, [blend, dark] * 3)
 
 
 INSPECT = ("visible", "occlusion", "clipping", "fields", "stable", "tap", "document")

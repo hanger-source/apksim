@@ -240,10 +240,13 @@ the calculated color and three levels of change from the first capture.
 The driver then taps the title again to show the rounded variant.
 Compare rounded-initial.png, rounded-idle.png and rounded-repaint.png.
 Both section and inner gradient have 7 px rounded corners and hidden
-overflow. Each 115 × 61 gradient excludes its content box from the
-border box with 1 px padding. Only the second section uses translateZ(0).
+overflow. The first two 115 × 61 gradients exclude the content box from the
+border box with 1 px padding. The second and third sections use translateZ(0).
 The corner and center must show the dark background, while the left,
 right and bottom edges each show a single 48% blend.
+The third section repeats a 12 px mask horizontally. The first tile and
+tiles two and eight periods away must each show 6 px of blended white
+followed by 6 px of background, even after the 32 px shift.
 
 ### WebView inspection
 
