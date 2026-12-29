@@ -121,6 +121,15 @@ with the `adapter-framework` prefix.
   observes the window backend, not monitor scanout. Allow 12 levels per channel, 36 for the Mac desktop
   capture because of display profile conversion. Control input exercises Android dispatch, not a physical mouse.
   The page is self-contained. Linux WebKit requires INTERNET even to render inline HTML.
+* **web.window and bridge.web.window** also expose two native squares above the page.
+  After resume, the driver requires a fresh idle trim in engine.log. No trim within
+  the observation window blocks this check. The log marks the host idle cycle,
+  not a count of released SDL buffers. The driver toggles the small square while
+  the window restores its surfaces, checking each visible change. It then updates
+  the 48 px and 144 px squares separately. Each update must copy less than one
+  480 × 800 RGBA frame and more than zero bytes. Compare consecutive stats in
+  commands.log. Inspect small.ppm and large.ppm for both centers, four corners
+  inside each square, and the unchanged green and blue backgrounds.
 
 Exit 0 means all selected scenarios passed. Exit 2 includes missing prerequisites (BLOCKED) or bad arguments.
 Exit 1 includes a behavioral mismatch (FAIL) or a launch, transport or observation error (ERROR).

@@ -77,6 +77,81 @@ def frames(cmd, folder, stage, window, check):
         check(stage + "." + layer, matches(colors), f"expected {expected*2}, got {colors}")
 
 
+def damage(cmd, folder, check):
+    log = folder / "engine.log"
+    def trims():
+        return len(re.findall(r"heap trim: (?:full|young|unavailable),", log.read_text(errors="replace")))
+
+    def copied():
+        match = re.search(r"windowCopyBytes=(\d+)", cmd("stats"))
+        if not match:
+            raise RuntimeError("stats lacks windowCopyBytes")
+        return int(match[1])
+
+    gray = (96, 96, 96)
+    expected = [gray, gray, (32, 176, 96), (24, 72, 120)]
+    points = [(68, 264), (360, 712), (64, 500), (360, 500)]
+    samples = [(x, y, i) for i, (x, y) in enumerate(points)]
+    for i, inset in enumerate((18, 66)):
+        x, y = points[i]
+        samples.extend((x+dx, y+dy, i) for dx in (-inset, inset) for dy in (-inset, inset))
+
+    def verify(stage):
+        path = folder / (stage + ".ppm")
+        refs = [expected[i] for _, _, i in samples]
+
+        def read():
+            cmd(f"wshot {path}")
+            w, h, pixel = window_pixels(path)
+            # The macOS capture includes the title bar above the device.
+            top = max(0, h - round(800*w/480))
+            return [pixel(x*w//480, top + y*(h-top)//800) for x, y, _ in samples]
+
+        def matches(colors):
+            return all(abs(a-b) <= (12 if LINUX else 36) for rgb, ref in zip(colors, refs)
+                       for a, b in zip(rgb, ref))
+
+        colors = wait_for(read, matches, 3)
+        check(stage, matches(colors), f"expected {refs}, got {colors}")
+        return matches(colors)
+
+    if not verify("beforeIdle"):
+        return
+    before = trims()
+    # Start a fresh still period even when resume already took longer than the idle timeout.
+    cmd("redraw")
+    if wait_for(trims, lambda n: n > before) == before:
+        check("idleTrim", None, "no fresh idle trim in engine.log")
+        return
+    check("idleTrim", True, "")
+    # Restoring HWUI and refilling a desktop surface can take full frames.
+    # Toggle the small patch back to gray until partial copies are observable.
+    def update(i, stage, color):
+        start = copied()
+        x, y = points[i]
+        cmd(f"tap {x} {y}")
+        expected[i] = color
+        if not verify(stage):
+            return None
+        return copied() - start
+
+    yellow = (255, 206, 32)
+    deadline = time.monotonic() + 4
+    while True:
+        if update(0, "wake", yellow) is None:
+            return
+        delta = update(0, "recovered", gray)
+        if delta is None:
+            return
+        if 0 < delta < 480*800*4 or time.monotonic() >= deadline:
+            break
+    for i, (stage, color) in enumerate([("small", yellow), ("large", (192, 48, 172))]):
+        delta = update(i, stage, color)
+        if delta is None:
+            return
+        check(stage + ".partial", 0 < delta < 480*800*4, f"copied {delta} bytes")
+
+
 def inline_links(cmd, folder, nodes, check):
     # Each action lives inside one text node. Use visible blue ink for the
     # subrange so this fixture check does not depend on a particular OCR engine.
@@ -138,6 +213,8 @@ def exercise(cmd, folder, page, window, arm, check):
     check("resume", "stopped" in stopped and "RESUMED" in nodes and "Tap42" in nodes,
           "expected onStop, onResume and retained text")
     frames(cmd, folder, "restored", window, check)
+    if window:
+        damage(cmd, folder, check)
 
 
 def framework(cmd, folder, check):
@@ -328,6 +405,8 @@ def launch(args, folder, apk, guest, page, window, check, private=False, archive
                  "--jvm", "-Dadapter.pacing=true", "--jvm", "-Dapksim.idlePacing=true"]
     if page:
         argv += ["--activity", "dev.apksim.adapterfixture/.PageActivity"]
+    if window and page:
+        argv += ["--jvm", "-Dadapter.damage=true", "--jvm", "-Dapksim.heapTrim.log=true"]
     if http:
         argv += ["--jvm", "-Dadapter.http=" + http[0]]
     if archive:
@@ -515,6 +594,9 @@ def main():
         if name == "native.pacing":
             ids = ["tap", "host", "idle", "input", "resume"]
         cases = dict.fromkeys([*ids, "exit", *(ARCHIVED if archive else ())], "NOT_RUN")
+        if window and page:
+            cases.update(dict.fromkeys(["beforeIdle", "idleTrim", "wake", "recovered", "small",
+                                        "large", "small.partial", "large.partial"], "NOT_RUN"))
         if window and LINUX:
             cases["renderer"] = "NOT_RUN"
         row = results[name] = dict(apk=apk.name, translated=guest, window=window, checks=cases)
@@ -522,7 +604,7 @@ def main():
             row["archive"] = archive.name
 
         def check(case, passed, reason):
-            if passed is None and name in ("framework", "native.pacing"):
+            if passed is None and (name in ("framework", "native.pacing") or case == "idleTrim"):
                 cases[case] = "BLOCKED: " + reason
             else:
                 cases[case] = "PASS" if passed else "FAIL: " + reason

@@ -4,12 +4,14 @@ import android.app.Activity;
 import android.graphics.Color;
 import android.icu.text.Normalizer2;
 import android.os.Bundle;
+import android.view.View;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebResourceError;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -38,7 +40,17 @@ public class PageActivity extends Activity {
     page.setBackgroundColor(Color.TRANSPARENT);
     page.getSettings().setJavaScriptEnabled(true);
     layout.addView(page, -1, -1);
-    setContentView(layout);
+    if (Boolean.getBoolean("adapter.damage")) {
+      // Keep the window still between updates, including after input and resume.
+      input.setCursorVisible(false);
+      FrameLayout root = new FrameLayout(this);
+      root.addView(layout);
+      patch(root, 44, 240, 48, 0xffffce20);
+      patch(root, 288, 640, 144, 0xffc030ac);
+      setContentView(root);
+    } else {
+      setContentView(layout);
+    }
     String origin = System.getProperty("adapter.http");
     if (origin != null && origin.matches("http://127[.]0[.]0[.]1:[0-9]+")) {
       status.setText("Replace page");
@@ -70,6 +82,19 @@ public class PageActivity extends Activity {
         + "width:50%;height:100%;border:0;background:#e04030;appearance:none;-webkit-appearance:none}</style>"
         + "<button onclick=\"this.style.background='#20b060'\">Tap</button>",
         "text/html", "utf-8", null);
+  }
+
+  private void patch(FrameLayout root, int x, int y, int size, int color) {
+    View patch = new View(this);
+    patch.setBackgroundColor(0xff606060);
+    patch.setOnClickListener(v -> {
+      v.setSelected(!v.isSelected());
+      v.setBackgroundColor(v.isSelected() ? color : 0xff606060);
+    });
+    FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(size, size);
+    params.leftMargin = x;
+    params.topMargin = y;
+    root.addView(patch, params);
   }
 
   @Override protected void onStop() {
