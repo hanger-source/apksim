@@ -270,6 +270,20 @@ def exercise(cmd, folder, page, window, arm, check):
         damage(cmd, folder, check)
 
 
+QUEUES = ("idle", "delivery", "quit", "safe", "stopped")
+
+
+def queues(cmd, check):
+    nodes = wait_for(lambda: cmd("nodes"), lambda s: "DONE" in s, 25)
+    if "DONE" not in nodes:
+        raise RuntimeError("queue activity did not finish")
+    for name in QUEUES:
+        if name == "idle" and "idle=BLOCKED" in nodes:
+            check(name, None, "ThreadMXBean unavailable")
+        else:
+            check(name, name + "=OK" in nodes, "see adapter-queue in engine.log")
+
+
 def framework(cmd, folder, check):
     nodes = wait_for(lambda: cmd("nodes"), lambda s: "DONE debug=" in s, 15)
     if "DONE debug=" not in nodes:
@@ -567,7 +581,7 @@ def dex_cache(args, folder, apk, check):
 
 
 def launch(args, folder, apk, guest, page, window, check, private=False, archive=None, http=None, scroll=False,
-           dex_home=None):
+           dex_home=None, queue=False):
     env = {k: v for k, v in os.environ.items() if not k.startswith("APKSIM_") or
            k in ("APKSIM_JAVA", "APKSIM_OPENJFX", "APKSIM_GLES_DIR")}
     state = dex_home or folder / "state"
@@ -592,6 +606,8 @@ def launch(args, folder, apk, guest, page, window, check, private=False, archive
     if private:
         argv.insert(0, str(args.engine.parent / "scripts/linux-bridge-root.sh"))
         argv += ["--activity", "dev.apksim.adapterfixture/.PrivateRootActivity"]
+    elif queue:
+        argv += ["--activity", "dev.apksim.adapterfixture/.QueueActivity"]
     elif apk.name == "framework.apk":
         argv += ["--debug", "127.0.0.1:0", "--gles", "on"]
     elif apk.name == "profile.apk":
@@ -650,6 +666,8 @@ def launch(args, folder, apk, guest, page, window, check, private=False, archive
                         http_callbacks(cmd, log, http[1], check)
                     elif private:
                         private_root(cmd, check)
+                    elif queue:
+                        queues(cmd, check)
                     elif apk.name == "framework.apk":
                         framework(cmd, folder, check)
                     else:
@@ -726,7 +744,7 @@ def main():
     if not ((LINUX and platform.machine() in ("x86_64", "aarch64")) or
             (platform.system(), platform.machine()) == ("Darwin", "arm64")):
         parser.error("unsupported host")
-    scenarios = ["native.dual", "framework", "dex.cache"]
+    scenarios = ["native.dual", "framework", "framework.queues", "dex.cache"]
     if LINUX:
         scenarios.append("linux.private")
     if X64:
@@ -773,7 +791,7 @@ def main():
         if name == "dex.cache":
             apk = Path(__file__).resolve().parents[1] / "testapks/reader-fixture/reader-fixture.apk"
             report["sha256"][apk.name] = digest(apk)
-        if name in ("framework", "linux.private"):
+        if name in ("framework", "framework.queues", "linux.private"):
             apk = args.apks / "framework.apk"
         if name == "native.pacing":
             apk = args.apks / "perf/profile.apk"
@@ -793,6 +811,8 @@ def main():
               for layer in (["shot", "wshot"] if window else ["shot"]))]
         if name == "framework":
             ids = [*FRAMEWORK, "listening", "attached", "detached"]
+        if name == "framework.queues":
+            ids = QUEUES
         if name == "linux.private":
             ids = PRIVATE
             if not shutil.which("bwrap"):
@@ -824,7 +844,7 @@ def main():
             row["archive"] = archive.name
 
         def check(case, passed, reason):
-            if passed is None and (name in ("framework", "native.pacing") or case == "idleTrim"):
+            if passed is None and (name in ("framework", "framework.queues", "native.pacing") or case == "idleTrim"):
                 cases[case] = "BLOCKED: " + reason
             else:
                 cases[case] = "PASS" if passed else "FAIL: " + reason
@@ -839,7 +859,8 @@ def main():
                 else:
                     with loopback(cross) if cross or name.endswith(".http") else nullcontext() as http:
                         launch(args, folder, apk, guest, page, window, check, private=name == "linux.private",
-                               archive=archive, http=http, scroll=cross or name.endswith(".scroll"))
+                               archive=archive, http=http, scroll=cross or name.endswith(".scroll"),
+                               queue=name == "framework.queues")
                 if window and LINUX:
                     log = (folder / "engine.log").read_text(errors="replace")
                     backend = re.search(r"desktop: SDL (\S+) renderer=(\S+)", log)

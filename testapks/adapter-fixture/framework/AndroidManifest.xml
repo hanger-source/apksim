@@ -1,6 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.apksim.adapterfixture">
   <uses-sdk android:minSdkVersion="31" android:targetSdkVersion="35"/>
   <application android:label="Framework fixture" android:theme="@android:style/Theme.Material.Light.NoActionBar">
+    <activity android:name=".QueueActivity" android:exported="true"/>
     <activity android:name=".PrivateRootActivity" android:exported="true"/>
     <activity android:name=".FrameworkActivity" android:exported="true">
       <intent-filter>

@@ -16,6 +16,7 @@ Keep the report and relevant failure logs before recycling the directory. Never 
 | dex.cache | all supported | reader-fixture | Cold and warm compressed DEX mapping, pixels and baseline profile |
 | native.pacing | all supported, explicit selection only | perf/profile | Same-ABI pthread and JVM-thread allocation comparison |
 | framework | all supported | framework | Headless Android API and debugger lifecycle, no APK native libraries |
+| framework.queues | all supported | framework | Idle HandlerThreads, message ordering, cancellation and shutdown |
 | linux.private | Linux including WSL2 | framework | Headless native launch in the engine's private filesystem |
 | native.arm | ARM64 | arm | ARM64, no bridge |
 | bridge.arm | Linux x86_64 | arm | ARM64 via translation |
@@ -135,6 +136,22 @@ with the `adapter-framework` prefix.
   480 × 800 RGBA frame and more than zero bytes. Compare consecutive stats in
   commands.log. Inspect small.ppm and large.ppm for both centers, four corners
   inside each square, and the unchanged green and blue backgrounds.
+
+### HandlerThread queues
+
+Run `python3 -B scripts/adapter-check.py --only framework.queues`.
+QueueActivity starts six named HandlerThreads, drains an initial callback on
+each and then posts 25 ms pulses only on the main looper. After a baseline
+pulse it samples ThreadMXBean waited counts for 20 intervals. In engine.log,
+`adapter-queue rewaits` is reported as the number of workers that entered
+another wait in each interval. Four or more in multiple intervals fails
+the idle check. An isolated burst is tolerated. A missing JVM management
+API blocks only that measurement.
+
+The same workers then verify immediate, front, normal and delayed callbacks
+in order (IFND), excluding a cancelled callback whose deadline has passed.
+The delayed callback must not run early. quit drops ready and future tasks
+(Q), while quitSafely retains the ready one only (QR). All workers must exit.
 
 ### Compressed DEX
 
