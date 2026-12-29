@@ -185,6 +185,9 @@ request a gesture or call the app's JavaScript interfaces.
 
 On macOS, `Mac.inspect` checks the displayed page id and document generation. The fixed `inspect.js`
 runs in the isolated watch world, where a WeakMap gives elements and text nodes ids without modifying the document.
+WebKit can return a text range wider than its visible scrollport. The reader intersects nested overflow
+clips with the viewport before hit testing. It omits a line with an ambiguous horizontal cutoff and
+reports only the visible lines of a long paragraph.
 
 Linux and WSL use WebKit's native DOM bindings on the FX thread. `AndroidInspection` assigns ids to
 visible nodes and retains them for the next read of that document. It uses viewport clipping and
