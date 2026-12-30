@@ -81,10 +81,13 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   Before activation, run `python3 scripts/prepare-shared-framework.py RUNTIME` on a fresh embedded runtime.
   On macOS append `--state first-sdk --state second-sdk` to name the folders containing each `state` under
   `~/Library/Application Support`. On Linux set `APKSIM_JAVA` to the absolute path of the JDK's `bin/java`
-  and append `--openjfx DIR` for the target CPU's JavaFX modules. The JDK's `jar` tool incorporates the
-  Glass and WebKit classes into private copies in `work/javafx-modules`. These precede the upstream modules
+  and append `--openjfx DIR` for the target CPU's JavaFX modules. Preparation assembles graphics, media and
+  web in `work/javafx-modules` with the Glass and WebKit patches. These modules precede the upstream ones
   on the module path so that JDK 24 can share classes. A development launch with `--patch-module` disables
-  class sharing. Rebuild the installed image whenever the patches or upstream modules change.
+  class sharing. Keep the whole prepared directory together when assembling on a build host. The Linux
+  JavaFX loader finds the read-only native libraries beside the graphics module, so each process can map
+  the same files without unpacking or comparing a second copy in its home directory. Rebuild the installed
+  image whenever the patches or upstream modules change.
   The helper starts only the repository's offline reader fixture.
   It records the common class path, builds the AOT cache, generates class indices, the system resource table
   and font map in `work/framework/`, checks both the class source and the first frame, then removes write

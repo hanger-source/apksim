@@ -78,20 +78,26 @@ def train(root, states, scratch, openjfx):
 
 
 def assemble_modules(work, openjfx, scratch):
-    # The JDK jar tool updates ModulePackages, including the new Glass platform.
-    # Keep architecture-specific native libraries in their original modules.
+    # OpenJFX's Linux loader looks next to the graphics module first. Install
+    # the native libraries together there, so a WebView maps the same WebKit
+    # file in every process without extracting or hashing it in each user home.
     jar = Path(os.environ["APKSIM_JAVA"]).with_name("jar")
     modules = scratch / "javafx-modules"
     modules.mkdir()
-    for name, patch in (("graphics", "glass"), ("web", "web")):
+    for name, patch in (("graphics", "glass"), ("web", "web"), ("media", None)):
         (upstream,) = openjfx.glob(f"javafx-{name}-*-linux*.jar")
-        classes = scratch / patch
+        classes = scratch / name
         classes.mkdir()
-        subprocess.run([jar, "--extract", "--file", work / f"javafx-{patch}.jar",
-                        "--dir", classes, "com", "javafx"], check=True)
+        subprocess.run([jar, "--extract", "--file", upstream, "--dir", classes], check=True)
+        for lib in classes.glob("lib*.so"):
+            lib.chmod(0o444)
+            lib.rename(modules / lib.name)
+        if patch:
+            subprocess.run([jar, "--extract", "--file", work / f"javafx-{patch}.jar",
+                            "--dir", classes, "com", "javafx"], check=True)
+        # Rebuild ModulePackages with the added Glass platform classes.
         module = modules / upstream.name
-        shutil.copyfile(upstream, module)
-        subprocess.run([jar, "--update", "--file", module, "-C", classes, "."], check=True)
+        subprocess.run([jar, "--create", "--file", module, "--no-manifest", "-C", classes, "."], check=True)
         module.chmod(0o444)
     modules.rename(work / "javafx-modules")
 
